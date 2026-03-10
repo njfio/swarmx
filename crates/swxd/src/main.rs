@@ -3,10 +3,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use swx_actors::agents::backend::BackendAgent;
+use swx_actors::agents::frontend::FrontendAgent;
+use swx_actors::agents::api::ApiAgent;
+use swx_actors::agents::data::DataAgent;
+use swx_actors::agents::reviewer::ReviewerAgent;
+use swx_actors::agents::resolver::ResolverAgent;
 use swx_actors::conductor::Conductor;
 use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
 use swx_core::agent::AgentId;
+use swx_core::config::{ConductorConfig, ProjectFile};
 use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::Task;
@@ -49,9 +55,7 @@ impl SwarmX for SwxService {
             req.description.chars().take(60).collect::<String>()
         });
 
-        let mut task = Task::new(title, req.description.clone(), project_id);
-        task.agent = Some(AgentId::Backend);
-        let _ = task.transition(swx_core::task::TaskState::Assigned);
+        let task = Task::new(title, req.description.clone(), project_id);
         let task_id = task.id;
 
         // Write task to store
@@ -61,10 +65,10 @@ impl SwarmX for SwxService {
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
 
-        // Send TaskAssign to conductor
+        // Send TaskAssign to conductor (router will classify and assign agent)
         let msg = Message::new(
             AgentId::Conductor,
-            AgentId::Backend,
+            AgentId::Conductor,
             MessageKind::TaskAssign,
             task_id,
             MessagePayload::TaskAssign { description: req.description },
@@ -74,7 +78,7 @@ impl SwarmX for SwxService {
 
         Ok(Response::new(pb::CreateTaskResponse {
             task_id: task_id.to_string(),
-            state: "assigned".into(),
+            state: "created".into(),
         }))
     }
 
@@ -142,7 +146,7 @@ impl SwarmX for SwxService {
         Ok(Response::new(pb::DaemonStatusResponse {
             running: true,
             uptime_seconds: self.start_time.elapsed().as_secs(),
-            active_agents: 1,
+            active_agents: 6,
             active_tasks: 0,
             session_tokens: self.gateway.session_tokens_used(),
         }))
@@ -213,6 +217,26 @@ async fn main() -> anyhow::Result<()> {
     let shared_store: SharedStore = Arc::new(Mutex::new(store));
     info!(path = %store_path.display(), "store opened");
 
+    // Load ConductorConfig from .swx/project.toml (or default)
+    let conductor_config = match std::fs::read_to_string(".swx/project.toml") {
+        Ok(contents) => {
+            match toml::from_str::<ProjectFile>(&contents) {
+                Ok(pf) => {
+                    info!(max_amend = pf.conductor.max_amend_attempts, "loaded project config");
+                    pf.conductor
+                }
+                Err(e) => {
+                    info!(error = %e, "failed to parse project.toml, using defaults");
+                    ConductorConfig::default()
+                }
+            }
+        }
+        Err(_) => {
+            info!("no .swx/project.toml found, using default conductor config");
+            ConductorConfig::default()
+        }
+    };
+
     // Setup LLM gateway
     let mut gateway = LlmGateway::new("claude-opus-4-6".into(), Some(5_000_000));
 
@@ -234,13 +258,31 @@ async fn main() -> anyhow::Result<()> {
     let (event_tx, _) = broadcast::channel::<Message>(256);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(256);
 
-    // Create conductor with store
-    let mut conductor = Conductor::new(conductor_rx, event_tx.clone(), shared_store.clone());
+    // Create conductor with store, gateway, and config
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx.clone(),
+        shared_store.clone(),
+        gateway.clone(),
+        conductor_config,
+    );
 
-    // Spawn BackendAgent
+    // Spawn all agents
     let backend = BackendAgent::new(gateway.clone());
-    let backend_handle = mailbox::spawn(Box::new(backend), outbox_tx.clone());
-    conductor.register_agent(backend_handle);
+    let frontend = FrontendAgent::new(gateway.clone());
+    let api = ApiAgent::new(gateway.clone());
+    let data = DataAgent::new(gateway.clone());
+    let reviewer = ReviewerAgent::new(gateway.clone());
+    let resolver = ResolverAgent::new(gateway.clone());
+
+    conductor.register_agent(mailbox::spawn(Box::new(backend), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(frontend), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(api), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(data), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(reviewer), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(resolver), outbox_tx.clone()));
+
+    info!("6 agents registered");
 
     tokio::spawn(async move {
         conductor.run().await;

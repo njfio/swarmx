@@ -9,6 +9,7 @@ use swx_actors::conductor::Conductor;
 use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
 use swx_core::agent::AgentId;
+use swx_core::config::ConductorConfig;
 use swx_core::id::ProjectId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::Task;
@@ -24,11 +25,12 @@ fn test_store() -> SharedStore {
 
 #[tokio::test]
 async fn task_flows_through_backend_agent() {
-    // Setup mock LLM
+    // Setup mock LLM with cycling so both the router classification call
+    // and the BackendAgent LLM call can each consume a response
     let mut gateway = LlmGateway::new("mock".into(), None);
     gateway.add_provider("mock", Arc::new(MockProvider::new(vec![
         MockResponse::text("Implemented the feature with proper error handling."),
-    ])));
+    ]).with_cycling(true)));
     let gateway = Arc::new(gateway);
 
     // Setup channels
@@ -38,7 +40,7 @@ async fn task_flows_through_backend_agent() {
 
     // Create conductor and register agent
     let store = test_store();
-    let mut conductor = Conductor::new(conductor_rx, event_tx, store);
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway.clone(), ConductorConfig::default());
     let backend = BackendAgent::new(gateway);
     let agent_handle = mailbox::spawn(Box::new(backend), outbox_tx);
     conductor.register_agent(agent_handle);
@@ -56,13 +58,22 @@ async fn task_flows_through_backend_agent() {
         }
     });
 
-    // Create a task and send it via the conductor channel
-    let task = Task::new(
+    // Create a task and insert it into the store BEFORE sending TaskAssign,
+    // because handle_task_assign calls load_task to set task.agent
+    let mut task = Task::new(
         "Add rate limiting".into(),
         "Add rate limiting to /api/users endpoint".into(),
         ProjectId::new(),
     );
+    let _ = task.transition(swx_core::task::TaskState::Assigned);
+    let _ = task.transition(swx_core::task::TaskState::InProgress);
+    task.agent = Some(AgentId::Backend);
     let task_id = task.id;
+
+    {
+        let s = store.lock().await;
+        s.insert_task(&task).unwrap();
+    }
 
     let msg = Message::new(
         AgentId::Conductor,
@@ -132,7 +143,7 @@ async fn task_pipeline_with_gates() {
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     // Create conductor with store
-    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone());
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway.clone(), ConductorConfig::default());
 
     // Create and insert task into store BEFORE conductor starts
     let mut task = Task::new(
@@ -224,6 +235,138 @@ async fn task_pipeline_with_gates() {
 
     // Verify gate results in store
     let s = store.lock().await;
+    let gate_results = s.get_gate_results_for_task(&task_id).unwrap();
+    assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
+    assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate5MergeReady && r.passed()));
+
+    // Cleanup
+    drop(s);
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+}
+
+#[tokio::test]
+async fn multi_agent_pipeline() {
+    use std::fs;
+    use swx_actors::agents::frontend::FrontendAgent;
+    use swx_actors::agents::reviewer::ReviewerAgent;
+    use swx_actors::agents::resolver::ResolverAgent;
+
+    // Setup mock LLM with cycling
+    // The mock will return the same text for all agents.
+    // Router will get "backend" (default cycling response) but we override with a
+    // specific response sequence: "frontend" for router, then agent/review responses.
+    let mut gateway = LlmGateway::new("mock".into(), None);
+    gateway.add_provider("mock", Arc::new(MockProvider::new(vec![
+        // Router classification response
+        MockResponse::text("frontend"),
+        // FrontendAgent implementation response
+        MockResponse::text("Implemented responsive login form with accessibility."),
+        // ReviewerAgent review response
+        MockResponse::text("APPROVED: Implementation looks correct and complete."),
+    ]).with_cycling(true)));
+    let gateway = Arc::new(gateway);
+
+    // Setup store
+    let store = test_store();
+
+    // Create a temp worktree with verification config
+    let worktree_dir = tempfile::tempdir().unwrap();
+    let swx_dir = worktree_dir.path().join(".swx");
+    fs::create_dir_all(&swx_dir).unwrap();
+    fs::write(
+        swx_dir.join("verification.toml"),
+        "[verification]\ncommands = [\"echo ok\"]\n",
+    ).unwrap();
+
+    // Setup channels
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, _event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    // Create conductor with config
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway.clone(),
+        ConductorConfig::default(),
+    );
+
+    // Create and insert task into store
+    let mut task = Task::new(
+        "Build login page".into(),
+        "Build a responsive login page with form validation".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(swx_core::task::TaskState::Assigned);
+    let _ = task.transition(swx_core::task::TaskState::InProgress);
+    let task_id = task.id;
+
+    {
+        let s = store.lock().await;
+        s.insert_task(&task).unwrap();
+    }
+
+    // Register worktree path for gate checks
+    conductor.set_worktree_path(task_id, worktree_dir.path().to_path_buf());
+
+    // Spawn agents
+    let frontend = FrontendAgent::new(gateway.clone());
+    let reviewer = ReviewerAgent::new(gateway.clone());
+    let resolver = ResolverAgent::new(gateway.clone());
+
+    conductor.register_agent(mailbox::spawn(Box::new(frontend), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(reviewer), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(resolver), outbox_tx.clone()));
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    // Forward outbox -> conductor
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    // Send TaskAssign
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        task_id,
+        MessagePayload::TaskAssign {
+            description: "Build a responsive login page with form validation".into(),
+        },
+    );
+    conductor_tx.send(msg).await.unwrap();
+
+    // Poll store for Merged state (all steps happen asynchronously)
+    let mut reached_merged = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        let s = store.lock().await;
+        if let Ok(t) = s.get_task(&task_id) {
+            if matches!(t.state, swx_core::task::TaskState::Merged) {
+                reached_merged = true;
+                break;
+            }
+        }
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(reached_merged, "expected task to reach Merged state via multi-agent pipeline");
+
+    // Verify the task was assigned to an agent
+    let s = store.lock().await;
+    let final_task = s.get_task(&task_id).unwrap();
+    assert!(final_task.agent.is_some(), "expected task to have an assigned agent");
+
+    // Verify gate results
     let gate_results = s.get_gate_results_for_task(&task_id).unwrap();
     assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
     assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate5MergeReady && r.passed()));

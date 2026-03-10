@@ -52,6 +52,7 @@ pub enum MessageKind {
     Status,
     ToolRequest,
     ArbiterCommand,
+    ReviewRequest,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +75,10 @@ pub enum MessagePayload {
         detail: Option<String>,
     },
     ArbiterCommand(ArbiterCommand),
+    ReviewRequest {
+        description: String,
+        handoff_summary: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,5 +166,22 @@ mod tests {
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"revert\":true"));
+    }
+
+    #[test]
+    fn review_request_payload_serde() {
+        let payload = MessagePayload::ReviewRequest {
+            description: "Add auth".into(),
+            handoff_summary: "Implemented JWT middleware".into(),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"review_request\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::ReviewRequest { description, handoff_summary } = parsed {
+            assert_eq!(description, "Add auth");
+            assert_eq!(handoff_summary, "Implemented JWT middleware");
+        } else {
+            panic!("expected ReviewRequest payload");
+        }
     }
 }

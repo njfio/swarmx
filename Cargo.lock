@@ -1742,6 +1742,7 @@ dependencies = [
  "swx-llm",
  "swx-sandbox",
  "swx-store",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-stream",
@@ -1800,6 +1801,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "tracing",
 ]
 
@@ -1833,6 +1835,7 @@ dependencies = [
  "swx-store",
  "tokio",
  "tokio-stream",
+ "toml",
  "tonic",
  "tonic-build",
  "tracing",
