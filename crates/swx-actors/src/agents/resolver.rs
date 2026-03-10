@@ -1,0 +1,237 @@
+use std::sync::Arc;
+use swx_core::agent::{AgentId, AgentState};
+use swx_core::message::{Message, MessageKind, MessagePayload, Severity};
+use swx_llm::gateway::LlmGateway;
+use swx_llm::provider::{ChatEvent, ChatMessage, Role};
+use tokio_stream::StreamExt;
+use tracing::{info, error};
+
+use crate::actor::Actor;
+
+/// The ResolverAgent receives feedback messages and decides whether to amend or defer.
+pub struct ResolverAgent {
+    state: AgentState,
+    gateway: Arc<LlmGateway>,
+}
+
+impl ResolverAgent {
+    pub fn new(gateway: Arc<LlmGateway>) -> Self {
+        Self {
+            state: AgentState::Idle,
+            gateway,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Actor for ResolverAgent {
+    fn id(&self) -> AgentId {
+        AgentId::Resolver
+    }
+
+    fn state(&self) -> AgentState {
+        self.state
+    }
+
+    async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+        self.state = AgentState::Activated;
+
+        let task_id = msg.task_ref;
+        let feedback = match &msg.payload {
+            MessagePayload::Feedback(f) => f.clone(),
+            _ => return Ok(vec![]),
+        };
+
+        info!(task = %task_id, "ResolverAgent processing feedback");
+        self.state = AgentState::Executing;
+
+        let messages = vec![
+            ChatMessage {
+                role: Role::System,
+                content: "You are a feedback triage agent. Given review feedback about a task, decide whether the executing agent should amend their work (fix the issues) or whether the issues should be deferred (logged as known issues for later). For blocking or major issues, prefer amendment. For minor or cosmetic issues, prefer deferral. Respond with either 'AMEND: [instructions for the agent]' or 'DEFER: [reason for deferring]'.".into(),
+            },
+            ChatMessage {
+                role: Role::User,
+                content: format!(
+                    "Feedback severity: {:?}\nDescription: {}\nRecommendation: {}",
+                    feedback.severity, feedback.description, feedback.recommendation
+                ),
+            },
+        ];
+
+        let task_id_str = task_id.to_string();
+        let mut full_response = String::new();
+
+        match self.gateway.chat(&self.id(), &task_id_str, &messages, &[]).await {
+            Ok(stream) => {
+                tokio::pin!(stream);
+                while let Some(event) = stream.next().await {
+                    match event {
+                        ChatEvent::TextDelta(text) => {
+                            full_response.push_str(&text);
+                        }
+                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
+                            self.gateway.record_usage(&task_id_str, input_tokens, output_tokens).await;
+                        }
+                        ChatEvent::ToolUse(tc) => {
+                            info!(tool = %tc.name, "tool call (not yet implemented)");
+                        }
+                        ChatEvent::Error(e) => {
+                            error!(error = %e, "LLM error");
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                error!(error = %e, "LLM call failed");
+                full_response = format!("Error: {}", e);
+            }
+        }
+
+        self.state = AgentState::Handoff;
+
+        let (state, detail) = if full_response.starts_with("AMEND") {
+            let instructions = full_response
+                .strip_prefix("AMEND:")
+                .unwrap_or(&full_response)
+                .trim()
+                .to_string();
+            ("amend".to_string(), instructions)
+        } else if full_response.starts_with("DEFER") {
+            let reason = full_response
+                .strip_prefix("DEFER:")
+                .unwrap_or(&full_response)
+                .trim()
+                .to_string();
+            ("defer".to_string(), reason)
+        } else {
+            // Default based on severity
+            let default_state = match feedback.severity {
+                Severity::Blocker | Severity::Major => "amend",
+                Severity::Minor | Severity::Suggestion => "defer",
+            };
+            (default_state.to_string(), full_response)
+        };
+
+        let response_msg = Message::new(
+            self.id(),
+            AgentId::Conductor,
+            MessageKind::Status,
+            task_id,
+            MessagePayload::Status {
+                state,
+                detail: Some(detail),
+            },
+        );
+
+        self.state = AgentState::Idle;
+        Ok(vec![response_msg])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swx_core::artifact::CodeLocation;
+    use swx_core::id::TaskId;
+    use swx_core::message::Feedback;
+    use swx_llm::mock::{MockProvider, MockResponse};
+
+    fn mock_gateway_with_response(text: &str) -> Arc<LlmGateway> {
+        let mut gw = LlmGateway::new("mock".into(), None);
+        let mock = Arc::new(MockProvider::new(vec![
+            MockResponse::text(text),
+        ]));
+        gw.add_provider("mock", mock);
+        Arc::new(gw)
+    }
+
+    fn feedback_msg(task_id: TaskId, severity: Severity) -> Message {
+        Message::new(
+            AgentId::Conductor,
+            AgentId::Resolver,
+            MessageKind::Feedback,
+            task_id,
+            MessagePayload::Feedback(Feedback {
+                severity,
+                location: CodeLocation {
+                    file: "unknown".into(),
+                    line: None,
+                    column: None,
+                    function: None,
+                    symbol: None,
+                },
+                description: "Missing error handling".into(),
+                evidence: "Implementation summary".into(),
+                recommendation: "Add error handling".into(),
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn resolver_decides_amend() {
+        let gateway = mock_gateway_with_response(
+            "AMEND: Add try-catch blocks for all API calls",
+        );
+        let mut agent = ResolverAgent::new(gateway);
+
+        let msg = feedback_msg(TaskId::new(), Severity::Major);
+        let responses = agent.handle(msg).await.unwrap();
+
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].from, AgentId::Resolver);
+        assert_eq!(responses[0].to, AgentId::Conductor);
+        assert!(matches!(responses[0].kind, MessageKind::Status));
+
+        if let MessagePayload::Status { state, detail } = &responses[0].payload {
+            assert_eq!(state, "amend");
+            assert!(detail.as_deref().unwrap_or("").contains("try-catch"));
+        } else {
+            panic!("expected Status payload");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolver_decides_defer() {
+        let gateway = mock_gateway_with_response(
+            "DEFER: Minor style issue, can be addressed later",
+        );
+        let mut agent = ResolverAgent::new(gateway);
+
+        let msg = feedback_msg(TaskId::new(), Severity::Minor);
+        let responses = agent.handle(msg).await.unwrap();
+
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].from, AgentId::Resolver);
+        assert_eq!(responses[0].to, AgentId::Conductor);
+        assert!(matches!(responses[0].kind, MessageKind::Status));
+
+        if let MessagePayload::Status { state, .. } = &responses[0].payload {
+            assert_eq!(state, "defer");
+        } else {
+            panic!("expected Status payload");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolver_parse_failure_defaults_by_severity() {
+        let gateway = mock_gateway_with_response(
+            "I'm not sure what to do here",
+        );
+        let mut agent = ResolverAgent::new(gateway);
+
+        let msg = feedback_msg(TaskId::new(), Severity::Blocker);
+        let responses = agent.handle(msg).await.unwrap();
+
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].from, AgentId::Resolver);
+        assert_eq!(responses[0].to, AgentId::Conductor);
+        assert!(matches!(responses[0].kind, MessageKind::Status));
+
+        if let MessagePayload::Status { state, .. } = &responses[0].payload {
+            assert_eq!(state, "amend");
+        } else {
+            panic!("expected Status payload");
+        }
+    }
+}
