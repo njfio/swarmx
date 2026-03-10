@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use swx_core::id::WorktreeId;
 use swx_git::worktree;
 use thiserror::Error;
@@ -17,6 +17,7 @@ pub enum PoolError {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 struct PoolEntry {
     id: WorktreeId,
     path: PathBuf,

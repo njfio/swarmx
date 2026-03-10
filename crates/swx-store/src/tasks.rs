@@ -1,6 +1,6 @@
 use rusqlite::params;
 use swx_core::id::{ProjectId, TaskId};
-use swx_core::task::{Task, TaskState};
+use swx_core::task::Task;
 
 use crate::db::{Store, StoreError, StoreResult};
 
@@ -112,7 +112,7 @@ impl Store {
 mod tests {
     use super::*;
     use swx_core::id::ProjectId;
-    use swx_core::task::Task;
+    use swx_core::task::{Task, TaskState};
 
     fn test_store() -> Store {
         Store::open_in_memory().unwrap()

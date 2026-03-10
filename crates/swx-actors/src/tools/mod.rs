@@ -27,13 +27,14 @@ pub trait Tool: Send + Sync {
 }
 
 /// Registry of available tools.
+#[derive(Default)]
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
 }
 
 impl ToolRegistry {
     pub fn new() -> Self {
-        Self { tools: HashMap::new() }
+        Self::default()
     }
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {

@@ -47,7 +47,7 @@ SwarmX is a Rust workspace with these crates:
 - **swx-llm** — LLM provider abstraction. `LlmProvider` trait, `ClaudeProvider`, `MockProvider`, `LlmGateway` (routing, token tracking, budgets).
 - **swx-git** — Git CLI wrapper. Worktree create/list/remove.
 - **swx-sandbox** — Sandbox profiles (read-only, standard, network, evolve-*), worktree pool, and verification runner.
-- **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (Store-backed message router with gate pipeline, LLM-based TaskRouter, reviewer/amend cycle), `GateKeeper` service, `TaskRouter` (LLM classification), agent implementations (Backend, Frontend, Api, Data, Reviewer, Resolver).
+- **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (Store-backed message router with gate pipeline, LLM-based TaskRouter, reviewer/amend cycle), `GateKeeper` service, `TaskRouter` (LLM classification), agent implementations (Backend, Frontend, Api, Data, Reviewer, Resolver). **Tools module**: `Tool` trait, `ToolRegistry`, `AgentRunner` (multi-turn LLM tool-use loop), `Sandbox` (path-scoped security), 9 built-in tools (read_file, write_file, edit_file, list_files, search_files, run_command, git_status, git_diff, git_commit).
 - **swxd** — Daemon binary. Boots actor system, gRPC server (tonic), SQLite store at `~/.swx/swx.db`.
 - **swx** — CLI binary (clap). Connects to swxd via gRPC.
 
@@ -74,6 +74,7 @@ CLI (swx) → gRPC → swxd → Conductor → TaskRouter → Agent → LlmGatewa
 - **Task routing**: `TaskRouter` uses LLM to classify incoming tasks and route to the appropriate execution agent (Frontend, Backend, Api, Data). Falls back to Backend on unrecognized responses.
 - **Amend cycle**: Reviewer feedback → Resolver triage → amend (re-send to agent) or defer (proceed). Bounded by `ConductorConfig.max_amend_attempts` (default 3, configurable in `.swx/project.toml`).
 - **SharedStore**: `Arc<Mutex<Store>>` is the single source of truth for task state, replacing in-memory HashMaps.
+- **Agent tool execution**: `AgentRunner` drives a multi-turn LLM→tool→LLM loop. Tools implement a `Tool` trait; `ToolRegistry` provides named dispatch. All file tools go through a path-scoped `Sandbox` that rejects absolute paths and `..` escapes. Execution agents (Backend, Frontend, Api, Data) are thin wrappers that delegate to `AgentRunner` with a per-task `Sandbox`.
 
 ## Conventions
 

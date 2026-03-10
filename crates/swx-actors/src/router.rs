@@ -60,7 +60,6 @@ impl TaskRouter {
 
         // Parse: take first whitespace-delimited token, lowercase, match
         let first_token = full_response
-            .trim()
             .split_whitespace()
             .next()
             .unwrap_or("");
