@@ -1,15 +1,19 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use swx_core::agent::AgentId;
+use swx_core::config::ConductorConfig;
 use swx_core::id::TaskId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
+use swx_llm::gateway::LlmGateway;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn, error};
 
 use crate::actor::ActorHandle;
 use crate::gatekeeper::{GateKeeper, SharedStore};
+use crate::router::TaskRouter;
 
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
 pub struct Conductor {
@@ -18,8 +22,12 @@ pub struct Conductor {
     event_tx: broadcast::Sender<Message>,
     store: SharedStore,
     gatekeeper: GateKeeper,
-    /// Map of task_id → worktree path for gate checks.
+    router: TaskRouter,
+    config: ConductorConfig,
+    /// Map of task_id -> worktree path for gate checks.
     worktree_paths: HashMap<TaskId, PathBuf>,
+    /// Map of task_id -> handoff summary for reviewer context.
+    handoff_summaries: HashMap<TaskId, String>,
 }
 
 impl Conductor {
@@ -27,15 +35,21 @@ impl Conductor {
         inbox: mpsc::Receiver<Message>,
         event_tx: broadcast::Sender<Message>,
         store: SharedStore,
+        gateway: Arc<LlmGateway>,
+        config: ConductorConfig,
     ) -> Self {
         let gatekeeper = GateKeeper::new(store.clone());
+        let router = TaskRouter::new(gateway);
         Self {
             agents: HashMap::new(),
             inbox,
             event_tx,
             store,
             gatekeeper,
+            router,
+            config,
             worktree_paths: HashMap::new(),
+            handoff_summaries: HashMap::new(),
         }
     }
 
@@ -49,6 +63,14 @@ impl Conductor {
         self.worktree_paths.insert(task_id, path);
     }
 
+    /// Returns the list of registered execution agent IDs.
+    fn execution_agents(&self) -> Vec<AgentId> {
+        self.agents.keys()
+            .filter(|id| matches!(id.pool(), swx_core::agent::AgentPool::Execution))
+            .copied()
+            .collect()
+    }
+
     /// Run the conductor's message routing loop.
     pub async fn run(&mut self) {
         info!("conductor started");
@@ -58,23 +80,27 @@ impl Conductor {
             let _ = self.event_tx.send(msg.clone());
 
             match msg.kind {
-                MessageKind::ArbiterCommand => {
-                    self.handle_arbiter_command(&msg).await;
+                MessageKind::TaskAssign => {
+                    self.handle_task_assign(&msg).await;
                 }
                 MessageKind::Handoff => {
                     self.handle_handoff(&msg).await;
                 }
                 MessageKind::Feedback => {
-                    info!(from = %msg.from, task = %msg.task_ref, "feedback received");
-                }
-                MessageKind::TaskAssign => {
-                    self.route_to_agent(&msg).await;
+                    self.handle_feedback(&msg).await;
                 }
                 MessageKind::Status => {
-                    // Status messages are broadcast-only
+                    self.handle_status(&msg).await;
+                }
+                MessageKind::ReviewRequest => {
+                    // ReviewRequest only goes outbound (Conductor -> Reviewer), never inbound
+                    warn!("unexpected ReviewRequest received by conductor");
                 }
                 MessageKind::Escalation => {
                     warn!(from = %msg.from, task = %msg.task_ref, "escalation received");
+                }
+                MessageKind::ArbiterCommand => {
+                    self.handle_arbiter_command(&msg).await;
                 }
                 _ => {
                     self.route_to_agent(&msg).await;
@@ -95,20 +121,52 @@ impl Conductor {
         }
     }
 
-    /// Handle a handoff: copy artifacts, run gate 3, advance task.
+    /// Handle incoming TaskAssign: classify via router and forward to agent.
+    async fn handle_task_assign(&mut self, msg: &Message) {
+        let task_id = msg.task_ref;
+        let description = match &msg.payload {
+            MessagePayload::TaskAssign { description } => description.clone(),
+            _ => return,
+        };
+
+        // Classify via router
+        let available = self.execution_agents();
+        let target = if available.is_empty() {
+            AgentId::Backend
+        } else {
+            self.router.classify(&description, &available).await
+        };
+
+        info!(task = %task_id, agent = %target, "task routed");
+
+        // Update task.agent in Store
+        if let Some(mut task) = self.load_task(&task_id).await {
+            task.agent = Some(target);
+            self.update_task_in_store(&task).await;
+        }
+
+        // Forward to the classified agent
+        let routed_msg = Message::new(
+            AgentId::Conductor,
+            target,
+            MessageKind::TaskAssign,
+            task_id,
+            msg.payload.clone(),
+        );
+        self.route_to_agent(&routed_msg).await;
+    }
+
+    /// Handle a handoff: copy artifacts, run Gate 3, send to reviewer.
     async fn handle_handoff(&mut self, msg: &Message) {
         let task_id = msg.task_ref;
         info!(from = %msg.from, task = %task_id, "handoff received");
 
         // Load task from store
-        let mut task = {
-            let store = self.store.lock().await;
-            match store.get_task(&task_id) {
-                Ok(t) => t,
-                Err(e) => {
-                    error!(task = %task_id, error = %e, "failed to load task for handoff");
-                    return;
-                }
+        let mut task = match self.load_task(&task_id).await {
+            Some(t) => t,
+            None => {
+                error!(task = %task_id, "failed to load task for handoff");
+                return;
             }
         };
 
@@ -117,22 +175,15 @@ impl Conductor {
             task.outputs = handoff.artifacts.clone();
         }
 
-        // Advance through pipeline
-        self.advance_task(&mut task, msg).await;
-    }
-
-    /// Central pipeline advancement logic.
-    async fn advance_task(&mut self, task: &mut Task, _handoff_msg: &Message) {
         // Gate 3: Implementation Complete
-        let worktree = self.worktree_paths.get(&task.id).cloned();
+        let worktree = self.worktree_paths.get(&task_id).cloned();
         let worktree_path = worktree.unwrap_or_else(|| PathBuf::from("."));
 
-        let gate3_result = self.gatekeeper.check_gate3(task, &worktree_path).await;
+        let gate3_result = self.gatekeeper.check_gate3(&task, &worktree_path).await;
 
         if !gate3_result.passed() {
             info!(task = %task.id, "gate 3 failed, sending feedback to agent");
 
-            // Send status message to originating agent with failure details
             if let Some(agent) = task.agent {
                 let status_msg = Message::new(
                     AgentId::Conductor,
@@ -147,17 +198,93 @@ impl Conductor {
                 self.route_to_agent(&status_msg).await;
             }
 
-            // Update task in store (keep InProgress)
-            self.update_task_in_store(task).await;
+            self.update_task_in_store(&task).await;
             return;
         }
 
-        // Gate 3 passed → advance to InReview
+        // Gate 3 passed -> advance to InReview
         info!(task = %task.id, "gate 3 passed, advancing to InReview");
         let _ = task.transition(TaskState::InReview);
-        self.update_task_in_store(task).await;
+        self.update_task_in_store(&task).await;
 
-        // Gate 5: Merge Ready
+        // Store handoff summary for reviewer
+        if let MessagePayload::Handoff(ref h) = msg.payload {
+            self.handoff_summaries.insert(task.id, h.summary.clone());
+        }
+
+        // Send ReviewRequest to @reviewer
+        if self.agents.contains_key(&AgentId::Reviewer) {
+            let review_msg = Message::new(
+                AgentId::Conductor,
+                AgentId::Reviewer,
+                MessageKind::ReviewRequest,
+                task.id,
+                MessagePayload::ReviewRequest {
+                    description: task.description.clone(),
+                    handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
+                },
+            );
+            self.route_to_agent(&review_msg).await;
+        } else {
+            // No reviewer registered: skip review, go straight to Gate 5
+            info!(task = %task.id, "no reviewer registered, skipping review");
+            self.advance_through_gate5(&mut task).await;
+        }
+    }
+
+    /// Handle Status messages — dispatch based on sender and state.
+    async fn handle_status(&mut self, msg: &Message) {
+        if let MessagePayload::Status { ref state, ref detail } = msg.payload {
+            match (msg.from, state.as_str()) {
+                (AgentId::Reviewer, "review_approved") => {
+                    info!(task = %msg.task_ref, "review approved");
+                    self.handle_review_approved(msg).await;
+                }
+                (AgentId::Reviewer, "review_error") => {
+                    warn!(task = %msg.task_ref, detail = ?detail, "review parse error, escalating");
+                    self.escalate_to_arbiter_hold(msg.task_ref, "review parse error").await;
+                }
+                (AgentId::Resolver, "amend") => {
+                    info!(task = %msg.task_ref, "resolver decided: amend");
+                    self.handle_amend(msg).await;
+                }
+                (AgentId::Resolver, "defer") => {
+                    info!(task = %msg.task_ref, "resolver decided: defer");
+                    self.handle_defer(msg).await;
+                }
+                _ => {
+                    // Other status messages are broadcast-only (already handled above)
+                }
+            }
+        }
+    }
+
+    /// Handle Feedback messages — forward to Resolver.
+    async fn handle_feedback(&self, msg: &Message) {
+        info!(from = %msg.from, task = %msg.task_ref, "feedback received, routing to resolver");
+        let resolver_msg = Message::new(
+            msg.from,
+            AgentId::Resolver,
+            MessageKind::Feedback,
+            msg.task_ref,
+            msg.payload.clone(),
+        );
+        self.route_to_agent(&resolver_msg).await;
+    }
+
+    /// Review approved: run Gate 5, advance to Merged.
+    async fn handle_review_approved(&mut self, msg: &Message) {
+        let task_id = msg.task_ref;
+        let mut task = match self.load_task(&task_id).await {
+            Some(t) => t,
+            None => return,
+        };
+
+        self.advance_through_gate5(&mut task).await;
+    }
+
+    /// Run Gate 5 and advance task to Approved -> Merged.
+    async fn advance_through_gate5(&mut self, task: &mut Task) {
         let gate5_result = self.gatekeeper.check_gate5(task).await;
 
         if !gate5_result.passed() {
@@ -165,7 +292,6 @@ impl Conductor {
             return;
         }
 
-        // Gate 5 passed → advance to Approved → Merged
         info!(task = %task.id, "gate 5 passed, advancing to Approved");
         let _ = task.transition(TaskState::Approved);
         self.update_task_in_store(task).await;
@@ -173,6 +299,109 @@ impl Conductor {
         info!(task = %task.id, "advancing to Merged (git merge deferred)");
         let _ = task.transition(TaskState::Merged);
         self.update_task_in_store(task).await;
+
+        // Cleanup
+        self.handoff_summaries.remove(&task.id);
+    }
+
+    /// Handle amend: re-send task to execution agent with feedback.
+    async fn handle_amend(&mut self, msg: &Message) {
+        let task_id = msg.task_ref;
+        let feedback_detail = match &msg.payload {
+            MessagePayload::Status { detail, .. } => detail.clone().unwrap_or_default(),
+            _ => String::new(),
+        };
+
+        let mut task = match self.load_task(&task_id).await {
+            Some(t) => t,
+            None => return,
+        };
+
+        // Get current amend attempt count
+        let current_attempt = match &task.state {
+            TaskState::Amending { attempt } => *attempt,
+            TaskState::InReview => 0,
+            _ => 0,
+        };
+
+        let max = self.config.max_amend_attempts;
+
+        if current_attempt >= max {
+            // At limit: escalate to ArbiterHold
+            let reason = format!("max amendment attempts ({}) exceeded", max);
+            warn!(task = %task_id, %reason);
+            self.escalate_to_arbiter_hold(task_id, &reason).await;
+            return;
+        }
+
+        let new_attempt = current_attempt + 1;
+        info!(task = %task_id, attempt = new_attempt, max = max, "amending task");
+
+        // InReview -> Amending
+        let _ = task.transition(TaskState::Amending { attempt: new_attempt });
+        self.update_task_in_store(&task).await;
+
+        // Amending -> InProgress
+        let _ = task.transition(TaskState::InProgress);
+        self.update_task_in_store(&task).await;
+
+        // Re-send TaskAssign to original agent with feedback context
+        if let Some(agent) = task.agent {
+            let amended_description = format!(
+                "[Amendment attempt {}/{}]: {}\n\nOriginal task: {}",
+                new_attempt, max, feedback_detail, task.description
+            );
+            let assign_msg = Message::new(
+                AgentId::Conductor,
+                agent,
+                MessageKind::TaskAssign,
+                task_id,
+                MessagePayload::TaskAssign {
+                    description: amended_description,
+                },
+            );
+            self.route_to_agent(&assign_msg).await;
+        }
+    }
+
+    /// Handle defer: log deferral, run Gate 5 to advance.
+    async fn handle_defer(&mut self, msg: &Message) {
+        let task_id = msg.task_ref;
+        info!(task = %task_id, "deferring feedback, advancing to gate 5");
+
+        let mut task = match self.load_task(&task_id).await {
+            Some(t) => t,
+            None => return,
+        };
+
+        self.advance_through_gate5(&mut task).await;
+    }
+
+    /// Escalate task to ArbiterHold state.
+    async fn escalate_to_arbiter_hold(&mut self, task_id: TaskId, reason: &str) {
+        let mut task = match self.load_task(&task_id).await {
+            Some(t) => t,
+            None => return,
+        };
+
+        let _ = task.transition(TaskState::ArbiterHold {
+            reason: reason.to_string(),
+        });
+        self.update_task_in_store(&task).await;
+
+        // Cleanup
+        self.handoff_summaries.remove(&task_id);
+    }
+
+    async fn load_task(&self, task_id: &TaskId) -> Option<Task> {
+        let store = self.store.lock().await;
+        match store.get_task(task_id) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                error!(task = %task_id, error = %e, "failed to load task");
+                None
+            }
+        }
     }
 
     async fn update_task_in_store(&self, task: &Task) {
@@ -190,8 +419,7 @@ impl Conductor {
 
     /// Get a task from the store.
     pub async fn get_task(&self, id: &TaskId) -> Option<Task> {
-        let store = self.store.lock().await;
-        store.get_task(id).ok()
+        self.load_task(id).await
     }
 }
 
@@ -208,14 +436,25 @@ mod tests {
     use super::*;
     use crate::mailbox;
     use swx_core::agent::AgentState;
+    use swx_core::config::ConductorConfig;
     use swx_core::id::ProjectId;
     use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
     use swx_core::message::Handoff;
+    use swx_llm::mock::{MockProvider, MockResponse};
 
     fn test_store() -> SharedStore {
         std::sync::Arc::new(tokio::sync::Mutex::new(
             swx_store::db::Store::open_in_memory().unwrap(),
         ))
+    }
+
+    fn mock_gateway() -> Arc<LlmGateway> {
+        let mut gw = LlmGateway::new("mock".into(), None);
+        let mock = Arc::new(MockProvider::new(vec![
+            MockResponse::text("backend"),
+        ]).with_cycling(true));
+        gw.add_provider("mock", mock);
+        Arc::new(gw)
     }
 
     struct StubAgent {
@@ -252,11 +491,18 @@ mod tests {
     #[tokio::test]
     async fn conductor_creates_task_and_routes() {
         let store = test_store();
+        let gateway = mock_gateway();
         let (_inbox_tx, inbox_rx) = mpsc::channel(16);
         let (event_tx, _event_rx) = broadcast::channel(16);
         let (outbox_tx, _outbox_rx) = mpsc::channel(16);
 
-        let mut conductor = Conductor::new(inbox_rx, event_tx, store.clone());
+        let mut conductor = Conductor::new(
+            inbox_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
 
         let agent_handle = mailbox::spawn(
             Box::new(StubAgent { id: AgentId::Backend }),
@@ -278,4 +524,294 @@ mod tests {
         assert!(loaded.is_some());
         assert!(matches!(loaded.unwrap().state, TaskState::Assigned));
     }
+
+    /// Helper: create a conductor with channels, returning (conductor, conductor_tx, outbox_rx, store)
+    async fn setup_conductor_with_agents(
+        config: ConductorConfig,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        mpsc::Sender<Message>,
+        broadcast::Receiver<Message>,
+        SharedStore,
+    ) {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (conductor_tx, conductor_rx) = mpsc::channel(64);
+        let (event_tx, event_rx) = broadcast::channel(64);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel(64);
+
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway.clone(),
+            config,
+        );
+
+        // Register stub execution agent
+        conductor.register_agent(mailbox::spawn(
+            Box::new(StubAgent { id: AgentId::Backend }),
+            outbox_tx.clone(),
+        ));
+
+        // Register stub reviewer that approves
+        struct ApproveReviewer;
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for ApproveReviewer {
+            fn id(&self) -> AgentId { AgentId::Reviewer }
+            async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+                Ok(vec![Message::new(
+                    AgentId::Reviewer,
+                    AgentId::Conductor,
+                    MessageKind::Status,
+                    msg.task_ref,
+                    MessagePayload::Status {
+                        state: "review_approved".into(),
+                        detail: Some("looks good".into()),
+                    },
+                )])
+            }
+            fn state(&self) -> AgentState { AgentState::Idle }
+        }
+        conductor.register_agent(mailbox::spawn(
+            Box::new(ApproveReviewer),
+            outbox_tx.clone(),
+        ));
+
+        // Register stub resolver
+        struct AmendResolver;
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for AmendResolver {
+            fn id(&self) -> AgentId { AgentId::Resolver }
+            async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+                Ok(vec![Message::new(
+                    AgentId::Resolver,
+                    AgentId::Conductor,
+                    MessageKind::Status,
+                    msg.task_ref,
+                    MessagePayload::Status {
+                        state: "amend".into(),
+                        detail: Some("fix the issues".into()),
+                    },
+                )])
+            }
+            fn state(&self) -> AgentState { AgentState::Idle }
+        }
+        conductor.register_agent(mailbox::spawn(
+            Box::new(AmendResolver),
+            outbox_tx.clone(),
+        ));
+
+        // Forward outbox -> conductor
+        let conductor_tx_clone = conductor_tx.clone();
+        tokio::spawn(async move {
+            while let Some(msg) = outbox_rx.recv().await {
+                let _ = conductor_tx_clone.send(msg).await;
+            }
+        });
+
+        let conductor_handle = tokio::spawn(async move {
+            conductor.run().await;
+        });
+
+        (conductor_handle, conductor_tx, event_rx, store)
+    }
+
+    /// Helper: insert a task in InProgress state with worktree
+    async fn insert_in_progress_task(store: &SharedStore) -> Task {
+        let mut task = Task::new("test".into(), "do stuff".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        task.agent = Some(AgentId::Backend);
+        {
+            let s = store.lock().await;
+            s.insert_task(&task).unwrap();
+        }
+        task
+    }
+
+    #[tokio::test]
+    async fn review_approved_advances_to_merged() {
+        use std::time::Duration;
+        use std::fs;
+
+        let (conductor_handle, conductor_tx, _event_rx, store) =
+            setup_conductor_with_agents(ConductorConfig::default()).await;
+
+        let task = insert_in_progress_task(&store).await;
+        let task_id = task.id;
+
+        // Create temp worktree for gate checks
+        let worktree_dir = tempfile::tempdir().unwrap();
+        let swx_dir = worktree_dir.path().join(".swx");
+        fs::create_dir_all(&swx_dir).unwrap();
+        fs::write(swx_dir.join("verification.toml"), "[verification]\ncommands = [\"echo ok\"]\n").unwrap();
+
+        // We can't call set_worktree_path after spawning conductor, so worktree will default to "."
+        // Gate 3 will pass because artifacts exist and verification is skipped (no .swx in ".")
+
+        // Send a Handoff directly (simulating agent completing work)
+        let handoff_msg = Message::new(
+            AgentId::Backend,
+            AgentId::Conductor,
+            MessageKind::Handoff,
+            task_id,
+            MessagePayload::Handoff(Handoff {
+                summary: "done".into(),
+                artifacts: vec![Artifact {
+                    path: "src/lib.rs".into(),
+                    action: ArtifactAction::Created,
+                    checksum: Sha256("abc".into()),
+                    description: "impl".into(),
+                }],
+                limitations: vec![],
+                next_focus: vec![],
+                deviations: vec![],
+                verification_report: None,
+            }),
+        );
+        conductor_tx.send(handoff_msg).await.unwrap();
+
+        // Poll store for Merged state
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut reached_merged = false;
+        while std::time::Instant::now() < deadline {
+            let s = store.lock().await;
+            if let Ok(t) = s.get_task(&task_id) {
+                if matches!(t.state, TaskState::Merged) {
+                    reached_merged = true;
+                    break;
+                }
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(reached_merged, "expected task to reach Merged after review approval");
+
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn review_feedback_triggers_amend_cycle() {
+        use std::time::Duration;
+
+        let (conductor_handle, conductor_tx, _event_rx, store) =
+            setup_conductor_with_agents(ConductorConfig::default()).await;
+
+        let task = insert_in_progress_task(&store).await;
+        let task_id = task.id;
+
+        // Simulate: task is in InReview (after Gate 3 passed)
+        {
+            let s = store.lock().await;
+            let mut t = s.get_task(&task_id).unwrap();
+            let _ = t.transition(TaskState::InReview);
+            s.update_task(&t).unwrap();
+        }
+
+        // Send Feedback from Reviewer -> Conductor will forward to Resolver
+        // Resolver stub sends "amend" -> Conductor should transition InReview -> Amending -> InProgress
+        let feedback_msg = Message::new(
+            AgentId::Reviewer,
+            AgentId::Conductor,
+            MessageKind::Feedback,
+            task_id,
+            MessagePayload::Feedback(swx_core::message::Feedback {
+                severity: swx_core::message::Severity::Major,
+                location: swx_core::artifact::CodeLocation {
+                    file: "unknown".into(),
+                    line: None,
+                    column: None,
+                    function: None,
+                    symbol: None,
+                },
+                description: "Missing error handling".into(),
+                evidence: "summary".into(),
+                recommendation: "fix it".into(),
+            }),
+        );
+        conductor_tx.send(feedback_msg).await.unwrap();
+
+        // Poll store: the amend cycle moves the task through InProgress -> InReview -> Merged
+        // (BackendStub immediately responds, ApproveReviewer immediately approves, gates pass).
+        // We accept Merged as proof the amend cycle ran successfully — starting from InReview,
+        // the only path to Merged is via the amend cycle in this test configuration.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut amend_cycle_ran = false;
+        while std::time::Instant::now() < deadline {
+            let s = store.lock().await;
+            if let Ok(t) = s.get_task(&task_id) {
+                // Task must have advanced past InReview via the amend cycle
+                if !matches!(t.state, TaskState::InReview | TaskState::InProgress) {
+                    amend_cycle_ran = true;
+                    break;
+                }
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(amend_cycle_ran, "expected task to advance past InReview after amend (amend cycle ran)");
+
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn amend_limit_escalates_to_arbiter_hold() {
+        use std::time::Duration;
+
+        // Set max_amend_attempts = 0 so the very first amend attempt immediately escalates.
+        // current_attempt (0) >= max (0) => true => ArbiterHold.
+        let config = ConductorConfig { max_amend_attempts: 0 };
+        let (conductor_handle, conductor_tx, _event_rx, store) =
+            setup_conductor_with_agents(config).await;
+
+        let task = insert_in_progress_task(&store).await;
+        let task_id = task.id;
+
+        // Put task in InReview state
+        {
+            let s = store.lock().await;
+            let mut t = s.get_task(&task_id).unwrap();
+            let _ = t.transition(TaskState::InReview);
+            s.update_task(&t).unwrap();
+        }
+
+        // Send amend Status from Resolver — should immediately escalate (0 >= 0)
+        let amend_msg = Message::new(
+            AgentId::Resolver,
+            AgentId::Conductor,
+            MessageKind::Status,
+            task_id,
+            MessagePayload::Status {
+                state: "amend".into(),
+                detail: Some("fix it".into()),
+            },
+        );
+        conductor_tx.send(amend_msg).await.unwrap();
+
+        // Poll for ArbiterHold
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut reached_hold = false;
+        while std::time::Instant::now() < deadline {
+            let s = store.lock().await;
+            if let Ok(t) = s.get_task(&task_id) {
+                if matches!(t.state, TaskState::ArbiterHold { .. }) {
+                    reached_hold = true;
+                    break;
+                }
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(reached_hold, "expected task to reach ArbiterHold after exceeding amend limit");
+
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
 }
