@@ -17,6 +17,8 @@ tracing.workspace = true
 anyhow.workspace = true
 async-trait = "0.1"
 tokio-stream = "0.1"
+glob = "0.3"
+regex = "1"
 
 [dev-dependencies]
 tempfile = "3"
