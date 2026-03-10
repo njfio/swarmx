@@ -1,10 +1,10 @@
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
 use swx_actors::agents::backend::BackendAgent;
 use swx_actors::conductor::Conductor;
+use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
 use swx_core::agent::AgentId;
 use swx_core::id::{ProjectId, TaskId};
@@ -12,7 +12,8 @@ use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::Task;
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
-use tokio::sync::{broadcast, mpsc};
+use swx_store::db::Store;
+use tokio::sync::{broadcast, mpsc, Mutex};
 use tonic::{transport::Server, Request, Response, Status};
 use tracing::info;
 
@@ -22,13 +23,10 @@ pub mod pb {
 
 use pb::swarm_x_server::{SwarmX, SwarmXServer};
 
-/// Shared task state accessible by both the gRPC handlers and the conductor.
-type SharedTasks = Arc<tokio::sync::RwLock<HashMap<TaskId, Task>>>;
-
 struct SwxService {
     conductor_tx: mpsc::Sender<Message>,
     event_rx: broadcast::Sender<Message>,
-    tasks: SharedTasks,
+    store: SharedStore,
     start_time: Instant,
     gateway: Arc<LlmGateway>,
 }
@@ -56,11 +54,14 @@ impl SwarmX for SwxService {
         let _ = task.transition(swx_core::task::TaskState::Assigned);
         let task_id = task.id;
 
-        // Store task in shared state for get_task lookups
-        self.tasks.write().await.insert(task_id, task);
+        // Write task to store
+        {
+            let store = self.store.lock().await;
+            store.insert_task(&task)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        }
 
-        // Send a TaskAssign message to conductor via channel (no lock needed).
-        // The conductor's run loop picks it up and routes to BackendAgent.
+        // Send TaskAssign to conductor
         let msg = Message::new(
             AgentId::Conductor,
             AgentId::Backend,
@@ -85,11 +86,11 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let tasks = self.tasks.read().await;
-        let task = tasks.get(&task_id)
-            .ok_or_else(|| Status::not_found("task not found"))?;
+        let store = self.store.lock().await;
+        let task = store.get_task(&task_id)
+            .map_err(|_| Status::not_found("task not found"))?;
 
-        Ok(Response::new(task_to_proto(task)))
+        Ok(Response::new(task_to_proto(&task)))
     }
 
     type ListTasksStream = tokio_stream::wrappers::ReceiverStream<Result<pb::TaskResponse, Status>>;
@@ -98,7 +99,6 @@ impl SwarmX for SwxService {
         &self,
         _request: Request<pb::ListTasksRequest>,
     ) -> Result<Response<Self::ListTasksStream>, Status> {
-        // Plan 1: return empty stream. Full implementation in Plan 2.
         let (tx, rx) = mpsc::channel(1);
         drop(tx);
         Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
@@ -142,7 +142,7 @@ impl SwarmX for SwxService {
         Ok(Response::new(pb::DaemonStatusResponse {
             running: true,
             uptime_seconds: self.start_time.elapsed().as_secs(),
-            active_agents: 1, // Plan 1: just BackendAgent
+            active_agents: 1,
             active_tasks: 0,
             session_tokens: self.gateway.session_tokens_used(),
         }))
@@ -181,18 +181,24 @@ async fn main() -> anyhow::Result<()> {
 
     info!("swxd starting...");
 
+    // Open store
+    let store_path = swx_core::config::dirs().join("swx.db");
+    std::fs::create_dir_all(store_path.parent().unwrap())?;
+    let store = Store::open(&store_path)?;
+    let shared_store: SharedStore = Arc::new(Mutex::new(store));
+    info!(path = %store_path.display(), "store opened");
+
     // Setup LLM gateway
     let mut gateway = LlmGateway::new("claude-opus-4-6".into(), Some(5_000_000));
 
-    // Use MockProvider if no API key, ClaudeProvider if available
     if std::env::var("ANTHROPIC_API_KEY").is_ok() {
         let claude = swx_llm::claude::ClaudeProvider::from_env("ANTHROPIC_API_KEY")?;
         gateway.add_provider("claude", Arc::new(claude));
         info!("using Claude API provider");
     } else {
         let mock = MockProvider::new(vec![
-            MockResponse::text("I would implement this feature with proper error handling, tests, and documentation. Here's my plan:\n\n1. Create the module structure\n2. Write the core logic\n3. Add error types\n4. Write unit tests\n\nTask complete."),
-        ]);
+            MockResponse::text("I would implement this feature with proper error handling, tests, and documentation."),
+        ]).with_cycling(true);
         gateway.add_provider("mock", Arc::new(mock));
         info!("using mock LLM provider (set ANTHROPIC_API_KEY for real API)");
     }
@@ -203,23 +209,19 @@ async fn main() -> anyhow::Result<()> {
     let (event_tx, _) = broadcast::channel::<Message>(256);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(256);
 
-    // Shared task state for gRPC handlers
-    let tasks: SharedTasks = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
-
-    // Create conductor
-    let mut conductor = Conductor::new(conductor_rx, event_tx.clone());
+    // Create conductor with store
+    let mut conductor = Conductor::new(conductor_rx, event_tx.clone(), shared_store.clone());
 
     // Spawn BackendAgent
     let backend = BackendAgent::new(gateway.clone());
     let backend_handle = mailbox::spawn(Box::new(backend), outbox_tx.clone());
     conductor.register_agent(backend_handle);
 
-    // Give conductor ownership to its run loop (avoids deadlock)
     tokio::spawn(async move {
         conductor.run().await;
     });
 
-    // Forward outbox messages to conductor inbox
+    // Forward outbox → conductor
     let conductor_tx_clone = conductor_tx.clone();
     tokio::spawn(async move {
         while let Some(msg) = outbox_rx.recv().await {
@@ -227,14 +229,14 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Start gRPC server (Plan 1: TCP. Unix domain socket deferred to Plan 2.)
+    // gRPC server
     let addr: SocketAddr = "127.0.0.1:50051".parse()?;
     let service = SwxService {
-        conductor_tx: conductor_tx.clone(),
-        event_rx: event_tx.clone(),
-        tasks: tasks.clone(),
+        conductor_tx,
+        event_rx: event_tx,
+        store: shared_store,
         start_time: Instant::now(),
-        gateway: gateway.clone(),
+        gateway,
     };
 
     info!(addr = %addr, "gRPC server listening");
