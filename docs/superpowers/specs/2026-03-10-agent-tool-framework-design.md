@@ -34,13 +34,13 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn parameters_schema(&self) -> serde_json::Value;
-    async fn execute(&self, params: serde_json::Value) -> Result<String, String>;
+    async fn execute(&self, params: serde_json::Value) -> ToolResult;
 }
 ```
 
 Lives in `swx-actors/src/tools/mod.rs`. Each tool is a struct implementing this trait. Tools hold an `Arc<Sandbox>` for path enforcement.
 
-Tools return `Result<String, String>` — content on success, error message on failure. The `ToolRegistry` wraps these into `swx_llm::provider::ToolResult` (adding the `tool_use_id` from the LLM's `ToolCall`). This separation keeps tools unaware of LLM protocol details.
+`ToolResult` reuses `swx_llm::provider::ToolResult` (fields: `tool_use_id`, `content`, `is_error`).
 
 ### 3.2 ToolRegistry
 
@@ -53,12 +53,12 @@ impl ToolRegistry {
     pub fn new() -> Self;
     pub fn register(&mut self, tool: Arc<dyn Tool>);
     pub fn definitions(&self) -> Vec<ToolDefinition>;
-    pub async fn execute(&self, name: &str, call_id: &str, params: Value) -> ToolResult;
+    pub fn execute(&self, name: &str, call_id: &str, params: Value) -> Result<ToolResult>;
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>>;
 }
 ```
 
-`definitions()` converts all registered tools into `Vec<ToolDefinition>` for passing to the LLM gateway. `execute()` looks up the tool by name, calls `tool.execute(params)`, and wraps the result into a `ToolResult` with the given `call_id` as `tool_use_id`. Unknown tool names produce a `ToolResult` with `is_error: true`.
+`definitions()` converts all registered tools into `Vec<ToolDefinition>` for passing to the LLM gateway. `execute()` looks up the tool by name and delegates. Returns an error `ToolResult` if the tool name is unknown.
 
 ### 3.3 Tool Inventory
 
@@ -126,28 +126,18 @@ pub struct AgentRunResult {
 3. Collect stream events:
    - TextDelta → accumulate into response text
    - ToolUse → collect into pending_tool_calls vec
-   - Done → call gateway.record_usage(task_id, input_tokens, output_tokens),
-             accumulate totals, check stop_reason
+   - Done → record tokens, check stop_reason
    - Error → log, continue
 4. If StopReason::ToolUse:
-   a. Execute each tool call via tools.execute(name, call_id, params)
-      - All failures (unknown tool, sandbox violation, I/O error, timeout)
-        become ToolResult { is_error: true } and are fed back to the LLM.
-        The loop never aborts on tool errors — the LLM decides how to proceed.
-   b. Track artifacts: if tool name is "write_file"/"edit_file" and result
-      is not an error, record the path and action (Created/Modified)
-   c. Append assistant message (text + tool calls) to messages
-   d. Append user message with tool results to messages
-   e. Increment iteration counter
-   f. If iterations >= max_iterations → log warning, break with current result
-   g. Go to step 2
-5. If StopReason::EndTurn:
+   a. Execute each tool call via tools.execute()
+   b. Append assistant message (text + tool calls) to messages
+   c. Append user message with tool results to messages
+   d. Increment iteration counter
+   e. If iterations >= max_iterations → break with current result
+   f. Go to step 2
+5. If StopReason::EndTurn or MaxTokens:
    → Return AgentRunResult with accumulated summary and artifacts
-6. If StopReason::MaxTokens:
-   → Log warning (response truncated), return AgentRunResult with what we have
 ```
-
-**Token tracking:** The runner calls `gateway.record_usage()` after each LLM turn (step 3). The `AgentRunResult` totals are accumulated across all turns for informational purposes only — the gateway is the source of truth for budget enforcement.
 
 ### 4.5 ChatMessage Enhancement
 
@@ -157,16 +147,12 @@ The existing `ChatMessage` needs to carry tool results for multi-turn conversati
 pub struct ChatMessage {
     pub role: Role,
     pub content: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCall>,      // new: assistant's tool calls
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_results: Vec<ToolResult>,  // new: tool execution results
 }
 ```
 
-Empty vecs for normal text messages. The `#[serde(default, skip_serializing_if)]` annotations ensure backward compatibility with existing stored messages.
-
-**Provider serialization:** The `ClaudeProvider` must convert these fields into the Claude API's content blocks format: assistant messages with `tool_calls` become `content: [{type: "text", text: ...}, {type: "tool_use", id: ..., name: ..., input: ...}]`; user messages with `tool_results` become `content: [{type: "tool_result", tool_use_id: ..., content: ...}]`. The `MockProvider` ignores these fields (it returns pre-configured responses regardless of input).
+Empty vecs for normal text messages. The `LlmProvider` implementation serializes these into the Claude API's content blocks format. The `MockProvider` ignores them (it returns pre-configured responses regardless of input).
 
 ### 4.6 Artifact Tracking
 
@@ -221,24 +207,14 @@ impl Sandbox {
 ### 5.3 Path Resolution
 
 `resolve_path()`:
-1. **Reject absolute paths** — if the input starts with `/`, return `SandboxError::PathEscapesRoot`. All tool paths must be relative to the sandbox root.
-2. Join `self.root` with the input path
-3. Canonicalize (resolve `..`, symlinks)
-4. Check the canonical path starts with the canonical root
-5. If not → `SandboxError::PathEscapesRoot`
+1. Join `self.root` with the input path
+2. Canonicalize (resolve `..`, symlinks)
+3. Check the canonical path starts with the canonical root
+4. If not → `SandboxError::PathEscapesRoot`
 
 For non-existent paths (write_file creating new files): canonicalize the parent directory and check that, then append the filename.
 
-### 5.4 Relationship to swx-sandbox Crate
-
-The existing `swx-sandbox` crate handles OS-level concerns: `SandboxProfile` (read-only, standard, network), `WorktreePool`, and verification. The new `Sandbox` struct handles application-level path enforcement. They are complementary layers:
-
-- `Sandbox` (this plan) — Rust-level path validation, fast, testable, no OS dependencies
-- `swx-sandbox` (future) — bwrap process isolation, wraps around `RunCommandTool` execution
-
-The `Sandbox` struct lives in `swx-actors/src/tools/sandbox.rs` rather than `swx-sandbox` because it is tightly coupled to the tool execution layer. When bwrap integration is added later, `RunCommandTool` will call into `swx-sandbox` for process isolation while `Sandbox` continues to handle path validation for file tools.
-
-### 5.5 Integration Point
+### 5.4 Integration Point
 
 The Conductor creates a `Sandbox` when dispatching tasks. For now, root defaults to the current working directory. When git worktree integration is added later, root becomes the task's worktree path.
 
@@ -280,7 +256,7 @@ impl Actor for BackendAgent {
 
 `build_execution_tools(sandbox)` is a shared helper that creates a `ToolRegistry` with all 9 tools, each holding the same `Arc<Sandbox>`.
 
-`build_handoff(agent_id, task_id, result)` is a shared helper that constructs the `Handoff` message from an `AgentRunResult`. Sets `summary` from `result.summary`, `artifacts` from `result.artifacts`, and `limitations`/`next_focus`/`deviations` to empty vecs, `verification_report` to `None`. Artifact checksums use `Sha256("placeholder".into())` for now — real checksums are deferred until the verification pipeline needs them.
+`build_handoff(agent_id, task_id, result)` is a shared helper that constructs the `Handoff` message from an `AgentRunResult`.
 
 ### 6.2 Assurance Agents (Reviewer, Resolver)
 
@@ -358,17 +334,7 @@ Tests use `MockProvider` with sequenced responses:
 
 Tools operate on real temp directories (`tempfile::tempdir()`). No mocking of filesystem operations — they execute for real against the temp sandbox.
 
-## 9. Breaking Changes
-
-- **`ChatMessage`** gains two new `Vec` fields. Backward compatibility maintained via `#[serde(default, skip_serializing_if = "Vec::is_empty")]`.
-- **`MessagePayload::TaskAssign`** gains `worktree_path: Option<PathBuf>`. This is a workspace-wide breaking change: every pattern match on `TaskAssign { description }` must be updated to `TaskAssign { description, .. }` or destructure both fields. Affected files: all 4 execution agents, conductor.rs (3 locations), main.rs (1 location), and associated tests.
-
-## 10. Known Limitations
-
-- **`run_command` is not process-isolated** — it executes shell commands with the daemon's full permissions. While the sandbox constrains file tool paths, `run_command` can reach outside the sandbox via shell piping or network access. This is acceptable for Plan 2C; bwrap isolation (from `swx-sandbox`) will be layered onto `RunCommandTool` in a future plan.
-- **Artifact checksums are placeholders** — `Sha256("placeholder".into())` until the verification pipeline requires real checksums.
-
-## 11. What This Does NOT Include
+## 9. What This Does NOT Include
 
 - **File ownership enforcement** — deferred to a later plan
 - **OS-level sandboxing (bwrap)** — complements path-scoped, layered later
