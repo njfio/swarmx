@@ -441,9 +441,158 @@ fn extract_ts_class_members(
     }
 }
 
-// Placeholder — implemented in Task 5
-fn extract_python_symbols(_parsed: &ParsedFile, _file_path: &Path) -> Vec<Symbol> {
-    Vec::new()
+/// Extract symbols from a Python source file.
+fn extract_python_symbols(parsed: &ParsedFile, file_path: &Path) -> Vec<Symbol> {
+    let mut symbols = Vec::new();
+    let tree = &parsed.tree;
+    let root = tree.root_node();
+    extract_python_node(&root, file_path, &parsed.source, &mut symbols, None);
+    symbols
+}
+
+fn extract_python_node(
+    node: &tree_sitter::Node,
+    file_path: &Path,
+    source: &str,
+    symbols: &mut Vec<Symbol>,
+    parent: Option<&str>,
+) {
+    let kind = node.kind();
+    match kind {
+        "function_definition" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let name = &source[name_node.byte_range()];
+                let sym_kind = if parent.is_some() {
+                    SymbolKind::Method
+                } else {
+                    SymbolKind::Function
+                };
+                symbols.push(Symbol {
+                    name: name.to_string(),
+                    kind: sym_kind,
+                    file: file_path.to_path_buf(),
+                    range: Range::from_node(node),
+                    parent: parent.map(String::from),
+                    language: Language::Python,
+                });
+            }
+            return; // Don't recurse into function bodies
+        }
+        "class_definition" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let name = &source[name_node.byte_range()];
+                symbols.push(Symbol {
+                    name: name.to_string(),
+                    kind: SymbolKind::Struct,
+                    file: file_path.to_path_buf(),
+                    range: Range::from_node(node),
+                    parent: parent.map(String::from),
+                    language: Language::Python,
+                });
+                // Recurse into class body with class name as parent
+                if let Some(body) = node.child_by_field_name("body") {
+                    let name_owned = name.to_string();
+                    for i in 0..body.child_count() {
+                        if let Some(child) = body.child(i) {
+                            extract_python_node(
+                                &child,
+                                file_path,
+                                source,
+                                symbols,
+                                Some(&name_owned),
+                            );
+                        }
+                    }
+                }
+            }
+            return; // Don't recurse again below — body handled above
+        }
+        "import_statement" => {
+            // `import os` → field "name" is a dotted_name
+            let name = if let Some(name_node) = node.child_by_field_name("name") {
+                source[name_node.byte_range()].to_string()
+            } else {
+                // Fallback: strip "import " prefix from full text
+                let text = &source[node.byte_range()];
+                text.strip_prefix("import ")
+                    .unwrap_or(text)
+                    .to_string()
+            };
+            symbols.push(Symbol {
+                name,
+                kind: SymbolKind::Import,
+                file: file_path.to_path_buf(),
+                range: Range::from_node(node),
+                parent: parent.map(String::from),
+                language: Language::Python,
+            });
+        }
+        "import_from_statement" => {
+            // `from pathlib import Path` → module_name=pathlib, name=Path
+            let module = if let Some(mod_node) = node.child_by_field_name("module_name") {
+                source[mod_node.byte_range()].to_string()
+            } else {
+                // Fallback: parse "from X import Y" from text
+                let text = &source[node.byte_range()];
+                text.strip_prefix("from ")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .unwrap_or(text)
+                    .to_string()
+            };
+            // Get the imported name(s)
+            let imported = if let Some(name_node) = node.child_by_field_name("name") {
+                source[name_node.byte_range()].to_string()
+            } else {
+                String::new()
+            };
+            let display_name = if imported.is_empty() {
+                module
+            } else {
+                format!("{module}.{imported}")
+            };
+            symbols.push(Symbol {
+                name: display_name,
+                kind: SymbolKind::Import,
+                file: file_path.to_path_buf(),
+                range: Range::from_node(node),
+                parent: parent.map(String::from),
+                language: Language::Python,
+            });
+        }
+        "expression_statement" => {
+            // Module-level assignments: `MAX_SIZE = 100`
+            // Only treat as Constant when at module level (no parent)
+            if parent.is_none() {
+                for i in 0..node.child_count() {
+                    if let Some(child) = node.child(i) {
+                        if child.kind() == "assignment" {
+                            if let Some(left) = child.child_by_field_name("left") {
+                                if left.kind() == "identifier" {
+                                    let name = &source[left.byte_range()];
+                                    symbols.push(Symbol {
+                                        name: name.to_string(),
+                                        kind: SymbolKind::Constant,
+                                        file: file_path.to_path_buf(),
+                                        range: Range::from_node(node),
+                                        parent: None,
+                                        language: Language::Python,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // Recurse into children for top-level traversal (skip class bodies, handled above)
+    for i in 0..node.child_count() {
+        if let Some(child) = node.child(i) {
+            extract_python_node(&child, file_path, source, symbols, parent);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -668,5 +817,98 @@ import fs from 'fs';
         assert_eq!(imports.len(), 2);
         assert!(imports[0].name.contains("useState"));
         assert!(imports[1].name.contains("fs"));
+    }
+
+    #[test]
+    fn test_python_function_and_class() {
+        let source = r#"
+def greet(name):
+    return f"Hello, {name}"
+
+class Animal:
+    def speak(self):
+        return "..."
+
+    def eat(self, food):
+        return f"eating {food}"
+"#;
+        let symbols = parse_and_extract(source, ".py");
+
+        // Top-level function
+        let fns: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Function)
+            .collect();
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].name, "greet");
+        assert!(fns[0].parent.is_none());
+        assert_eq!(fns[0].language, Language::Python);
+
+        // Class
+        let classes: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Struct)
+            .collect();
+        assert_eq!(classes.len(), 1);
+        assert_eq!(classes[0].name, "Animal");
+
+        // Methods inside class
+        let methods: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Method)
+            .collect();
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods[0].name, "speak");
+        assert_eq!(methods[0].parent.as_deref(), Some("Animal"));
+        assert_eq!(methods[1].name, "eat");
+        assert_eq!(methods[1].parent.as_deref(), Some("Animal"));
+    }
+
+    #[test]
+    fn test_python_imports() {
+        let source = r#"
+import os
+from pathlib import Path
+from collections import OrderedDict
+"#;
+        let symbols = parse_and_extract(source, ".py");
+
+        let imports: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Import)
+            .collect();
+        assert_eq!(imports.len(), 3);
+
+        // `import os`
+        assert_eq!(imports[0].name, "os");
+        assert_eq!(imports[0].language, Language::Python);
+
+        // `from pathlib import Path`
+        assert_eq!(imports[1].name, "pathlib.Path");
+
+        // `from collections import OrderedDict`
+        assert_eq!(imports[2].name, "collections.OrderedDict");
+    }
+
+    #[test]
+    fn test_python_constant_and_assignment() {
+        let source = r#"
+MAX_SIZE = 100
+DEBUG = True
+
+def helper():
+    local_var = 42
+"#;
+        let symbols = parse_and_extract(source, ".py");
+
+        let consts: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Constant)
+            .collect();
+        // Only module-level assignments, not `local_var` inside the function
+        assert_eq!(consts.len(), 2);
+        assert_eq!(consts[0].name, "MAX_SIZE");
+        assert_eq!(consts[1].name, "DEBUG");
+        assert!(consts[0].parent.is_none());
     }
 }
