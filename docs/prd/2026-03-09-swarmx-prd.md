@@ -122,14 +122,23 @@ SwxRoot (system supervisor)
 │   ├── ArchitectAgent
 │   └── PlannerAgent
 ├── ExecutionPool (restart-one, dynamic scaling)
-│   ├── ImplAgent[0..N]
+│   ├── FrontendAgent
+│   ├── BackendAgent
 │   ├── ApiAgent
 │   ├── DataAgent
-│   └── InfraAgent
+│   ├── InfraAgent
+│   └── IntegratorAgent
+├── SpecialistPool (restart-one, on-demand)
+│   ├── RefactorAgent
+│   ├── DebugAgent
+│   ├── MigrateAgent
+│   ├── A11yAgent
+│   └── I18nAgent
 ├── AssurancePool (restart-one)
 │   ├── TesterAgent
 │   ├── ReviewerAgent
 │   ├── SecurityAgent
+│   ├── PerfAgent
 │   └── DocsAgent
 ├── DeliveryPool (restart-one)
 │   ├── MergerAgent
@@ -150,7 +159,40 @@ SwxRoot (system supervisor)
     └── McpServer
 ```
 
-Each agent from agents.md maps to a supervised actor. The new **EvolvePool** contains four actors not in the original spec that handle self-improvement. Infrastructure actors are always running; agent actors activate on demand.
+Each agent from agents.md maps to a supervised actor. The new **EvolvePool** contains four actors not in the original spec that handle self-improvement. The **SpecialistPool** contains on-demand agents spawned only when the Conductor detects a task that requires specialized expertise. Infrastructure actors are always running; agent actors activate on demand.
+
+### 4.1.1 Agent Mapping (agents.md → SwarmX actors)
+
+| agents.md Role | SwarmX Actor | Pool | Notes |
+|---------------|-------------|------|-------|
+| @conductor | Conductor | Root | Orchestration supervisor with TaskRouter, GateKeeper, EventBus |
+| @spec | SpecAgent | Planning | Requirements, acceptance criteria |
+| @architect | ArchitectAgent | Planning | ADRs, contracts, risk assessment |
+| @planner | PlannerAgent | Planning | Task decomposition |
+| @frontend | FrontendAgent | Execution | File ownership: src/components/**, *.tsx, *.css. Cannot contain business logic. |
+| @backend | BackendAgent | Execution | File ownership: src/api/**, src/services/**. Must use @data's repository pattern. |
+| @data | DataAgent | Execution | File ownership: src/models/**, migrations/** |
+| @api | ApiAgent | Execution | File ownership: src/routes/**, openapi/** |
+| @infra | InfraAgent | Execution | File ownership: Dockerfile, CI/CD, IaC |
+| @integrator | IntegratorAgent | Execution | Third-party APIs, webhooks. Network sandbox profile. |
+| @tester | TesterAgent | Assurance | Test generation and execution |
+| @reviewer | ReviewerAgent | Assurance | Code review, quality checks |
+| @security | SecurityAgent | Assurance | OWASP, dependency audit, secrets scan |
+| @perf | PerfAgent | Assurance | Benchmarks, profiling, regression detection |
+| @docs | DocsAgent | Assurance | Documentation sync |
+| @merger | MergerAgent | Delivery | Branch merge, conflict resolution |
+| @resolver | ResolverAgent | Delivery | Feedback routing, amend coordination |
+| @refactor | RefactorAgent | Specialist | On-demand: extract, rename, restructure |
+| @debug | DebugAgent | Specialist | On-demand: root cause analysis |
+| @migrate | MigrateAgent | Specialist | On-demand: schema/API migrations |
+| @a11y | A11yAgent | Specialist | On-demand: accessibility audit |
+| @i18n | I18nAgent | Specialist | On-demand: internationalization |
+| — (new) | ReflectionAgent | Evolve | Post-task self-critique |
+| — (new) | SkillEvolver | Evolve | Skill file evolution |
+| — (new) | ScaffoldEvolver | Evolve | System prompt/workflow evolution |
+| — (new) | MemoryConsolidator | Evolve | Episodic → semantic consolidation |
+
+Specialist agents are spawned on-demand by the Conductor when task analysis reveals the need (e.g., a task touching database schemas triggers @migrate). They share the Execution sandbox profile and are torn down after task completion.
 
 ### 4.2 Actor Lifecycle
 
@@ -232,7 +274,7 @@ conductor.send(Handoff { task, artifacts, report }).await;
 
 ### 4.5 Dynamic Scaling
 
-The ExecutionPool dynamically spawns ImplAgent actors for parallel sub-tasks. Each gets its own git worktree. On a 16-core/64GB machine: 4-6 concurrent ImplAgents. Planning, Assurance, and Delivery pools are fixed-size (one actor per role).
+The ExecutionPool dynamically spawns execution agent actors for parallel sub-tasks. Each gets its own git worktree. On a 16-core/64GB machine: 4-6 concurrent execution agents. The Conductor routes sub-tasks to specific agents based on file ownership (e.g., frontend changes → @frontend, API changes → @backend). Planning, Assurance, and Delivery pools are fixed-size (one actor per role). Specialist agents spawn on-demand and are torn down when idle.
 
 ---
 
@@ -374,9 +416,11 @@ Auto-rollback if post-evolution task success rate drops below pre-evolution base
 
 TaskId(Ulid)
 EpicId(Ulid)
-AgentId(enum)           // Conductor, Spec, Architect, Planner, Impl(u8),
-                        // Api, Data, Infra, Tester, Reviewer, Security,
-                        // Docs, Merger, Resolver, Reflection, SkillEvolver,
+AgentId(enum)           // Conductor, Spec, Architect, Planner,
+                        // Frontend, Backend, Api, Data, Infra, Integrator,
+                        // Refactor, Debug, Migrate, A11y, I18n,
+                        // Tester, Reviewer, Security, Perf, Docs,
+                        // Merger, Resolver, Reflection, SkillEvolver,
                         // ScaffoldEvolver, MemoryConsolidator
 MessageId(Ulid)
 SkillId(String)         // "code-change-verification"
@@ -413,6 +457,7 @@ enum TaskState {
     Created, Assigned, InProgress, InReview,
     Approved, Merged, Verified, Closed,
     Blocked(String), Escalated(String),
+    ArbiterHold(String),    // Arbiter veto — manual hold, requires `swx veto lift`
     Cancelled, Amending(u8), Reverting,
 }
 
@@ -496,8 +541,7 @@ struct EpisodicMemory {
     agent_id: AgentId,
     project_id: ProjectId,
     timestamp: DateTime<Utc>,
-    outcome: Outcome,
-    reflection: Reflection,
+    reflection: Reflection,         // Contains outcome, analysis, lessons
     tools_used: Vec<String>,
     skills_invoked: Vec<SkillId>,
     duration_ms: u64,
@@ -577,7 +621,7 @@ struct Evolution {
 | reflections | Past reflections vectorized for similarity search |
 | solutions | Voyager-style solution library |
 
-Embedding model: voyage-code-3 via API. Dimensions: 1024. Index: IVF_PQ.
+Embedding model: voyage-code-3 via API. Dimensions: 1024. Index: IVF_PQ. The embedding provider is abstracted behind an `EmbeddingProvider` trait (same pattern as LlmProvider). Fallback: if the Voyage API is unavailable, indexing operations are queued and retried. Semantic search degrades to keyword search (tree-sitter symbol matching) until embeddings are available.
 
 ### 6.3 Storage Layout
 
@@ -720,6 +764,8 @@ swx
 - **Monaco Editor** for diff review
 - **xterm.js** (WebGL addon) for agent terminal output
 
+**Reconnection strategy:** SSE auto-reconnects with exponential backoff (1s, 2s, 4s, max 30s). On reconnect, the dashboard fetches full state via HTTP REST, then resumes SSE for incremental updates. WebSocket terminals reconnect and resume from the last received position. Multiple browser tabs share the same SSE connection via `BroadcastChannel`.
+
 ---
 
 ## 9. Code Intelligence
@@ -762,9 +808,11 @@ Each agent command runs inside bwrap with:
 
 | Profile | Use | Permissions |
 |---------|-----|-------------|
-| read-only | @reviewer, @security | Read files, no write, no execute |
-| standard | @impl, @tester, @data | Write to worktree, run builds/tests, no network |
+| read-only | @reviewer, @security, @perf | Read files, no write, no execute |
+| standard | @frontend, @backend, @api, @data, @tester, specialists | Write to worktree, run builds/tests, no network |
 | network | @integrator | Standard + allowlisted network endpoints |
+| evolve-skill | SkillEvolver | Write to `~/.swx/skills/` and `{project}/.swx/skills/` only. No application source. |
+| evolve-scaffold | ScaffoldEvolver | Write to `~/.swx/` config files only. Arbiter-tier changes require approval before write. |
 
 ### 10.4 Resource Limits
 
@@ -798,11 +846,363 @@ Initial implementation: `ClaudeProvider` using Claude Opus 4.6. Future: OpenAI, 
 - **Model routing:** Config maps agent roles to models. E.g., @reviewer → opus, @tester → sonnet.
 - **Retry with backoff:** 3x retry on transient errors. Respect Retry-After.
 
+### 11.3 Error Handling Strategy
+
+Implementing agents.md §10 five-level error classification:
+
+| Level | Scope | Examples | Recovery |
+|-------|-------|----------|----------|
+| L1: Tool Error | Single tool call | File not found, command failed | Retry once, then report to agent for alternative approach |
+| L2: Agent Error | Agent execution | LLM malformed response, infinite loop, context overflow | Supervisor restarts actor. After 3 crashes → circuit breaker → escalate to Conductor |
+| L3: Task Error | Entire task | All attempts failed, budget exhausted | Conductor escalates to Arbiter with full trace and reflection |
+| L4: System Error | Subsystem | LLM provider down, SQLite locked, sandbox crash | Infrastructure actor restarts. Dependent agents pause and retry on recovery |
+| L5: Fatal Error | Entire daemon | OOM, disk full, corrupted state | Graceful shutdown. On restart: replay unacknowledged messages from event log |
+
+**LLM-specific error handling:**
+
+| Failure Mode | Detection | Recovery |
+|-------------|-----------|----------|
+| Malformed tool calls | JSON schema validation on every response | Inject correction prompt: "Your last tool call was malformed: {error}. Please retry." Max 3 corrections per turn. |
+| Infinite loop | Track last 10 tool calls. If 3+ identical calls → loop detected | Inject: "You appear to be repeating the same action. Stop and reassess your approach." If persists → crash → supervisor restart with reflection. |
+| Context overflow | Track token count per context assembly | Truncate lowest-priority context items (per §11.4 priority order). If task spec itself exceeds limit → split task. |
+| Token budget exceeded | `task.tokens_used >= task.token_budget` | Soft limit (80%): warn agent. Hard limit (100%): force handoff with partial results. Conductor decides: extend budget or reassign. |
+| Provider rate limit | HTTP 429 + Retry-After header | Queue request, respect Retry-After. Redistribute queued requests by task priority. |
+| Provider outage | 3 consecutive failures + no Retry-After | Circuit breaker on provider. If fallback provider configured → route there. Otherwise → pause all LLM-dependent agents, alert Arbiter. |
+| Cost runaway | Per-session token accounting exceeds `[llm] session_budget` | Hard stop all agents. Require `swx daemon resume --budget <new>` to continue. |
+
+**Global spending limits (config.toml):**
+
+```toml
+[llm]
+session_budget = 5_000_000       # max tokens per daemon session
+task_budget_default = 500_000    # default per-task budget
+alert_threshold = 0.8            # alert at 80% of session budget
+```
+
+### 11.4 Context Management Rules
+
+Implementing agents.md §11 context assembly:
+
+**Limits:**
+- Max 20 files per agent context
+- Max 500 lines per file (truncate with "... [truncated, {N} more lines]")
+- Only @architect may read the full project structure; other agents receive scoped views
+
+**Context priority order (highest → lowest):**
+
+1. Task specification and acceptance criteria
+2. Agent contract (role definition, constraints, file ownership boundaries)
+3. Active feedback from previous review cycles
+4. Files directly referenced in the task spec
+5. Files identified by code intelligence (callers, callees, type definitions)
+6. Active skills triggered by the current task
+7. Relevant episodic memories (last 3 similar tasks)
+8. Relevant semantic memories (pattern matches)
+
+The `ContextBuilder` enforces these limits. When total context exceeds the model's window, items are dropped from the bottom of the priority list. The builder logs what was excluded so reflections can identify context gaps.
+
 ---
 
-## 12. MCP Server
+## 12. File Ownership and Enforcement
 
-swxd exposes an MCP server for IDE integration:
+### 12.1 Ownership Map
+
+Per-project file ownership is defined in `{project}/.swx/ownership.toml`:
+
+```toml
+# Each path pattern maps to exactly one owning agent
+[ownership]
+"src/components/**"     = "frontend"
+"src/pages/**"          = "frontend"
+"src/styles/**"         = "frontend"
+"*.tsx"                 = "frontend"
+"*.css"                 = "frontend"
+"src/api/**"            = "backend"
+"src/services/**"       = "backend"
+"src/routes/**"         = "api"
+"openapi/**"            = "api"
+"src/models/**"         = "data"
+"migrations/**"         = "data"
+"Dockerfile"            = "infra"
+".github/**"            = "infra"
+"terraform/**"          = "infra"
+"tests/**"              = "tester"
+"docs/**"               = "docs"
+```
+
+### 12.2 Enforcement
+
+File ownership is enforced at **two levels**:
+
+1. **Tool-call interception (primary):** Before executing any `WriteFile` tool call, the sandbox checks the target path against `ownership.toml`. If the writing agent does not own the path, the write is blocked and the agent receives: "OWNERSHIP VIOLATION: {path} is owned by @{owner}. Request a handoff or sub-task for this file." The blocked write is logged.
+
+2. **Sandbox binding (secondary):** For strict mode projects, bubblewrap `--bind` is configured to only make the agent's owned directories writable. All other project directories are `--ro-bind`.
+
+**Cross-boundary protocol:** When an agent needs to modify files it doesn't own, it sends a `Query` message to the Conductor requesting a sub-task for the owning agent. The Conductor creates a child task routed to the owner.
+
+### 12.3 Default Ownership
+
+On `swx project init`, ownership.toml is generated by analyzing the project structure with tree-sitter and heuristics. The developer can edit it. Files not matching any pattern are owned by `backend` (the catch-all).
+
+---
+
+## 13. GitHub Workflow Integration
+
+### 13.1 Branch Strategy
+
+Implementing agents.md §6:
+
+| Branch | Purpose |
+|--------|---------|
+| `main` | Production-ready. Protected. Only @merger writes. |
+| `develop` | Integration branch. Agents merge here first. |
+| `task/{TASK-ULID}-{slug}` | Per-task branches created in worktrees. |
+| `evolve/{EVOLUTION-ULID}` | Self-improvement branches (skill/scaffold changes). |
+
+### 13.2 Commit Conventions
+
+```
+<type>(<scope>): <description>
+
+[body]
+
+Task: TASK-{ULID}
+Agent: @{agent-id}
+```
+
+Types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `perf`, `security`
+
+All commits are signed with the SwarmX GPG key. Each commit references its task ID for traceability.
+
+### 13.3 PR Protocol
+
+When `[project] github_integration = true`:
+
+1. @merger creates a PR from `task/{id}` → `develop`
+2. PR body includes: task description, agent chain, diff summary, test results, gate results
+3. If the project has GitHub Actions CI, @merger waits for CI green before merging
+4. Arbiter can review PRs in the dashboard or via GitHub directly
+5. `swx veto` on a PR adds a "HOLD" label and blocks merge
+
+### 13.4 Issue Integration
+
+When `[project] github_issues = true`:
+
+- `swx task "..."` optionally creates a GitHub Issue
+- Task state changes update issue labels
+- Task completion closes the issue with a summary comment
+- `swx task --from-issue 42` creates a task from an existing GitHub issue
+
+### 13.5 Scoping Decision
+
+GitHub integration is **optional** and off by default. Local-only workflow is the primary mode. Enable with:
+
+```toml
+[project]
+github_integration = true
+github_issues = true
+```
+
+---
+
+## 14. Skill System Runtime
+
+### 14.1 Skill Loading (Progressive Disclosure)
+
+Implementing agents.md §5.2 three-stage loading:
+
+| Stage | When | What Loads |
+|-------|------|------------|
+| Stage 1: Discovery | Agent activation | Skill name, description, trigger condition (from frontmatter). Loaded into agent contract as available tools. |
+| Stage 2: Activation | Trigger matches current task | Full SKILL.md body loaded into agent context. Scripts and references identified. |
+| Stage 3: Execution | Agent invokes skill | Scripts run in sandbox. References loaded into context. Verification results captured. |
+
+This avoids bloating agent context with unused skills. An agent with 20 available skills only loads the 2-3 triggered ones.
+
+### 14.2 Skill File Mapping
+
+```
+agents.md skills: .agents/skills/{name}/SKILL.md
+                                       → loaded at init into skill registry
+SwarmX global:    ~/.swx/skills/{name}/SKILL.md
+                                       → global skills shared across projects
+SwarmX project:   {project}/.swx/skills/{name}/SKILL.md
+                                       → project-specific overrides (take precedence)
+```
+
+Priority: project > global > agents.md default.
+
+### 14.3 Mandatory Skill Triggers
+
+These triggers are enforced at runtime — the agent execution loop checks after each relevant event:
+
+| Trigger | When | Skill |
+|---------|------|-------|
+| Code changed | Any file write in worktree | `code-change-verification` |
+| New file created | WriteFile creates new path | `new-file-placement` |
+| Test failure | Test command exits non-zero | `test-failure-analysis` |
+| Dependency added | package.json/Cargo.toml changed | `dependency-review` |
+| API changed | OpenAPI/route files changed | `api-change-protocol` |
+| Schema changed | Migration files changed | `schema-migration-review` |
+| Security finding | @security reports blocker | `security-remediation` |
+| PR ready | All gates pass | `pre-merge-checklist` |
+
+Skill trigger checking is handled by the GateKeeper sub-actor, which monitors file change events and fires skill activations.
+
+---
+
+## 15. API Specification
+
+### 15.1 gRPC Service (swx CLI ↔ swxd)
+
+```protobuf
+service SwarmX {
+  // Task management
+  rpc CreateTask(CreateTaskRequest) returns (Task);
+  rpc GetTask(TaskId) returns (Task);
+  rpc ListTasks(ListTasksRequest) returns (stream Task);
+  rpc CancelTask(TaskId) returns (Task);
+
+  // Streaming
+  rpc WatchTask(WatchRequest) returns (stream TaskEvent);
+  rpc WatchAgent(WatchRequest) returns (stream AgentEvent);
+  rpc StreamLogs(LogRequest) returns (stream LogEntry);
+
+  // Intervention
+  rpc Redirect(RedirectRequest) returns (Ack);
+  rpc Pause(TaskId) returns (Ack);
+  rpc Resume(TaskId) returns (Ack);
+  rpc Reassign(ReassignRequest) returns (Ack);
+
+  // Arbiter actions
+  rpc Veto(VetoRequest) returns (Ack);
+  rpc LiftVeto(TaskId) returns (Ack);
+  rpc ApproveGate(GateApprovalRequest) returns (Ack);
+  rpc RejectTask(RejectRequest) returns (Ack);
+
+  // Review
+  rpc GetTaskDiff(TaskId) returns (DiffResponse);
+  rpc GetTaskReport(TaskId) returns (TaskReport);
+
+  // Project
+  rpc InitProject(InitProjectRequest) returns (Project);
+  rpc ListProjects(Empty) returns (stream Project);
+  rpc IndexProject(IndexRequest) returns (IndexStatus);
+
+  // Memory
+  rpc SearchMemory(MemorySearchRequest) returns (stream MemoryResult);
+  rpc ForgetMemory(MemoryId) returns (Ack);
+
+  // Skills
+  rpc ListSkills(SkillFilter) returns (stream Skill);
+  rpc GetSkillHistory(SkillId) returns (stream Evolution);
+
+  // Evolution
+  rpc ListEvolutions(EvolutionFilter) returns (stream Evolution);
+  rpc ApproveEvolution(EvolutionId) returns (Ack);
+  rpc RejectEvolution(EvolutionId) returns (Ack);
+  rpc RollbackEvolution(EvolutionId) returns (Ack);
+
+  // Daemon
+  rpc DaemonStatus(Empty) returns (DaemonStatusResponse);
+  rpc AgentList(Empty) returns (stream AgentStatus);
+  rpc AgentMetrics(MetricsRequest) returns (AgentMetricsResponse);
+}
+```
+
+Transport: Unix domain socket at `$XDG_RUNTIME_DIR/swx.sock`.
+
+### 15.2 HTTP/SSE/WebSocket API (Dashboard ↔ swxd)
+
+| Method | Path | Purpose | Protocol |
+|--------|------|---------|----------|
+| GET | `/api/tasks` | List tasks (filterable) | HTTP JSON |
+| GET | `/api/tasks/{id}` | Task detail | HTTP JSON |
+| POST | `/api/tasks` | Create task | HTTP JSON |
+| GET | `/api/tasks/{id}/diff` | Task diff | HTTP JSON |
+| GET | `/api/tasks/{id}/report` | Task report | HTTP JSON |
+| POST | `/api/tasks/{id}/veto` | Veto task | HTTP JSON |
+| POST | `/api/tasks/{id}/approve` | Approve gate | HTTP JSON |
+| GET | `/api/agents` | Agent list + status | HTTP JSON |
+| GET | `/api/agents/{id}/metrics` | Agent performance | HTTP JSON |
+| GET | `/api/memory/search?q=` | Semantic memory search | HTTP JSON |
+| GET | `/api/skills` | Skill list | HTTP JSON |
+| GET | `/api/evolutions` | Evolution list | HTTP JSON |
+| POST | `/api/evolutions/{id}/approve` | Approve evolution | HTTP JSON |
+| GET | `/api/events` | Task/agent events | SSE |
+| GET | `/api/events/task/{id}` | Events for specific task | SSE |
+| WS | `/ws/terminal/{agent-id}` | Agent terminal PTY | WebSocket |
+| WS | `/ws/logs` | Streaming structured logs | WebSocket |
+
+**SSE event format:**
+```json
+{
+  "event": "agent_status",
+  "data": {
+    "agent_id": "backend",
+    "state": "executing",
+    "task_id": "01JEX...",
+    "tool_call": { "kind": "WriteFile", "path": "src/api/auth.rs" },
+    "tokens_used": 12450,
+    "timestamp": "2026-03-09T14:22:01Z"
+  }
+}
+```
+
+### 15.3 MCP Tool Schemas
+
+| Tool | Parameters | Returns |
+|------|-----------|---------|
+| `swx_task` | `{ description: string, spec_file?: string, project?: string }` | `{ task_id: string, state: string }` |
+| `swx_status` | `{ task_id?: string, agent_id?: string }` | `{ tasks: Task[], agents: AgentStatus[] }` |
+| `swx_intervene` | `{ task_id: string, action: "redirect"\|"pause"\|"resume", message?: string }` | `{ ack: bool }` |
+| `swx_review` | `{ task_id: string }` | `{ diff: string, report: TaskReport }` |
+| `swx_memory_search` | `{ query: string, project?: string, limit?: number }` | `{ results: MemoryResult[] }` |
+| `swx_veto` | `{ task_id: string, revert?: bool }` | `{ ack: bool, state: string }` |
+
+---
+
+## 16. Testing Strategy (SwarmX itself)
+
+### 16.1 Unit Tests
+
+Each crate has comprehensive unit tests. Key areas:
+- **swx-core:** Type serialization/deserialization, state machine transitions (TaskState, ActorState)
+- **swx-actors:** Actor lifecycle (idle → activated → executing → handoff → idle), message routing, supervisor restart logic
+- **swx-llm:** Response parsing, token counting, cache hit/miss, budget enforcement
+- **swx-sandbox:** Bwrap command generation, worktree create/destroy, profile selection
+- **swx-memory:** SQLite CRUD, LanceDB indexing, episodic→semantic consolidation logic
+
+### 16.2 Mock LLM Provider
+
+A `MockProvider` implementation of `LlmProvider` enables deterministic testing without API calls:
+
+```rust
+struct MockProvider {
+    responses: VecDeque<MockResponse>,  // pre-loaded response sequence
+    latency: Duration,                   // simulated latency
+    fail_after: Option<usize>,          // simulate failure at Nth call
+}
+```
+
+Used in integration tests for the full agent execution loop: task → context assembly → LLM call (mocked) → tool execution → handoff.
+
+### 16.3 Integration Tests
+
+- **Actor integration:** Spawn a minimal supervisor tree, inject a task, verify it flows through the pipeline (planning → execution → assurance → delivery)
+- **Sandbox integration:** Verify bwrap actually isolates (write outside worktree → fail, network access → fail)
+- **Event sourcing:** Crash an actor mid-task, restart, verify replay produces consistent state
+- **Evolution regression:** Apply a skill evolution, verify it does not regress existing test cases
+
+### 16.4 Dogfooding
+
+SwarmX includes `.swx/` in its own repo. After initial bootstrap, SwarmX development tasks are run through SwarmX itself, providing continuous real-world validation.
+
+---
+
+## 17. MCP Server
+
+swxd exposes an MCP server for IDE integration. See §15.3 for tool schemas.
 
 **Tools:** swx_task, swx_status, swx_intervene, swx_review, swx_memory_search, swx_veto
 
@@ -812,9 +1212,11 @@ swxd exposes an MCP server for IDE integration:
 
 ---
 
-## 13. Quality Gates
+## 18. Quality Gates
 
-Implementing agents.md §8 as runtime enforcement:
+Implementing agents.md §8 as runtime enforcement. Each gate is owned by a specific actor; the GateKeeper sub-actor within the Conductor coordinates gate checks.
+
+**Feedback routing:** Assurance agents (Tester, Reviewer, Security, Perf) send Feedback messages to the Conductor. The Conductor routes feedback to the ResolverAgent in the DeliveryPool. The Resolver determines whether the feedback requires an amend cycle (routes back to the original execution agent) or can be deferred (logged as a known issue). This separation ensures the Conductor only orchestrates, while the Resolver owns feedback triage.
 
 | Gate | Owner Actor | Passes When |
 |------|------------|-------------|
@@ -829,28 +1231,28 @@ Gate overrides: Arbiter can override any gate. Resolver can override minor-sever
 
 ---
 
-## 14. User Flows
+## 19. User Flows
 
-### 14.1 Natural Language Task (Happy Path)
+### 19.1 Natural Language Task (Happy Path)
 
 1. Developer runs `swx task "Add rate limiting to /api/users. Sliding window, 100 req/min per key."`
 2. Conductor creates TASK, routes to @spec
 3. @spec produces acceptance criteria and edge cases
 4. @architect runs implementation-strategy skill, assesses SAFE
 5. @planner decomposes into parallel sub-tasks
-6. ImplAgent[0] and ImplAgent[1] work in parallel worktrees
+6. @backend and @api work in parallel worktrees (routed by file ownership)
 7. Both run code-change-verification: PASS
 8. @reviewer reviews, @tester verifies, @security scans
 9. All gates pass → @merger merges → post-merge verified → CLOSED
 
-### 14.2 Mid-Flight Intervention
+### 19.2 Mid-Flight Intervention
 
 1. Developer runs `swx watch TASK-0052`
 2. Sees agent implementing a custom LRU cache
 3. Runs `swx intervene redirect TASK-0052 "Use moka crate instead"`
 4. Agent acknowledges, reverts, re-implements with moka
 
-### 14.3 Self-Evolution
+### 19.3 Self-Evolution
 
 1. SkillEvolver detects 3/5 Rust tasks failing clippy due to unused imports
 2. Proposes delta edit to code-change-verification skill: add `cargo fix --allow-dirty` step
@@ -859,7 +1261,7 @@ Gate overrides: Arbiter can override any gate. Resolver can override minor-sever
 5. ScaffoldEvolver proposes adding `cargo_fix` as a dedicated tool (arbiter-approval tier)
 6. Developer runs `swx evolve approve evo-0089`
 
-### 14.4 Veto and Revert
+### 19.4 Veto and Revert
 
 1. @merger merges TASK-0055
 2. Developer notices the change breaks Stripe webhook signature check
@@ -869,9 +1271,9 @@ Gate overrides: Arbiter can override any gate. Resolver can override minor-sever
 
 ---
 
-## 15. Configuration
+## 20. Configuration
 
-### 15.1 Global Config (~/.swx/config.toml)
+### 20.1 Global Config (~/.swx/config.toml)
 
 ```toml
 [daemon]
@@ -912,7 +1314,7 @@ chunk_max_tokens = 512
 reindex_on_change = true
 ```
 
-### 15.2 Per-Project Config ({project}/.swx/project.toml)
+### 20.2 Per-Project Config ({project}/.swx/project.toml)
 
 ```toml
 [project]
@@ -943,7 +1345,7 @@ command_timeout = "45m"             # Rust compilation is slow
 
 ---
 
-## 16. Crate Structure
+## 21. Crate Structure
 
 ```
 swarmx/
@@ -972,10 +1374,20 @@ swarmx/
 │   │       ├── agents/             # one module per agent type
 │   │       │   ├── spec.rs
 │   │       │   ├── architect.rs
-│   │       │   ├── impl_agent.rs
+│   │       │   ├── frontend.rs
+│   │       │   ├── backend.rs
+│   │       │   ├── api.rs
+│   │       │   ├── data.rs
+│   │       │   ├── infra.rs
+│   │       │   ├── integrator.rs
 │   │       │   ├── tester.rs
 │   │       │   ├── reviewer.rs
-│   │       │   └── ...
+│   │       │   ├── security.rs
+│   │       │   ├── perf.rs
+│   │       │   ├── docs.rs
+│   │       │   ├── merger.rs
+│   │       │   ├── resolver.rs
+│   │       │   └── specialists/    # on-demand: refactor, debug, migrate, a11y, i18n
 │   │       └── evolve/             # self-improvement actors
 │   │           ├── reflection.rs
 │   │           ├── skill_evolver.rs
@@ -1042,7 +1454,7 @@ swarmx/
 
 ---
 
-## 17. Research Sources
+## 22. Research Sources
 
 This PRD is informed by research across 100+ sources. Key references:
 
