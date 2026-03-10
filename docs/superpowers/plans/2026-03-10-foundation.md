@@ -4012,36 +4012,13 @@ enum Commands {
         #[command(subcommand)]
         action: DaemonAction,
     },
-    /// Create and manage tasks
-    Task {
-        #[command(subcommand)]
-        action: TaskAction,
-    },
-    /// Watch a task or agent in real-time
-    Watch {
-        /// Task ID or @agent-id
-        target: String,
-    },
+    // Task and Watch subcommands added in Tasks 22 and 23
 }
 
 #[derive(Subcommand)]
 enum DaemonAction {
     /// Show daemon status
     Status,
-}
-
-#[derive(Subcommand)]
-enum TaskAction {
-    /// Create a task from natural language
-    Create {
-        /// Task description
-        description: String,
-    },
-    /// Show task details
-    Show {
-        /// Task ID
-        task_id: String,
-    },
 }
 
 #[tokio::main]
@@ -4056,17 +4033,6 @@ async fn main() -> anyhow::Result<()> {
         Commands::Daemon { action } => match action {
             DaemonAction::Status => commands::daemon::status().await?,
         },
-        Commands::Task { action } => match action {
-            TaskAction::Create { description } => {
-                commands::task::create(&description).await?;
-            }
-            TaskAction::Show { task_id } => {
-                commands::task::show(&task_id).await?;
-            }
-        },
-        Commands::Watch { target } => {
-            commands::watch::watch(&target).await?;
-        }
     }
 
     Ok(())
@@ -4078,8 +4044,7 @@ async fn main() -> anyhow::Result<()> {
 `crates/swx/src/commands/mod.rs`:
 ```rust
 pub mod daemon;
-pub mod task;
-pub mod watch;
+// task and watch modules added in Tasks 22 and 23
 ```
 
 `crates/swx/src/commands/daemon.rs`:
@@ -4165,10 +4130,62 @@ pub async fn show(task_id: &str) -> anyhow::Result<()> {
 }
 ```
 
-- [ ] **Step 2: Commit**
+- [ ] **Step 2: Add task module to commands/mod.rs**
+
+Add to `crates/swx/src/commands/mod.rs`:
+```rust
+pub mod task;
+```
+
+- [ ] **Step 3: Add Task subcommand to main.rs**
+
+Add to the `Commands` enum in `crates/swx/src/main.rs`:
+```rust
+    /// Create and manage tasks
+    Task {
+        #[command(subcommand)]
+        action: TaskAction,
+    },
+```
+
+Add `TaskAction` enum:
+```rust
+#[derive(Subcommand)]
+enum TaskAction {
+    /// Create a task from natural language
+    Create {
+        /// Task description
+        description: String,
+    },
+    /// Show task details
+    Show {
+        /// Task ID
+        task_id: String,
+    },
+}
+```
+
+Add to the `match cli.command` block:
+```rust
+        Commands::Task { action } => match action {
+            TaskAction::Create { description } => {
+                commands::task::create(&description).await?;
+            }
+            TaskAction::Show { task_id } => {
+                commands::task::show(&task_id).await?;
+            }
+        },
+```
+
+- [ ] **Step 4: Verify it compiles**
+
+Run: `cargo check -p swx`
+Expected: Compiles
+
+- [ ] **Step 5: Commit**
 
 ```bash
-git add crates/swx/src/commands/task.rs
+git add crates/swx/src/commands/task.rs crates/swx/src/commands/mod.rs crates/swx/src/main.rs
 git commit -m "feat(cli): add task create and show commands"
 ```
 
@@ -4228,15 +4245,40 @@ fn truncate(s: &str, max: usize) -> String {
 }
 ```
 
-- [ ] **Step 2: Verify CLI compiles**
+- [ ] **Step 2: Add watch module to commands/mod.rs**
+
+Add to `crates/swx/src/commands/mod.rs`:
+```rust
+pub mod watch;
+```
+
+- [ ] **Step 3: Add Watch subcommand to main.rs**
+
+Add to the `Commands` enum in `crates/swx/src/main.rs`:
+```rust
+    /// Watch a task or agent in real-time
+    Watch {
+        /// Task ID or @agent-id
+        target: String,
+    },
+```
+
+Add to the `match cli.command` block:
+```rust
+        Commands::Watch { target } => {
+            commands::watch::watch(&target).await?;
+        }
+```
+
+- [ ] **Step 4: Verify CLI compiles**
 
 Run: `cargo build -p swx`
 Expected: Compiles successfully
 
-- [ ] **Step 3: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add crates/swx/src/commands/watch.rs
+git add crates/swx/src/commands/watch.rs crates/swx/src/commands/mod.rs crates/swx/src/main.rs
 git commit -m "feat(cli): add watch command for streaming task events"
 ```
 
