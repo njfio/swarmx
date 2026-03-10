@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/swx-core",
     "crates/swx-store",
+    "crates/swx-llm",
 ]
 
 [workspace.package]
