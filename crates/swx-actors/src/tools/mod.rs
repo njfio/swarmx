@@ -2,6 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use swx_core::agent::AgentId;
+use swx_core::id::TaskId;
+use swx_core::message::{Handoff, Message, MessageKind, MessagePayload};
 use swx_llm::provider::{ToolDefinition, ToolResult};
 
 pub mod sandbox;
@@ -83,6 +86,39 @@ pub struct AgentRunResult {
     pub total_output_tokens: u64,
 }
 
+/// Create a ToolRegistry with all execution tools bound to the given sandbox.
+pub fn build_execution_tools(sandbox: Arc<sandbox::Sandbox>) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
+    registry.register(Arc::new(write_file::WriteFileTool::new(sandbox.clone())));
+    registry.register(Arc::new(edit_file::EditFileTool::new(sandbox.clone())));
+    registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
+    registry.register(Arc::new(search::SearchFilesTool::new(sandbox.clone())));
+    registry.register(Arc::new(command::RunCommandTool::new(sandbox.clone())));
+    registry.register(Arc::new(git::GitStatusTool::new(sandbox.clone())));
+    registry.register(Arc::new(git::GitDiffTool::new(sandbox.clone())));
+    registry.register(Arc::new(git::GitCommitTool::new(sandbox)));
+    registry
+}
+
+/// Build a Handoff message from an AgentRunResult.
+pub fn build_handoff(agent_id: AgentId, task_id: TaskId, result: AgentRunResult) -> Message {
+    Message::new(
+        agent_id,
+        AgentId::Conductor,
+        MessageKind::Handoff,
+        task_id,
+        MessagePayload::Handoff(Handoff {
+            summary: result.summary,
+            artifacts: result.artifacts,
+            limitations: vec![],
+            next_focus: vec![],
+            deviations: vec![],
+            verification_report: None,
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +170,61 @@ mod tests {
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].name, "echo");
         assert_eq!(defs[0].description, "Echoes input back");
+    }
+
+    #[test]
+    fn build_execution_tools_registers_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Arc::new(sandbox::Sandbox::new(dir.path().to_path_buf()));
+        let registry = build_execution_tools(sandbox);
+        let defs = registry.definitions();
+        assert_eq!(defs.len(), 9);
+        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"read_file"));
+        assert!(names.contains(&"write_file"));
+        assert!(names.contains(&"edit_file"));
+        assert!(names.contains(&"list_files"));
+        assert!(names.contains(&"search_files"));
+        assert!(names.contains(&"run_command"));
+        assert!(names.contains(&"git_status"));
+        assert!(names.contains(&"git_diff"));
+        assert!(names.contains(&"git_commit"));
+    }
+
+    #[test]
+    fn build_handoff_produces_correct_message() {
+        use swx_core::id::TaskId;
+        use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
+
+        let task_id = TaskId::new();
+        let result = AgentRunResult {
+            summary: "Implemented feature X".into(),
+            artifacts: vec![Artifact {
+                path: "src/main.rs".into(),
+                action: ArtifactAction::Created,
+                checksum: Sha256("placeholder".into()),
+                description: "write_file by agent".into(),
+            }],
+            iterations: 3,
+            total_input_tokens: 1000,
+            total_output_tokens: 500,
+        };
+
+        let msg = build_handoff(AgentId::Backend, task_id, result);
+        assert_eq!(msg.from, AgentId::Backend);
+        assert_eq!(msg.to, AgentId::Conductor);
+        assert!(matches!(msg.kind, MessageKind::Handoff));
+        assert_eq!(msg.task_ref, task_id);
+
+        if let MessagePayload::Handoff(h) = &msg.payload {
+            assert_eq!(h.summary, "Implemented feature X");
+            assert_eq!(h.artifacts.len(), 1);
+            assert!(h.limitations.is_empty());
+            assert!(h.next_focus.is_empty());
+            assert!(h.deviations.is_empty());
+            assert!(h.verification_report.is_none());
+        } else {
+            panic!("expected Handoff payload");
+        }
     }
 }
