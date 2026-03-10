@@ -1,12 +1,14 @@
 pub mod languages;
 pub mod parser;
 pub mod query;
+pub mod scope;
 pub mod symbols;
 
 use std::path::PathBuf;
 
 pub use languages::Language;
 pub use query::QueryMatch;
+pub use scope::ScopeInfo;
 pub use symbols::{Symbol, SymbolKind, Range};
 
 pub type IntelResult<T> = Result<T, IntelError>;
