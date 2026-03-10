@@ -47,16 +47,22 @@ SwarmX is a Rust workspace with these crates:
 - **swx-llm** — LLM provider abstraction. `LlmProvider` trait, `ClaudeProvider`, `MockProvider`, `LlmGateway` (routing, token tracking, budgets).
 - **swx-git** — Git CLI wrapper. Worktree create/list/remove.
 - **swx-sandbox** — Sandbox profiles (read-only, standard, network, evolve-*), worktree pool, and verification runner.
-- **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (Store-backed message router with gate pipeline), `GateKeeper` service, agent implementations.
+- **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (Store-backed message router with gate pipeline, LLM-based TaskRouter, reviewer/amend cycle), `GateKeeper` service, `TaskRouter` (LLM classification), agent implementations (Backend, Frontend, Api, Data, Reviewer, Resolver).
 - **swxd** — Daemon binary. Boots actor system, gRPC server (tonic), SQLite store at `~/.swx/swx.db`.
 - **swx** — CLI binary (clap). Connects to swxd via gRPC.
 
 ### Message Flow
 
 ```
-CLI (swx) → gRPC → swxd → Conductor → Agent → LlmGateway → Claude API
-                                ↑          |
-                                └──────────┘ (handoff back)
+CLI (swx) → gRPC → swxd → Conductor → TaskRouter → Agent → LlmGateway → Claude API
+                               ↑              |
+                               |    Reviewer ←-+ (ReviewRequest)
+                               |        |
+                               +←-------+ (Status/Feedback)
+                               |
+                               +→ Resolver (Feedback)
+                                     |
+                               +←----+ (amend/defer)
 ```
 
 ### Key Design Patterns
@@ -64,7 +70,9 @@ CLI (swx) → gRPC → swxd → Conductor → Agent → LlmGateway → Claude AP
 - **Actor model**: Each agent is a tokio task with a bounded mpsc mailbox. Supervisor spawns/monitors.
 - **Event sourcing**: All messages logged. Task history reconstructable.
 - **Mock-first development**: `MockProvider` (with `with_cycling(true)` for unlimited responses) enables testing without API calls. Set `ANTHROPIC_API_KEY` for real LLM.
-- **Quality gates**: Gate 3 (Implementation Complete) checks verification commands + artifacts. Gate 5 (Merge Ready) checks gate 3 passed + InReview state. Both enforced by `GateKeeper` service in the Conductor pipeline.
+- **Quality gates**: Gate 3 (Implementation Complete) checks verification commands + artifacts. Gate 5 (Merge Ready) checks gate 3 passed + InReview state. Both enforced by `GateKeeper` service in the Conductor pipeline. After Gate 3, Conductor sends ReviewRequest to Reviewer agent. Review approval triggers Gate 5; feedback routes through Resolver for amend/defer decisions.
+- **Task routing**: `TaskRouter` uses LLM to classify incoming tasks and route to the appropriate execution agent (Frontend, Backend, Api, Data). Falls back to Backend on unrecognized responses.
+- **Amend cycle**: Reviewer feedback → Resolver triage → amend (re-send to agent) or defer (proceed). Bounded by `ConductorConfig.max_amend_attempts` (default 3, configurable in `.swx/project.toml`).
 - **SharedStore**: `Arc<Mutex<Store>>` is the single source of truth for task state, replacing in-memory HashMaps.
 
 ## Conventions
