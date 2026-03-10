@@ -41,11 +41,35 @@ pub enum AgentId {
 
 impl fmt::Display for AgentId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = serde_json::to_value(self)
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_else(|| format!("{:?}", self));
-        write!(f, "@{}", s)
+        let name = match self {
+            AgentId::Conductor => "conductor",
+            AgentId::Spec => "spec",
+            AgentId::Architect => "architect",
+            AgentId::Planner => "planner",
+            AgentId::Frontend => "frontend",
+            AgentId::Backend => "backend",
+            AgentId::Api => "api",
+            AgentId::Data => "data",
+            AgentId::Infra => "infra",
+            AgentId::Integrator => "integrator",
+            AgentId::Refactor => "refactor",
+            AgentId::Debug => "debug",
+            AgentId::Migrate => "migrate",
+            AgentId::A11y => "a11y",
+            AgentId::I18n => "i18n",
+            AgentId::Tester => "tester",
+            AgentId::Reviewer => "reviewer",
+            AgentId::Security => "security",
+            AgentId::Perf => "perf",
+            AgentId::Docs => "docs",
+            AgentId::Merger => "merger",
+            AgentId::Resolver => "resolver",
+            AgentId::Reflection => "reflection",
+            AgentId::SkillEvolver => "skill_evolver",
+            AgentId::ScaffoldEvolver => "scaffold_evolver",
+            AgentId::MemoryConsolidator => "memory_consolidator",
+        };
+        write!(f, "@{}", name)
     }
 }
 

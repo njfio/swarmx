@@ -78,7 +78,7 @@ fn default_max_cpu() -> usize { 2 }
 fn default_max_ram() -> String { "4GB".into() }
 fn default_timeout() -> String { "30m".into() }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvolutionConfig {
     #[serde(default = "default_true")]
     pub auto_apply_enabled: bool,
@@ -88,10 +88,20 @@ pub struct EvolutionConfig {
     pub rollback_threshold: f64,
 }
 
+impl Default for EvolutionConfig {
+    fn default() -> Self {
+        Self {
+            auto_apply_enabled: default_true(),
+            arbiter_approval_required: vec![],
+            rollback_threshold: default_rollback_threshold(),
+        }
+    }
+}
+
 fn default_true() -> bool { true }
 fn default_rollback_threshold() -> f64 { 0.1 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexerConfig {
     #[serde(default = "default_embedding_model")]
     pub embedding_model: String,
@@ -99,6 +109,16 @@ pub struct IndexerConfig {
     pub chunk_max_tokens: usize,
     #[serde(default = "default_true")]
     pub reindex_on_change: bool,
+}
+
+impl Default for IndexerConfig {
+    fn default() -> Self {
+        Self {
+            embedding_model: default_embedding_model(),
+            chunk_max_tokens: default_chunk_max(),
+            reindex_on_change: default_true(),
+        }
+    }
 }
 
 fn default_embedding_model() -> String { "voyage-code-3".into() }
