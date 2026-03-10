@@ -261,13 +261,184 @@ fn extract_rust_fields(
     }
 }
 
-// Placeholder — implemented in Task 4
+/// Extract symbols from a TypeScript or Tsx source file.
 fn extract_typescript_symbols(
-    _parsed: &ParsedFile,
-    _file_path: &Path,
-    _language: Language,
+    parsed: &ParsedFile,
+    file_path: &Path,
+    language: Language,
 ) -> Vec<Symbol> {
-    Vec::new()
+    let mut symbols = Vec::new();
+    let tree = &parsed.tree;
+    let root = tree.root_node();
+    extract_ts_node(&root, file_path, &parsed.source, &mut symbols, None, language);
+    symbols
+}
+
+fn extract_ts_node(
+    node: &tree_sitter::Node,
+    file_path: &Path,
+    source: &str,
+    symbols: &mut Vec<Symbol>,
+    parent: Option<&str>,
+    language: Language,
+) {
+    let kind = node.kind();
+    match kind {
+        "function_declaration" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let name = &source[name_node.byte_range()];
+                symbols.push(Symbol {
+                    name: name.to_string(),
+                    kind: SymbolKind::Function,
+                    file: file_path.to_path_buf(),
+                    range: Range::from_node(node),
+                    parent: parent.map(String::from),
+                    language,
+                });
+            }
+        }
+        "class_declaration" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let name = &source[name_node.byte_range()];
+                symbols.push(Symbol {
+                    name: name.to_string(),
+                    kind: SymbolKind::Struct,
+                    file: file_path.to_path_buf(),
+                    range: Range::from_node(node),
+                    parent: parent.map(String::from),
+                    language,
+                });
+                // Recurse into class body for members
+                if let Some(body) = node.child_by_field_name("body") {
+                    extract_ts_class_members(&body, file_path, source, symbols, name, language);
+                }
+            }
+        }
+        "interface_declaration" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let name = &source[name_node.byte_range()];
+                symbols.push(Symbol {
+                    name: name.to_string(),
+                    kind: SymbolKind::Trait,
+                    file: file_path.to_path_buf(),
+                    range: Range::from_node(node),
+                    parent: parent.map(String::from),
+                    language,
+                });
+            }
+        }
+        "enum_declaration" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let name = &source[name_node.byte_range()];
+                symbols.push(Symbol {
+                    name: name.to_string(),
+                    kind: SymbolKind::Enum,
+                    file: file_path.to_path_buf(),
+                    range: Range::from_node(node),
+                    parent: parent.map(String::from),
+                    language,
+                });
+            }
+        }
+        "type_alias_declaration" => {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let name = &source[name_node.byte_range()];
+                symbols.push(Symbol {
+                    name: name.to_string(),
+                    kind: SymbolKind::TypeAlias,
+                    file: file_path.to_path_buf(),
+                    range: Range::from_node(node),
+                    parent: parent.map(String::from),
+                    language,
+                });
+            }
+        }
+        "lexical_declaration" => {
+            // Find variable_declarator children and extract their names
+            for i in 0..node.child_count() {
+                if let Some(child) = node.child(i) {
+                    if child.kind() == "variable_declarator" {
+                        if let Some(name_node) = child.child_by_field_name("name") {
+                            let name = &source[name_node.byte_range()];
+                            symbols.push(Symbol {
+                                name: name.to_string(),
+                                kind: SymbolKind::Constant,
+                                file: file_path.to_path_buf(),
+                                range: Range::from_node(node),
+                                parent: parent.map(String::from),
+                                language,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        "import_statement" => {
+            let text = &source[node.byte_range()];
+            symbols.push(Symbol {
+                name: text.to_string(),
+                kind: SymbolKind::Import,
+                file: file_path.to_path_buf(),
+                range: Range::from_node(node),
+                parent: parent.map(String::from),
+                language,
+            });
+        }
+        _ => {}
+    }
+
+    // Recurse into children for top-level traversal (skip class bodies, handled above)
+    if kind != "class_declaration" {
+        for i in 0..node.child_count() {
+            if let Some(child) = node.child(i) {
+                extract_ts_node(&child, file_path, source, symbols, parent, language);
+            }
+        }
+    }
+}
+
+fn extract_ts_class_members(
+    body: &tree_sitter::Node,
+    file_path: &Path,
+    source: &str,
+    symbols: &mut Vec<Symbol>,
+    class_name: &str,
+    language: Language,
+) {
+    for i in 0..body.child_count() {
+        if let Some(child) = body.child(i) {
+            let member_kind = child.kind();
+            match member_kind {
+                "method_definition" => {
+                    if let Some(name_node) = child.child_by_field_name("name") {
+                        let name = &source[name_node.byte_range()];
+                        symbols.push(Symbol {
+                            name: name.to_string(),
+                            kind: SymbolKind::Method,
+                            file: file_path.to_path_buf(),
+                            range: Range::from_node(&child),
+                            parent: Some(class_name.to_string()),
+                            language,
+                        });
+                    }
+                }
+                "public_field_definition" | "property_definition" => {
+                    if let Some(name_node) = child.child_by_field_name("name") {
+                        let name = &source[name_node.byte_range()];
+                        symbols.push(Symbol {
+                            name: name.to_string(),
+                            kind: SymbolKind::Field,
+                            file: file_path.to_path_buf(),
+                            range: Range::from_node(&child),
+                            parent: Some(class_name.to_string()),
+                            language,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 // Placeholder — implemented in Task 5
@@ -356,5 +527,146 @@ type Result<T> = std::result::Result<T, Error>;
     fn test_rust_use_declaration() {
         let symbols = parse_and_extract("use std::collections::HashMap;", ".rs");
         assert!(symbols.iter().any(|s| s.kind == SymbolKind::Import));
+    }
+
+    #[test]
+    fn test_typescript_function_and_class() {
+        let source = r#"
+function greet(name: string): string {
+    return `Hello, ${name}`;
+}
+
+class Animal {
+    species: string;
+
+    constructor(species: string) {
+        this.species = species;
+    }
+
+    speak(): string {
+        return "...";
+    }
+}
+"#;
+        let symbols = parse_and_extract(source, ".ts");
+
+        // Function
+        let fns: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Function)
+            .collect();
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].name, "greet");
+        assert_eq!(fns[0].language, Language::TypeScript);
+
+        // Class
+        let classes: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Struct)
+            .collect();
+        assert_eq!(classes.len(), 1);
+        assert_eq!(classes[0].name, "Animal");
+
+        // Method (constructor + speak)
+        let methods: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Method)
+            .collect();
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods[0].name, "constructor");
+        assert_eq!(methods[0].parent.as_deref(), Some("Animal"));
+        assert_eq!(methods[1].name, "speak");
+
+        // Field
+        let fields: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Field)
+            .collect();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "species");
+        assert_eq!(fields[0].parent.as_deref(), Some("Animal"));
+    }
+
+    #[test]
+    fn test_typescript_interface_and_enum() {
+        let source = r#"
+interface Printable {
+    print(): void;
+}
+
+enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+const MAX_RETRIES = 3;
+
+type StringOrNumber = string | number;
+"#;
+        let symbols = parse_and_extract(source, ".ts");
+
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::Trait && s.name == "Printable"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::Enum && s.name == "Direction"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::Constant && s.name == "MAX_RETRIES"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::TypeAlias && s.name == "StringOrNumber"));
+    }
+
+    #[test]
+    fn test_tsx_component() {
+        let source = r#"
+function Button({ label }: { label: string }) {
+    return <button>{label}</button>;
+}
+
+const Card = ({ title }: { title: string }) => {
+    return <div>{title}</div>;
+};
+"#;
+        let symbols = parse_and_extract(source, ".tsx");
+
+        // Function component
+        let fns: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Function)
+            .collect();
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].name, "Button");
+        assert_eq!(fns[0].language, Language::Tsx);
+
+        // Arrow component via const
+        let consts: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Constant)
+            .collect();
+        assert_eq!(consts.len(), 1);
+        assert_eq!(consts[0].name, "Card");
+        assert_eq!(consts[0].language, Language::Tsx);
+    }
+
+    #[test]
+    fn test_typescript_import() {
+        let source = r#"
+import { useState } from 'react';
+import fs from 'fs';
+"#;
+        let symbols = parse_and_extract(source, ".ts");
+
+        let imports: Vec<_> = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Import)
+            .collect();
+        assert_eq!(imports.len(), 2);
+        assert!(imports[0].name.contains("useState"));
+        assert!(imports[1].name.contains("fs"));
     }
 }
