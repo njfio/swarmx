@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use swx_actors::agents::backend::BackendAgent;
 use swx_actors::conductor::Conductor;
+use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
 use swx_core::agent::AgentId;
 use swx_core::id::ProjectId;
@@ -14,6 +15,12 @@ use swx_core::task::Task;
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
 use tokio::sync::{broadcast, mpsc};
+
+fn test_store() -> SharedStore {
+    Arc::new(tokio::sync::Mutex::new(
+        swx_store::db::Store::open_in_memory().unwrap(),
+    ))
+}
 
 #[tokio::test]
 async fn task_flows_through_backend_agent() {
@@ -30,7 +37,8 @@ async fn task_flows_through_backend_agent() {
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     // Create conductor and register agent
-    let mut conductor = Conductor::new(conductor_rx, event_tx);
+    let store = test_store();
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store);
     let backend = BackendAgent::new(gateway);
     let agent_handle = mailbox::spawn(Box::new(backend), outbox_tx);
     conductor.register_agent(agent_handle);
