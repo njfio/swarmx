@@ -119,9 +119,21 @@ async fn task_flows_through_backend_agent() {
 async fn task_pipeline_with_gates() {
     use std::fs;
 
-    // Setup mock LLM with cycling
+    // Setup mock LLM: router gets a "backend" classification response, then the
+    // agent makes a write_file tool call to produce an artifact (Gate 3), then finishes.
     let mut gateway = LlmGateway::new("mock".into(), None);
     gateway.add_provider("mock", Arc::new(MockProvider::new(vec![
+        // Router classification response
+        MockResponse::text("backend"),
+        // BackendAgent turn 1: calls write_file to create an artifact
+        MockResponse::text("I'll implement rate limiting.").with_tool_call(
+            "write_file",
+            serde_json::json!({
+                "path": "src/rate_limit.rs",
+                "content": "// rate limiting implementation"
+            }),
+        ),
+        // BackendAgent turn 2: finishes after tool result
         MockResponse::text("Implemented the feature."),
     ]).with_cycling(true)));
     let gateway = Arc::new(gateway);
@@ -254,15 +266,22 @@ async fn multi_agent_pipeline() {
     use swx_actors::agents::reviewer::ReviewerAgent;
     use swx_actors::agents::resolver::ResolverAgent;
 
-    // Setup mock LLM with cycling
-    // The mock will return the same text for all agents.
-    // Router will get "backend" (default cycling response) but we override with a
-    // specific response sequence: "frontend" for router, then agent/review responses.
+    // Setup mock LLM with cycling.
+    // Router classifies to "frontend", then FrontendAgent calls write_file to
+    // produce an artifact (satisfying Gate 3), then finishes, then Reviewer approves.
     let mut gateway = LlmGateway::new("mock".into(), None);
     gateway.add_provider("mock", Arc::new(MockProvider::new(vec![
         // Router classification response
         MockResponse::text("frontend"),
-        // FrontendAgent implementation response
+        // FrontendAgent turn 1: calls write_file to create an artifact
+        MockResponse::text("I'll create the login form.").with_tool_call(
+            "write_file",
+            serde_json::json!({
+                "path": "src/login.tsx",
+                "content": "// responsive login form"
+            }),
+        ),
+        // FrontendAgent turn 2: finishes after tool result
         MockResponse::text("Implemented responsive login form with accessibility."),
         // ReviewerAgent review response
         MockResponse::text("APPROVED: Implementation looks correct and complete."),
