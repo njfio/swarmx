@@ -142,6 +142,29 @@ pub fn dirs() -> PathBuf {
     PathBuf::from(home).join(".swx")
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConductorConfig {
+    #[serde(default = "default_max_amend_attempts")]
+    pub max_amend_attempts: u8,
+}
+
+fn default_max_amend_attempts() -> u8 { 3 }
+
+impl Default for ConductorConfig {
+    fn default() -> Self {
+        Self {
+            max_amend_attempts: default_max_amend_attempts(),
+        }
+    }
+}
+
+/// Top-level struct for parsing `.swx/project.toml`.
+#[derive(Debug, Deserialize)]
+pub struct ProjectFile {
+    #[serde(default)]
+    pub conductor: ConductorConfig,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +226,28 @@ default_model = "claude-opus-4-6"
         assert_eq!(config.daemon.http_port, 7443);
         assert_eq!(config.sandbox.worktree_pool_size, 6);
         assert_eq!(config.llm.task_budget_default, 500_000);
+    }
+
+    #[test]
+    fn conductor_config_defaults() {
+        let config = ConductorConfig::default();
+        assert_eq!(config.max_amend_attempts, 3);
+    }
+
+    #[test]
+    fn conductor_config_from_toml() {
+        let toml_str = r#"
+[conductor]
+max_amend_attempts = 5
+"#;
+        let project: ProjectFile = toml::from_str(toml_str).unwrap();
+        assert_eq!(project.conductor.max_amend_attempts, 5);
+    }
+
+    #[test]
+    fn conductor_config_missing_section_uses_default() {
+        let toml_str = "";
+        let project: ProjectFile = toml::from_str(toml_str).unwrap();
+        assert_eq!(project.conductor.max_amend_attempts, 3);
     }
 }
