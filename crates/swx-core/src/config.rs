@@ -1,0 +1,187 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub daemon: DaemonConfig,
+    pub llm: LlmConfig,
+    pub sandbox: SandboxConfig,
+    #[serde(default)]
+    pub evolution: EvolutionConfig,
+    #[serde(default)]
+    pub indexer: IndexerConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonConfig {
+    #[serde(default = "default_socket")]
+    pub socket: PathBuf,
+    #[serde(default = "default_http_port")]
+    pub http_port: u16,
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
+}
+
+fn default_socket() -> PathBuf {
+    let uid = unsafe { libc::getuid() };
+    PathBuf::from(format!("/run/user/{}/swx.sock", uid))
+}
+
+fn default_http_port() -> u16 { 7443 }
+fn default_log_level() -> String { "info".into() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmConfig {
+    pub default_provider: String,
+    pub default_model: String,
+    #[serde(default)]
+    pub session_budget: Option<u64>,
+    #[serde(default = "default_task_budget")]
+    pub task_budget_default: u64,
+    #[serde(default = "default_alert_threshold")]
+    pub alert_threshold: f64,
+    #[serde(default)]
+    pub claude: Option<ClaudeConfig>,
+    #[serde(default)]
+    pub model_routing: HashMap<String, String>,
+}
+
+fn default_task_budget() -> u64 { 500_000 }
+fn default_alert_threshold() -> f64 { 0.8 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaudeConfig {
+    #[serde(default = "default_api_key_env")]
+    pub api_key_env: String,
+    #[serde(default = "default_max_concurrent")]
+    pub max_concurrent_requests: usize,
+}
+
+fn default_api_key_env() -> String { "ANTHROPIC_API_KEY".into() }
+fn default_max_concurrent() -> usize { 8 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxConfig {
+    #[serde(default = "default_pool_size")]
+    pub worktree_pool_size: usize,
+    #[serde(default = "default_max_cpu")]
+    pub max_cpu_per_agent: usize,
+    #[serde(default = "default_max_ram")]
+    pub max_ram_per_agent: String,
+    #[serde(default = "default_timeout")]
+    pub command_timeout: String,
+}
+
+fn default_pool_size() -> usize { 6 }
+fn default_max_cpu() -> usize { 2 }
+fn default_max_ram() -> String { "4GB".into() }
+fn default_timeout() -> String { "30m".into() }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EvolutionConfig {
+    #[serde(default = "default_true")]
+    pub auto_apply_enabled: bool,
+    #[serde(default)]
+    pub arbiter_approval_required: Vec<String>,
+    #[serde(default = "default_rollback_threshold")]
+    pub rollback_threshold: f64,
+}
+
+fn default_true() -> bool { true }
+fn default_rollback_threshold() -> f64 { 0.1 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IndexerConfig {
+    #[serde(default = "default_embedding_model")]
+    pub embedding_model: String,
+    #[serde(default = "default_chunk_max")]
+    pub chunk_max_tokens: usize,
+    #[serde(default = "default_true")]
+    pub reindex_on_change: bool,
+}
+
+fn default_embedding_model() -> String { "voyage-code-3".into() }
+fn default_chunk_max() -> usize { 512 }
+
+impl Config {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let content = std::fs::read_to_string(path)?;
+        let config: Config = toml::from_str(&content)?;
+        Ok(config)
+    }
+
+    pub fn default_path() -> PathBuf {
+        dirs().join("config.toml")
+    }
+}
+
+/// Returns ~/.swx/ directory path
+pub fn dirs() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".swx")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_CONFIG: &str = r#"
+[daemon]
+http_port = 7443
+log_level = "info"
+
+[llm]
+default_provider = "claude"
+default_model = "claude-opus-4-6"
+session_budget = 5_000_000
+task_budget_default = 500_000
+
+[llm.claude]
+api_key_env = "ANTHROPIC_API_KEY"
+max_concurrent_requests = 8
+
+[llm.model_routing]
+spec = "claude-opus-4-6"
+tester = "claude-sonnet-4-6"
+
+[sandbox]
+worktree_pool_size = 6
+max_cpu_per_agent = 2
+max_ram_per_agent = "4GB"
+command_timeout = "30m"
+
+[evolution]
+auto_apply_enabled = true
+rollback_threshold = 0.1
+
+[indexer]
+embedding_model = "voyage-code-3"
+chunk_max_tokens = 512
+"#;
+
+    #[test]
+    fn parse_sample_config() {
+        let config: Config = toml::from_str(SAMPLE_CONFIG).unwrap();
+        assert_eq!(config.daemon.http_port, 7443);
+        assert_eq!(config.llm.default_model, "claude-opus-4-6");
+        assert_eq!(config.llm.session_budget, Some(5_000_000));
+        assert_eq!(config.sandbox.worktree_pool_size, 6);
+        assert_eq!(config.llm.model_routing.get("tester").unwrap(), "claude-sonnet-4-6");
+    }
+
+    #[test]
+    fn config_defaults() {
+        let minimal = r#"
+[daemon]
+[llm]
+default_provider = "claude"
+default_model = "claude-opus-4-6"
+[sandbox]
+"#;
+        let config: Config = toml::from_str(minimal).unwrap();
+        assert_eq!(config.daemon.http_port, 7443);
+        assert_eq!(config.sandbox.worktree_pool_size, 6);
+        assert_eq!(config.llm.task_budget_default, 500_000);
+    }
+}
