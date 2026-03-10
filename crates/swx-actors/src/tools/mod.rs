@@ -8,6 +8,8 @@ pub mod sandbox;
 pub mod read_file;
 pub mod write_file;
 pub mod edit_file;
+pub mod list_files;
+pub mod search;
 
 /// Trait for all agent tools. Tools return Ok(content) on success or Err(message) on failure.
 #[async_trait]
