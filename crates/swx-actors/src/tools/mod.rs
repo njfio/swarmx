@@ -12,6 +12,7 @@ pub mod list_files;
 pub mod search;
 pub mod command;
 pub mod git;
+pub mod runner;
 
 /// Trait for all agent tools. Tools return Ok(content) on success or Err(message) on failure.
 #[async_trait]
