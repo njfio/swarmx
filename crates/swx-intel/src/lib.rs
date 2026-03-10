@@ -3,6 +3,7 @@ pub mod parser;
 pub mod query;
 pub mod scope;
 pub mod symbols;
+pub(crate) mod watcher;
 
 use std::path::PathBuf;
 
