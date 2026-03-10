@@ -8,6 +8,7 @@ service SwarmX {
   rpc WatchTask(WatchTaskRequest) returns (stream TaskEvent);
   rpc DaemonStatus(Empty) returns (DaemonStatusResponse);
   rpc CancelTask(CancelTaskRequest) returns (TaskResponse);
+  rpc GetGateStatus(GetGateStatusRequest) returns (GateStatusResponse);
 }
 
 message Empty {}
@@ -65,4 +66,20 @@ message DaemonStatusResponse {
   uint32 active_agents = 3;
   uint32 active_tasks = 4;
   uint64 session_tokens = 5;
+}
+
+message GetGateStatusRequest {
+  string task_id = 1;
+}
+
+message GateStatusEntry {
+  string gate = 1;
+  string status = 2;
+  string output = 3;
+  string checked_at = 4;
+}
+
+message GateStatusResponse {
+  string task_id = 1;
+  repeated GateStatusEntry gates = 2;
 }

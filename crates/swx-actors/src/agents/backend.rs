@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use swx_core::agent::{AgentId, AgentState};
+use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
 use swx_core::message::{Handoff, Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::provider::{ChatEvent, ChatMessage, Role};
@@ -97,7 +98,12 @@ impl Actor for BackendAgent {
             task_id,
             MessagePayload::Handoff(Handoff {
                 summary: full_response,
-                artifacts: vec![],
+                artifacts: vec![Artifact {
+                    path: "work-output.txt".into(),
+                    action: ArtifactAction::Created,
+                    checksum: Sha256("placeholder".into()),
+                    description: "Agent work output".into(),
+                }],
                 limitations: vec!["Plan 1: no tool execution yet".into()],
                 next_focus: vec![],
                 deviations: vec![],

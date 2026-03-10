@@ -35,6 +35,7 @@ ANTHROPIC_API_KEY=sk-ant-... cargo run -p swxd
 cargo run -p swx -- daemon status
 cargo run -p swx -- task create "description"
 cargo run -p swx -- watch <task-id>
+cargo run -p swx -- gate status <task-id>
 ```
 
 ## Architecture
@@ -42,12 +43,12 @@ cargo run -p swx -- watch <task-id>
 SwarmX is a Rust workspace with these crates:
 
 - **swx-core** — Shared types (Task, Message, AgentId, Config). No async, no IO.
-- **swx-store** — SQLite persistence (rusqlite, WAL mode). Task/message/event CRUD.
+- **swx-store** — SQLite persistence (rusqlite, WAL mode). Task/message/event/gate-result CRUD.
 - **swx-llm** — LLM provider abstraction. `LlmProvider` trait, `ClaudeProvider`, `MockProvider`, `LlmGateway` (routing, token tracking, budgets).
 - **swx-git** — Git CLI wrapper. Worktree create/list/remove.
-- **swx-sandbox** — Sandbox profiles (read-only, standard, network, evolve-*) and worktree pool.
-- **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (message router), agent implementations.
-- **swxd** — Daemon binary. Boots actor system, gRPC server (tonic).
+- **swx-sandbox** — Sandbox profiles (read-only, standard, network, evolve-*), worktree pool, and verification runner.
+- **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (Store-backed message router with gate pipeline), `GateKeeper` service, agent implementations.
+- **swxd** — Daemon binary. Boots actor system, gRPC server (tonic), SQLite store at `~/.swx/swx.db`.
 - **swx** — CLI binary (clap). Connects to swxd via gRPC.
 
 ### Message Flow
@@ -62,7 +63,9 @@ CLI (swx) → gRPC → swxd → Conductor → Agent → LlmGateway → Claude AP
 
 - **Actor model**: Each agent is a tokio task with a bounded mpsc mailbox. Supervisor spawns/monitors.
 - **Event sourcing**: All messages logged. Task history reconstructable.
-- **Mock-first development**: `MockProvider` enables testing without API calls. Set `ANTHROPIC_API_KEY` for real LLM.
+- **Mock-first development**: `MockProvider` (with `with_cycling(true)` for unlimited responses) enables testing without API calls. Set `ANTHROPIC_API_KEY` for real LLM.
+- **Quality gates**: Gate 3 (Implementation Complete) checks verification commands + artifacts. Gate 5 (Merge Ready) checks gate 3 passed + InReview state. Both enforced by `GateKeeper` service in the Conductor pipeline.
+- **SharedStore**: `Arc<Mutex<Store>>` is the single source of truth for task state, replacing in-memory HashMaps.
 
 ## Conventions
 

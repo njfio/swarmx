@@ -2,3 +2,4 @@ pub mod db;
 pub mod tasks;
 pub mod messages;
 pub mod events;
+pub mod gate_results;

@@ -9,8 +9,10 @@ use crate::provider::*;
 pub struct MockProvider {
     responses: Mutex<VecDeque<MockResponse>>,
     latency: Duration,
+    cycling: bool,
 }
 
+#[derive(Clone)]
 pub struct MockResponse {
     pub text: Option<String>,
     pub tool_calls: Vec<ToolCall>,
@@ -56,11 +58,17 @@ impl MockProvider {
         Self {
             responses: Mutex::new(VecDeque::from(responses)),
             latency: Duration::from_millis(0),
+            cycling: false,
         }
     }
 
     pub fn with_latency(mut self, latency: Duration) -> Self {
         self.latency = latency;
+        self
+    }
+
+    pub fn with_cycling(mut self, cycling: bool) -> Self {
+        self.cycling = cycling;
         self
     }
 }
@@ -73,11 +81,15 @@ impl LlmProvider for MockProvider {
         _tools: &[ToolDefinition],
         _config: &ModelConfig,
     ) -> anyhow::Result<ChatStream> {
-        let response = self.responses
-            .lock()
-            .unwrap()
+        let mut responses = self.responses.lock().unwrap();
+        let response = responses
             .pop_front()
             .ok_or_else(|| anyhow::anyhow!("MockProvider: no more responses queued"))?;
+
+        if self.cycling {
+            responses.push_back(response.clone());
+        }
+        drop(responses);
 
         let latency = self.latency;
         let stream = async_stream::stream! {
@@ -151,5 +163,26 @@ mod tests {
         let provider = MockProvider::new(vec![]);
         let result = provider.chat(&[], &[], &ModelConfig::default()).await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn mock_provider_cycling() {
+        let provider = MockProvider::new(vec![
+            MockResponse::text("response one"),
+        ]).with_cycling(true);
+
+        // First call
+        let stream = provider.chat(&[], &[], &ModelConfig::default()).await.unwrap();
+        let events: Vec<ChatEvent> = stream.collect().await;
+        assert_eq!(events.len(), 2);
+
+        // Second call should succeed (recycled)
+        let stream = provider.chat(&[], &[], &ModelConfig::default()).await.unwrap();
+        let events: Vec<ChatEvent> = stream.collect().await;
+        assert_eq!(events.len(), 2);
+
+        // Third call should also succeed
+        let result = provider.chat(&[], &[], &ModelConfig::default()).await;
+        assert!(result.is_ok());
     }
 }

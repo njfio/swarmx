@@ -85,11 +85,21 @@ impl Store {
                 data TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS gate_results (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id),
+                gate TEXT NOT NULL,
+                status TEXT NOT NULL,
+                output TEXT NOT NULL DEFAULT '',
+                checked_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);
             CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
             CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_ref);
             CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id);
             CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
+            CREATE INDEX IF NOT EXISTS idx_gate_results_task ON gate_results(task_id);
             "
         )?;
         Ok(())
