@@ -16,6 +16,7 @@ pub(crate) struct ParsedFile {
 pub(crate) type FileCache = Arc<RwLock<HashMap<PathBuf, ParsedFile>>>;
 
 /// Manages tree-sitter parsers and the parsed file cache.
+#[derive(Default)]
 pub struct Parser {
     cache: FileCache,
 }

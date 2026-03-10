@@ -53,7 +53,7 @@ pub struct Symbol {
 }
 
 /// Extract symbols from a parsed file.
-pub fn extract_symbols(parsed: &ParsedFile, file_path: &Path) -> Vec<Symbol> {
+pub(crate) fn extract_symbols(parsed: &ParsedFile, file_path: &Path) -> Vec<Symbol> {
     match parsed.language {
         Language::Rust => extract_rust_symbols(parsed, file_path),
         Language::TypeScript | Language::Tsx => {

@@ -18,6 +18,7 @@ cargo test -p swx-llm
 cargo test -p swx-actors
 cargo test -p swx-git
 cargo test -p swx-sandbox
+cargo test -p swx-intel
 
 # Run integration tests
 cargo test -p swx-actors --test e2e_task
@@ -47,6 +48,7 @@ SwarmX is a Rust workspace with these crates:
 - **swx-llm** — LLM provider abstraction. `LlmProvider` trait, `ClaudeProvider`, `MockProvider`, `LlmGateway` (routing, token tracking, budgets).
 - **swx-git** — Git CLI wrapper. Worktree create/list/remove.
 - **swx-sandbox** — Sandbox profiles (read-only, standard, network, evolve-*), worktree pool, and verification runner.
+- **swx-intel** — Code intelligence via tree-sitter. `CodeIntel` facade provides symbol extraction, structural search (S-expression queries), and scope analysis for Rust, TypeScript/Tsx, and Python. Live symbol index via `notify`-based file watcher with incremental reparse. Standalone crate — no dependency on other swx crates.
 - **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (Store-backed message router with gate pipeline, LLM-based TaskRouter, reviewer/amend cycle), `GateKeeper` service, `TaskRouter` (LLM classification), agent implementations (Backend, Frontend, Api, Data, Reviewer, Resolver). **Tools module**: `Tool` trait, `ToolRegistry`, `AgentRunner` (multi-turn LLM tool-use loop), `Sandbox` (path-scoped security), 9 built-in tools (read_file, write_file, edit_file, list_files, search_files, run_command, git_status, git_diff, git_commit).
 - **swxd** — Daemon binary. Boots actor system, gRPC server (tonic), SQLite store at `~/.swx/swx.db`.
 - **swx** — CLI binary (clap). Connects to swxd via gRPC.
