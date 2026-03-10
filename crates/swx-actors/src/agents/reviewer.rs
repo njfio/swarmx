@@ -103,7 +103,8 @@ impl Actor for ReviewerAgent {
 
         self.state = AgentState::Handoff;
 
-        let response_msg = if full_response.starts_with("APPROVED") {
+        let trimmed = full_response.trim();
+        let response_msg = if trimmed.starts_with("APPROVED") {
             Message::new(
                 self.id(),
                 AgentId::Conductor,
@@ -111,11 +112,16 @@ impl Actor for ReviewerAgent {
                 task_id,
                 MessagePayload::Status {
                     state: "review_approved".into(),
-                    detail: Some(full_response.clone()),
+                    detail: Some(trimmed.to_string()),
                 },
             )
-        } else if full_response.starts_with("ISSUES") {
-            let severity = parse_severity(&full_response);
+        } else if trimmed.starts_with("ISSUES") {
+            let severity = parse_severity(trimmed);
+            let issue_text = trimmed
+                .strip_prefix("ISSUES:")
+                .unwrap_or(trimmed)
+                .trim()
+                .to_string();
             Message::new(
                 self.id(),
                 AgentId::Conductor,
@@ -130,9 +136,9 @@ impl Actor for ReviewerAgent {
                         function: None,
                         symbol: None,
                     },
-                    description: full_response.clone(),
-                    evidence: String::new(),
-                    recommendation: String::new(),
+                    description: issue_text,
+                    evidence: handoff_summary.clone(),
+                    recommendation: "Address the identified issues".into(),
                 }),
             )
         } else {

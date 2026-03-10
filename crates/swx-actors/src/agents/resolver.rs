@@ -90,17 +90,18 @@ impl Actor for ResolverAgent {
 
         self.state = AgentState::Handoff;
 
-        let (state, detail) = if full_response.starts_with("AMEND") {
-            let instructions = full_response
+        let trimmed = full_response.trim();
+        let (state, detail) = if trimmed.starts_with("AMEND") {
+            let instructions = trimmed
                 .strip_prefix("AMEND:")
-                .unwrap_or(&full_response)
+                .unwrap_or(trimmed)
                 .trim()
                 .to_string();
             ("amend".to_string(), instructions)
-        } else if full_response.starts_with("DEFER") {
-            let reason = full_response
+        } else if trimmed.starts_with("DEFER") {
+            let reason = trimmed
                 .strip_prefix("DEFER:")
-                .unwrap_or(&full_response)
+                .unwrap_or(trimmed)
                 .trim()
                 .to_string();
             ("defer".to_string(), reason)
@@ -110,7 +111,7 @@ impl Actor for ResolverAgent {
                 Severity::Blocker | Severity::Major => "amend",
                 Severity::Minor | Severity::Suggestion => "defer",
             };
-            (default_state.to_string(), full_response)
+            (default_state.to_string(), trimmed.to_string())
         };
 
         let response_msg = Message::new(

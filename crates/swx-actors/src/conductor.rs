@@ -204,7 +204,10 @@ impl Conductor {
 
         // Gate 3 passed -> advance to InReview
         info!(task = %task.id, "gate 3 passed, advancing to InReview");
-        let _ = task.transition(TaskState::InReview);
+        if let Err(e) = task.transition(TaskState::InReview) {
+            error!(task = %task.id, error = %e, "failed to transition task to InReview");
+            return;
+        }
         self.update_task_in_store(&task).await;
 
         // Store handoff summary for reviewer
@@ -293,11 +296,17 @@ impl Conductor {
         }
 
         info!(task = %task.id, "gate 5 passed, advancing to Approved");
-        let _ = task.transition(TaskState::Approved);
+        if let Err(e) = task.transition(TaskState::Approved) {
+            error!(task = %task.id, error = %e, "failed to transition task to Approved");
+            return;
+        }
         self.update_task_in_store(task).await;
 
         info!(task = %task.id, "advancing to Merged (git merge deferred)");
-        let _ = task.transition(TaskState::Merged);
+        if let Err(e) = task.transition(TaskState::Merged) {
+            error!(task = %task.id, error = %e, "failed to transition task to Merged");
+            return;
+        }
         self.update_task_in_store(task).await;
 
         // Cleanup
@@ -338,11 +347,17 @@ impl Conductor {
         info!(task = %task_id, attempt = new_attempt, max = max, "amending task");
 
         // InReview -> Amending
-        let _ = task.transition(TaskState::Amending { attempt: new_attempt });
+        if let Err(e) = task.transition(TaskState::Amending { attempt: new_attempt }) {
+            error!(task = %task_id, error = %e, "failed to transition task to Amending");
+            return;
+        }
         self.update_task_in_store(&task).await;
 
         // Amending -> InProgress
-        let _ = task.transition(TaskState::InProgress);
+        if let Err(e) = task.transition(TaskState::InProgress) {
+            error!(task = %task_id, error = %e, "failed to transition task to InProgress");
+            return;
+        }
         self.update_task_in_store(&task).await;
 
         // Re-send TaskAssign to original agent with feedback context
@@ -384,9 +399,12 @@ impl Conductor {
             None => return,
         };
 
-        let _ = task.transition(TaskState::ArbiterHold {
+        if let Err(e) = task.transition(TaskState::ArbiterHold {
             reason: reason.to_string(),
-        });
+        }) {
+            error!(task = %task_id, error = %e, "failed to transition task to ArbiterHold");
+            return;
+        }
         self.update_task_in_store(&task).await;
 
         // Cleanup
