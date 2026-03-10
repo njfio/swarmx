@@ -102,3 +102,134 @@ async fn task_flows_through_backend_agent() {
     drop(conductor_tx);
     let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
 }
+
+#[tokio::test]
+async fn task_pipeline_with_gates() {
+    use std::fs;
+
+    // Setup mock LLM with cycling
+    let mut gateway = LlmGateway::new("mock".into(), None);
+    gateway.add_provider("mock", Arc::new(MockProvider::new(vec![
+        MockResponse::text("Implemented the feature."),
+    ]).with_cycling(true)));
+    let gateway = Arc::new(gateway);
+
+    // Setup store
+    let store = test_store();
+
+    // Create a temp worktree with verification config
+    let worktree_dir = tempfile::tempdir().unwrap();
+    let swx_dir = worktree_dir.path().join(".swx");
+    fs::create_dir_all(&swx_dir).unwrap();
+    fs::write(
+        swx_dir.join("verification.toml"),
+        "[verification]\ncommands = [\"echo ok\"]\n",
+    ).unwrap();
+
+    // Setup channels
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    // Create conductor with store
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone());
+
+    // Create and insert task into store BEFORE conductor starts
+    let mut task = Task::new(
+        "Test gates".into(),
+        "Test gate pipeline".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(swx_core::task::TaskState::Assigned);
+    let _ = task.transition(swx_core::task::TaskState::InProgress);
+    task.agent = Some(AgentId::Backend);
+    let task_id = task.id;
+
+    {
+        let s = store.lock().await;
+        s.insert_task(&task).unwrap();
+    }
+
+    // Register worktree path for gate checks
+    conductor.set_worktree_path(task_id, worktree_dir.path().to_path_buf());
+
+    // Spawn BackendAgent
+    let backend = BackendAgent::new(gateway);
+    let agent_handle = mailbox::spawn(Box::new(backend), outbox_tx);
+    conductor.register_agent(agent_handle);
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    // Forward outbox → conductor
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    // Send TaskAssign
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Backend,
+        MessageKind::TaskAssign,
+        task_id,
+        MessagePayload::TaskAssign {
+            description: "Implement rate limiting".into(),
+        },
+    );
+    conductor_tx.send(msg).await.unwrap();
+
+    // Wait for Handoff event, then poll store for Merged state
+    let mut got_handoff = false;
+    let handoff_timeout = tokio::time::sleep(Duration::from_secs(5));
+    tokio::pin!(handoff_timeout);
+
+    loop {
+        tokio::select! {
+            event = event_rx.recv() => {
+                if let Ok(msg) = event {
+                    if msg.task_ref == task_id && matches!(msg.kind, MessageKind::Handoff) {
+                        got_handoff = true;
+                        break;
+                    }
+                }
+            }
+            _ = &mut handoff_timeout => {
+                break;
+            }
+        }
+    }
+
+    assert!(got_handoff, "expected handoff event from BackendAgent");
+
+    // Poll store for Merged state (conductor processes handoff asynchronously)
+    let mut reached_merged = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let s = store.lock().await;
+        if let Ok(t) = s.get_task(&task_id) {
+            if matches!(t.state, swx_core::task::TaskState::Merged) {
+                reached_merged = true;
+                break;
+            }
+        }
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(reached_merged, "expected task to reach Merged state via gate pipeline");
+
+    // Verify gate results in store
+    let s = store.lock().await;
+    let gate_results = s.get_gate_results_for_task(&task_id).unwrap();
+    assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
+    assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate5MergeReady && r.passed()));
+
+    // Cleanup
+    drop(s);
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+}
