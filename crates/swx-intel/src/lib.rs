@@ -1,9 +1,11 @@
 pub mod languages;
 pub mod parser;
+pub mod symbols;
 
 use std::path::PathBuf;
 
 pub use languages::Language;
+pub use symbols::{Symbol, SymbolKind, Range};
 
 pub type IntelResult<T> = Result<T, IntelError>;
 
