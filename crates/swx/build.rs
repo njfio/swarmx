@@ -1,6 +1,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let protoc = protoc_bin_vendored::protoc_bin_path().unwrap();
+    std::env::set_var("PROTOC", protoc);
     tonic_build::configure()
-        .protoc_arg("--experimental_allow_proto3_optional")
         .compile_protos(&["../../proto/swx.proto"], &["../../proto"])?;
     Ok(())
 }
