@@ -1,116 +1,57 @@
 use std::sync::Arc;
+use std::path::PathBuf;
 use swx_core::agent::{AgentId, AgentState};
-use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
-use swx_core::message::{Handoff, Message, MessageKind, MessagePayload};
+use swx_core::message::{Message, MessagePayload};
 use swx_llm::gateway::LlmGateway;
-use swx_llm::provider::{ChatEvent, ChatMessage, Role};
-use tokio_stream::StreamExt;
-use tracing::{info, error};
+use tracing::info;
 
 use crate::actor::Actor;
+use crate::tools::{build_execution_tools, build_handoff};
+use crate::tools::runner::AgentRunner;
+use crate::tools::sandbox::Sandbox;
 
-/// The BackendAgent handles implementation tasks using the LLM.
+const SYSTEM_PROMPT: &str = "You are a backend implementation agent. You write server-side code, APIs, business logic, and data layer implementations. Use the provided tools to read, write, and edit files. Run tests after making changes.";
+
 pub struct BackendAgent {
     state: AgentState,
-    gateway: Arc<LlmGateway>,
+    runner: AgentRunner,
 }
 
 impl BackendAgent {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             state: AgentState::Idle,
-            gateway,
+            runner: AgentRunner::new(gateway),
         }
     }
 }
 
 #[async_trait::async_trait]
 impl Actor for BackendAgent {
-    fn id(&self) -> AgentId {
-        AgentId::Backend
-    }
-
-    fn state(&self) -> AgentState {
-        self.state
-    }
+    fn id(&self) -> AgentId { AgentId::Backend }
+    fn state(&self) -> AgentState { self.state }
 
     async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
         self.state = AgentState::Activated;
-
         let task_id = msg.task_ref;
-        let description = match &msg.payload {
-            MessagePayload::TaskAssign { description } => description.clone(),
+        let (description, worktree_path) = match &msg.payload {
+            MessagePayload::TaskAssign { description, worktree_path } => {
+                (description.clone(), worktree_path.clone())
+            }
             _ => return Ok(vec![]),
         };
 
         info!(task = %task_id, "BackendAgent processing task");
         self.state = AgentState::Executing;
 
-        // Build messages for LLM
-        let messages = vec![
-            ChatMessage {
-                role: Role::System,
-                content: "You are a backend implementation agent. You write code to implement features. Respond with a summary of what you would implement.".into(),
-            },
-            ChatMessage {
-                role: Role::User,
-                content: description,
-            },
-        ];
-
-        // Call LLM
+        let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
+        let sandbox = Arc::new(Sandbox::new(sandbox_root));
+        let tools = build_execution_tools(sandbox);
         let task_id_str = task_id.to_string();
-        let mut full_response = String::new();
-
-        match self.gateway.chat(&self.id(), &task_id_str, &messages, &[]).await {
-            Ok(stream) => {
-                tokio::pin!(stream);
-                while let Some(event) = stream.next().await {
-                    match event {
-                        ChatEvent::TextDelta(text) => {
-                            full_response.push_str(&text);
-                        }
-                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(&task_id_str, input_tokens, output_tokens).await;
-                        }
-                        ChatEvent::ToolUse(tc) => {
-                            info!(tool = %tc.name, "tool call (not yet implemented)");
-                        }
-                        ChatEvent::Error(e) => {
-                            error!(error = %e, "LLM error");
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                error!(error = %e, "LLM call failed");
-                full_response = format!("Error: {}", e);
-            }
-        }
+        let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools).await;
 
         self.state = AgentState::Handoff;
-
-        // Send handoff back to Conductor
-        let handoff = Message::new(
-            self.id(),
-            AgentId::Conductor,
-            MessageKind::Handoff,
-            task_id,
-            MessagePayload::Handoff(Handoff {
-                summary: full_response,
-                artifacts: vec![Artifact {
-                    path: "work-output.txt".into(),
-                    action: ArtifactAction::Created,
-                    checksum: Sha256("placeholder".into()),
-                    description: "Agent work output".into(),
-                }],
-                limitations: vec!["Plan 1: no tool execution yet".into()],
-                next_focus: vec![],
-                deviations: vec![],
-                verification_report: None,
-            }),
-        );
-
+        let handoff = build_handoff(self.id(), task_id, result);
         self.state = AgentState::Idle;
         Ok(vec![handoff])
     }
@@ -120,6 +61,7 @@ impl Actor for BackendAgent {
 mod tests {
     use super::*;
     use swx_core::id::TaskId;
+    use swx_core::message::MessageKind;
     use swx_llm::mock::{MockProvider, MockResponse};
 
     fn mock_gateway() -> Arc<LlmGateway> {
@@ -135,22 +77,14 @@ mod tests {
     async fn backend_agent_handles_task() {
         let gateway = mock_gateway();
         let mut agent = BackendAgent::new(gateway);
-
         let msg = Message::new(
-            AgentId::Conductor,
-            AgentId::Backend,
-            MessageKind::TaskAssign,
-            TaskId::new(),
-            MessagePayload::TaskAssign {
-                description: "Add JWT auth middleware".into(),
-            },
+            AgentId::Conductor, AgentId::Backend, MessageKind::TaskAssign, TaskId::new(),
+            MessagePayload::TaskAssign { description: "Add JWT auth middleware".into(), worktree_path: None },
         );
-
         let responses = agent.handle(msg).await.unwrap();
         assert_eq!(responses.len(), 1);
         assert_eq!(responses[0].from, AgentId::Backend);
         assert!(matches!(responses[0].kind, MessageKind::Handoff));
-
         if let MessagePayload::Handoff(h) = &responses[0].payload {
             assert!(h.summary.contains("JWT"));
         } else {

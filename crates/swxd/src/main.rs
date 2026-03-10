@@ -71,7 +71,7 @@ impl SwarmX for SwxService {
             AgentId::Conductor,
             MessageKind::TaskAssign,
             task_id,
-            MessagePayload::TaskAssign { description: req.description },
+            MessagePayload::TaskAssign { description: req.description, worktree_path: None },
         );
         self.conductor_tx.send(msg).await
             .map_err(|_| Status::internal("conductor channel closed"))?;

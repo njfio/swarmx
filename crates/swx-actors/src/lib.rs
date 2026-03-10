@@ -4,3 +4,4 @@ pub mod conductor;
 pub mod agents;
 pub mod gatekeeper;
 pub mod router;
+pub mod tools;

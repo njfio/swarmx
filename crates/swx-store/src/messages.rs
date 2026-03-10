@@ -84,7 +84,7 @@ mod tests {
             AgentId::Backend,
             MessageKind::TaskAssign,
             task_id,
-            MessagePayload::TaskAssign { description: "do it".into() },
+            MessagePayload::TaskAssign { description: "do it".into(), worktree_path: None },
         );
         store.insert_message(&msg).unwrap();
 
