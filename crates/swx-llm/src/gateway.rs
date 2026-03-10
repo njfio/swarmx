@@ -1,0 +1,172 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tracing::{info, warn};
+
+use crate::provider::*;
+use swx_core::agent::AgentId;
+
+/// Central LLM access point. Routes agents to providers, tracks tokens, enforces budgets.
+pub struct LlmGateway {
+    providers: HashMap<String, Arc<dyn LlmProvider>>,
+    model_routing: HashMap<String, String>, // agent_name -> model_id
+    default_model: String,
+    session_tokens: AtomicU64,
+    session_budget: Option<u64>,
+    task_budgets: RwLock<HashMap<String, (u64, u64)>>, // task_id -> (budget, used)
+}
+
+impl LlmGateway {
+    pub fn new(default_model: String, session_budget: Option<u64>) -> Self {
+        Self {
+            providers: HashMap::new(),
+            model_routing: HashMap::new(),
+            default_model,
+            session_tokens: AtomicU64::new(0),
+            session_budget,
+            task_budgets: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn add_provider(&mut self, name: &str, provider: Arc<dyn LlmProvider>) {
+        self.providers.insert(name.to_string(), provider);
+    }
+
+    pub fn set_model_routing(&mut self, routing: HashMap<String, String>) {
+        self.model_routing = routing;
+    }
+
+    pub fn model_for_agent(&self, agent: &AgentId) -> String {
+        let agent_key = serde_json::to_value(agent)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+
+        self.model_routing
+            .get(&agent_key)
+            .cloned()
+            .unwrap_or_else(|| self.default_model.clone())
+    }
+
+    pub async fn set_task_budget(&self, task_id: &str, budget: u64) {
+        self.task_budgets.write().await.insert(task_id.to_string(), (budget, 0));
+    }
+
+    pub async fn chat(
+        &self,
+        agent: &AgentId,
+        task_id: &str,
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+    ) -> anyhow::Result<ChatStream> {
+        // Check session budget
+        if let Some(budget) = self.session_budget {
+            let used = self.session_tokens.load(Ordering::Relaxed);
+            if used >= budget {
+                anyhow::bail!("session token budget exhausted ({}/{})", used, budget);
+            }
+            let threshold = (budget as f64 * 0.8) as u64;
+            if used >= threshold {
+                warn!(used, budget, "session token budget at {}%", (used * 100) / budget);
+            }
+        }
+
+        // Check task budget
+        {
+            let budgets = self.task_budgets.read().await;
+            if let Some((budget, used)) = budgets.get(task_id) {
+                if used >= budget {
+                    anyhow::bail!("task token budget exhausted ({}/{})", used, budget);
+                }
+            }
+        }
+
+        let model = self.model_for_agent(agent);
+        let config = ModelConfig {
+            model: model.clone(),
+            ..Default::default()
+        };
+
+        // Find provider (for now, always use first available)
+        let provider = self.providers.values().next()
+            .ok_or_else(|| anyhow::anyhow!("no LLM provider configured"))?;
+
+        info!(agent = %agent, model = %model, task = %task_id, "LLM request");
+
+        let stream = provider.chat(messages, tools, &config).await?;
+
+        // Token tracking is handled by the caller via record_usage() after stream completes.
+        Ok(stream)
+    }
+
+    pub async fn record_usage(&self, task_id: &str, input_tokens: u64, output_tokens: u64) {
+        let total = input_tokens + output_tokens;
+        self.session_tokens.fetch_add(total, Ordering::Relaxed);
+
+        let mut budgets = self.task_budgets.write().await;
+        if let Some((_budget, used)) = budgets.get_mut(task_id) {
+            *used += total;
+        }
+    }
+
+    pub fn session_tokens_used(&self) -> u64 {
+        self.session_tokens.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::{MockProvider, MockResponse};
+
+    #[tokio::test]
+    async fn gateway_routes_to_provider() {
+        let mut gw = LlmGateway::new("claude-opus-4-6".into(), None);
+        let mock = Arc::new(MockProvider::new(vec![MockResponse::done()]));
+        gw.add_provider("mock", mock);
+
+        let stream = gw.chat(
+            &AgentId::Backend,
+            "task-1",
+            &[],
+            &[],
+        ).await.unwrap();
+
+        let events: Vec<ChatEvent> = tokio_stream::StreamExt::collect(stream).await;
+        assert!(!events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn gateway_model_routing() {
+        let mut gw = LlmGateway::new("claude-opus-4-6".into(), None);
+        let mut routing = HashMap::new();
+        routing.insert("tester".into(), "claude-sonnet-4-6".into());
+        gw.set_model_routing(routing);
+
+        assert_eq!(gw.model_for_agent(&AgentId::Tester), "claude-sonnet-4-6");
+        assert_eq!(gw.model_for_agent(&AgentId::Backend), "claude-opus-4-6");
+    }
+
+    #[tokio::test]
+    async fn gateway_session_budget_enforcement() {
+        let mut gw = LlmGateway::new("claude-opus-4-6".into(), Some(100));
+        let mock = Arc::new(MockProvider::new(vec![]));
+        gw.add_provider("mock", mock);
+
+        // Simulate having used 100 tokens already
+        gw.session_tokens.store(100, Ordering::Relaxed);
+
+        let result = gw.chat(&AgentId::Backend, "task-1", &[], &[]).await;
+        assert!(result.is_err());
+        assert!(result.err().unwrap().to_string().contains("budget exhausted"));
+    }
+
+    #[tokio::test]
+    async fn gateway_token_tracking() {
+        let gw = LlmGateway::new("test".into(), None);
+        gw.set_task_budget("task-1", 1000).await;
+        gw.record_usage("task-1", 200, 100).await;
+        assert_eq!(gw.session_tokens_used(), 300);
+    }
+}
