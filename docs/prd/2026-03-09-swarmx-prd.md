@@ -809,7 +809,7 @@ Each agent command runs inside bwrap with:
 | Profile | Use | Permissions |
 |---------|-----|-------------|
 | read-only | @reviewer, @security, @perf | Read files, no write, no execute |
-| standard | @frontend, @backend, @api, @data, @tester, specialists | Write to worktree, run builds/tests, no network |
+| standard | @frontend, @backend, @api, @data, @tester, @docs, specialists | Write to worktree, run builds/tests, no network |
 | network | @integrator | Standard + allowlisted network endpoints |
 | evolve-skill | SkillEvolver | Write to `~/.swx/skills/` and `{project}/.swx/skills/` only. No application source. |
 | evolve-scaffold | ScaffoldEvolver | Write to `~/.swx/` config files only. Arbiter-tier changes require approval before write. |
@@ -848,13 +848,15 @@ Initial implementation: `ClaudeProvider` using Claude Opus 4.6. Future: OpenAI, 
 
 ### 11.3 Error Handling Strategy
 
-Implementing agents.md §10 five-level error classification:
+Adapted from agents.md §10 error classification, reinterpreted for the actor system runtime. agents.md defines levels as Self-Recoverable / Peer-Recoverable / Design-Level / Human-Required / System Failure. The SwarmX mapping below translates these into actor-system terms, with L2 Peer-Recoverable handled via the Resolver feedback loop and L3 Design-Level handled via escalation to @architect before reaching the Arbiter:
 
 | Level | Scope | Examples | Recovery |
 |-------|-------|----------|----------|
 | L1: Tool Error | Single tool call | File not found, command failed | Retry once, then report to agent for alternative approach |
 | L2: Agent Error | Agent execution | LLM malformed response, infinite loop, context overflow | Supervisor restarts actor. After 3 crashes → circuit breaker → escalate to Conductor |
-| L3: Task Error | Entire task | All attempts failed, budget exhausted | Conductor escalates to Arbiter with full trace and reflection |
+| L3a: Peer Recovery | Cross-agent | Agent needs help from another agent | Conductor routes feedback to Resolver → Resolver routes to peer agent (maps to agents.md L2 Peer-Recoverable) |
+| L3b: Design Error | Architecture | Repeated failures suggest wrong approach | Conductor escalates to @architect for redesign (maps to agents.md L3 Design-Level) |
+| L3c: Task Error | Entire task | All attempts failed, budget exhausted | Conductor escalates to Arbiter with full trace and reflection (maps to agents.md L4 Human-Required) |
 | L4: System Error | Subsystem | LLM provider down, SQLite locked, sandbox crash | Infrastructure actor restarts. Dependent agents pause and retry on recovery |
 | L5: Fatal Error | Entire daemon | OOM, disk full, corrupted state | Graceful shutdown. On restart: replay unacknowledged messages from event log |
 
@@ -874,8 +876,8 @@ Implementing agents.md §10 five-level error classification:
 
 ```toml
 [llm]
-session_budget = 5_000_000       # max tokens per daemon session
-task_budget_default = 500_000    # default per-task budget
+session_budget = 5_000_000       # max combined (input+output) tokens per daemon session
+task_budget_default = 500_000    # default per-task budget (combined input+output)
 alert_threshold = 0.8            # alert at 80% of session budget
 ```
 
@@ -888,16 +890,19 @@ Implementing agents.md §11 context assembly:
 - Max 500 lines per file (truncate with "... [truncated, {N} more lines]")
 - Only @architect may read the full project structure; other agents receive scoped views
 
-**Context priority order (highest → lowest):**
+**Context priority order (highest → lowest).** Extended from agents.md §11 with runtime-specific additions (marked with *):
 
 1. Task specification and acceptance criteria
-2. Agent contract (role definition, constraints, file ownership boundaries)
-3. Active feedback from previous review cycles
-4. Files directly referenced in the task spec
-5. Files identified by code intelligence (callers, callees, type definitions)
-6. Active skills triggered by the current task
-7. Relevant episodic memories (last 3 similar tasks)
-8. Relevant semantic memories (pattern matches)
+2. *Agent contract (role definition, constraints, file ownership boundaries)
+3. *Active feedback from previous review cycles
+4. Files the agent will create or modify (from task plan)
+5. Interface definitions and type contracts consumed by the modified code
+6. Files directly referenced in the task spec
+7. Adjacent calling code and test files for modified code
+8. Files identified by code intelligence (callers, callees, type definitions)
+9. *Active skills triggered by the current task
+10. *Relevant episodic memories (last 3 similar tasks)
+11. *Relevant semantic memories (pattern matches)
 
 The `ContextBuilder` enforces these limits. When total context exceeds the model's window, items are dropped from the bottom of the priority list. The builder logs what was excluded so reflections can identify context gaps.
 
@@ -910,23 +915,53 @@ The `ContextBuilder` enforces these limits. When total context exceeds the model
 Per-project file ownership is defined in `{project}/.swx/ownership.toml`:
 
 ```toml
-# Each path pattern maps to exactly one owning agent
+# Each path pattern maps to exactly one owning agent.
+# This is a representative example aligned with agents.md §9.1.
+# `swx project init` generates this from actual project structure.
 [ownership]
+# Frontend
 "src/components/**"     = "frontend"
 "src/pages/**"          = "frontend"
 "src/styles/**"         = "frontend"
+"src/hooks/**"          = "frontend"
+"src/stores/**"         = "frontend"
 "*.tsx"                 = "frontend"
 "*.css"                 = "frontend"
+# Backend
 "src/api/**"            = "backend"
 "src/services/**"       = "backend"
+"src/handlers/**"       = "backend"
+"src/middleware/**"      = "backend"
+"src/utils/**"          = "backend"
+"src/validators/**"     = "backend"
+"src/lib/**"            = "backend"
+# API
 "src/routes/**"         = "api"
 "openapi/**"            = "api"
+# Data
 "src/models/**"         = "data"
 "migrations/**"         = "data"
+"seeds/**"              = "data"
+"prisma/**"             = "data"
+"drizzle/**"            = "data"
+# Architect (shared/structural)
+"src/types/shared/**"   = "architect"
+"src/config/**"         = "architect"
+"package.json"          = "architect"
+"tsconfig.json"         = "architect"
+"Cargo.toml"            = "architect"
+# Security
+"src/auth/**"           = "security"
+"src/security/**"       = "security"
+# Infrastructure
 "Dockerfile"            = "infra"
 ".github/**"            = "infra"
 "terraform/**"          = "infra"
+# Tester
 "tests/**"              = "tester"
+"**/*.test.*"           = "tester"
+"**/*.spec.*"           = "tester"
+# Docs
 "docs/**"               = "docs"
 ```
 
@@ -1374,6 +1409,7 @@ swarmx/
 │   │       ├── agents/             # one module per agent type
 │   │       │   ├── spec.rs
 │   │       │   ├── architect.rs
+│   │       │   ├── planner.rs
 │   │       │   ├── frontend.rs
 │   │       │   ├── backend.rs
 │   │       │   ├── api.rs
