@@ -1,0 +1,165 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::agent::AgentId;
+use crate::artifact::{Artifact, CodeLocation};
+use crate::id::{MessageId, TaskId};
+use crate::task::Priority;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub id: MessageId,
+    pub timestamp: DateTime<Utc>,
+    pub from: AgentId,
+    pub to: AgentId,
+    pub kind: MessageKind,
+    pub task_ref: TaskId,
+    pub priority: Priority,
+    pub persisted: bool,
+    pub payload: MessagePayload,
+}
+
+impl Message {
+    pub fn new(
+        from: AgentId,
+        to: AgentId,
+        kind: MessageKind,
+        task_ref: TaskId,
+        payload: MessagePayload,
+    ) -> Self {
+        Self {
+            id: MessageId::new(),
+            timestamp: Utc::now(),
+            from,
+            to,
+            kind,
+            task_ref,
+            priority: Priority::Normal,
+            persisted: true,
+            payload,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageKind {
+    TaskAssign,
+    Handoff,
+    Feedback,
+    Query,
+    Escalation,
+    Status,
+    ToolRequest,
+    ArbiterCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MessagePayload {
+    TaskAssign {
+        description: String,
+    },
+    Handoff(Handoff),
+    Feedback(Feedback),
+    Query {
+        question: String,
+    },
+    Escalation {
+        reason: String,
+        context: String,
+    },
+    Status {
+        state: String,
+        detail: Option<String>,
+    },
+    ArbiterCommand(ArbiterCommand),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Handoff {
+    pub summary: String,
+    pub artifacts: Vec<Artifact>,
+    pub limitations: Vec<String>,
+    pub next_focus: Vec<String>,
+    pub deviations: Vec<String>,
+    /// Verification report from code-change-verification skill. Populated in Plan 2+.
+    pub verification_report: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Blocker,
+    Major,
+    Minor,
+    Suggestion,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Feedback {
+    pub severity: Severity,
+    pub location: CodeLocation,
+    pub description: String,
+    pub evidence: String,
+    pub recommendation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum ArbiterCommand {
+    Redirect { message: String },
+    Pause,
+    Resume,
+    Veto { reason: String, revert: bool },
+    LiftVeto,
+    Approve,
+    Reject { reason: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::TaskId;
+
+    #[test]
+    fn message_serde_roundtrip() {
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Backend,
+            MessageKind::TaskAssign,
+            TaskId::new(),
+            MessagePayload::TaskAssign {
+                description: "implement auth".into(),
+            },
+        );
+        let json = serde_json::to_string(&msg).unwrap();
+        let parsed: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg.id, parsed.id);
+        assert_eq!(msg.from, parsed.from);
+    }
+
+    #[test]
+    fn handoff_payload_serde() {
+        let payload = MessagePayload::Handoff(Handoff {
+            summary: "done".into(),
+            artifacts: vec![],
+            limitations: vec!["no tests yet".into()],
+            next_focus: vec!["add tests".into()],
+            deviations: vec![],
+            verification_report: None,
+        });
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"handoff\""));
+    }
+
+    #[test]
+    fn arbiter_veto_serde() {
+        let cmd = ArbiterCommand::Veto {
+            reason: "breaks API".into(),
+            revert: true,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"revert\":true"));
+    }
+}

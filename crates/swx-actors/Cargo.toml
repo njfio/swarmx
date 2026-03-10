@@ -1,0 +1,19 @@
+[package]
+name = "swx-actors"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+swx-core = { path = "../swx-core" }
+swx-store = { path = "../swx-store" }
+swx-llm = { path = "../swx-llm" }
+swx-sandbox = { path = "../swx-sandbox" }
+swx-git = { path = "../swx-git" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+async-trait = "0.1"
+tokio-stream = "0.1"

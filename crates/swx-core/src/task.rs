@@ -1,0 +1,214 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+use crate::agent::AgentId;
+use crate::artifact::Artifact;
+use crate::id::{EpicId, ProjectId, TaskId, WorktreeId};
+#[allow(unused_imports)]
+use crate::id::SkillId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Critical,
+    High,
+    Normal,
+    Low,
+}
+
+impl Default for Priority {
+    fn default() -> Self {
+        Self::Normal
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum TaskState {
+    Created,
+    Assigned,
+    InProgress,
+    InReview,
+    Approved,
+    Merged,
+    Verified,
+    Closed,
+    Blocked { reason: String },
+    Escalated { reason: String },
+    ArbiterHold { reason: String },
+    Cancelled,
+    Amending { attempt: u8 },
+    Reverting,
+}
+
+impl TaskState {
+    pub fn valid_transitions(&self) -> Vec<TaskState> {
+        use TaskState::*;
+        match self {
+            Created => vec![Assigned, Cancelled],
+            Assigned => vec![InProgress, Blocked { reason: String::new() }, Cancelled],
+            InProgress => vec![
+                InReview,
+                Blocked { reason: String::new() },
+                Escalated { reason: String::new() },
+                ArbiterHold { reason: String::new() },
+                Cancelled,
+            ],
+            InReview => vec![
+                Approved,
+                Amending { attempt: 0 },
+                ArbiterHold { reason: String::new() },
+            ],
+            Approved => vec![Merged, ArbiterHold { reason: String::new() }],
+            Merged => vec![Verified, Reverting],
+            Verified => vec![Closed],
+            Amending { .. } => vec![InProgress],
+            Blocked { .. } => vec![Assigned, Cancelled],
+            Escalated { .. } => vec![Assigned, Cancelled],
+            ArbiterHold { .. } => vec![Assigned, InProgress, Cancelled],
+            Reverting => vec![Amending { attempt: 0 }, Cancelled],
+            Closed | Cancelled => vec![],
+        }
+    }
+
+    pub fn can_transition_to(&self, target: &TaskState) -> bool {
+        self.valid_transitions().iter().any(|s| {
+            std::mem::discriminant(s) == std::mem::discriminant(target)
+        })
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, TaskState::Closed | TaskState::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Task {
+    pub id: TaskId,
+    pub epic: Option<EpicId>,
+    pub title: String,
+    pub description: String,
+    pub agent: Option<AgentId>,
+    pub state: TaskState,
+    pub priority: Priority,
+    pub acceptance_criteria: Vec<String>,
+    pub inputs: Vec<Artifact>,
+    pub outputs: Vec<Artifact>,
+    pub constraints: Vec<String>,
+    pub context_files: Vec<PathBuf>,
+    pub depends_on: Vec<TaskId>,
+    pub blocks: Vec<TaskId>,
+    pub project: ProjectId,
+    pub worktree: Option<WorktreeId>,
+    pub branch: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub token_budget: Option<u64>,
+    pub tokens_used: u64,
+}
+
+impl Task {
+    pub fn new(title: String, description: String, project: ProjectId) -> Self {
+        let now = Utc::now();
+        Self {
+            id: TaskId::new(),
+            epic: None,
+            title,
+            description,
+            agent: None,
+            state: TaskState::Created,
+            priority: Priority::default(),
+            acceptance_criteria: vec![],
+            inputs: vec![],
+            outputs: vec![],
+            constraints: vec![],
+            context_files: vec![],
+            depends_on: vec![],
+            blocks: vec![],
+            project,
+            worktree: None,
+            branch: None,
+            created_at: now,
+            updated_at: now,
+            token_budget: None,
+            tokens_used: 0,
+        }
+    }
+
+    pub fn transition(&mut self, new_state: TaskState) -> Result<(), TaskTransitionError> {
+        if !self.state.can_transition_to(&new_state) {
+            return Err(TaskTransitionError {
+                from: self.state.clone(),
+                to: new_state,
+            });
+        }
+        self.state = new_state;
+        self.updated_at = Utc::now();
+        Ok(())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid task transition from {from:?} to {to:?}")]
+pub struct TaskTransitionError {
+    pub from: TaskState,
+    pub to: TaskState,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_state_created_to_assigned() {
+        let state = TaskState::Created;
+        assert!(state.can_transition_to(&TaskState::Assigned));
+    }
+
+    #[test]
+    fn task_state_created_cannot_skip_to_merged() {
+        let state = TaskState::Created;
+        assert!(!state.can_transition_to(&TaskState::Merged));
+    }
+
+    #[test]
+    fn task_state_closed_is_terminal() {
+        assert!(TaskState::Closed.is_terminal());
+        assert!(TaskState::Cancelled.is_terminal());
+        assert!(!TaskState::InProgress.is_terminal());
+    }
+
+    #[test]
+    fn task_transition_updates_state() {
+        let project = ProjectId::new();
+        let mut task = Task::new("test".into(), "desc".into(), project);
+        assert!(matches!(task.state, TaskState::Created));
+        task.transition(TaskState::Assigned).unwrap();
+        assert!(matches!(task.state, TaskState::Assigned));
+    }
+
+    #[test]
+    fn task_transition_rejects_invalid() {
+        let project = ProjectId::new();
+        let mut task = Task::new("test".into(), "desc".into(), project);
+        let result = task.transition(TaskState::Merged);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn task_state_serde_roundtrip() {
+        let state = TaskState::Blocked { reason: "waiting on API".into() };
+        let json = serde_json::to_string(&state).unwrap();
+        let parsed: TaskState = serde_json::from_str(&json).unwrap();
+        assert_eq!(state, parsed);
+    }
+
+    #[test]
+    fn arbiter_hold_transition() {
+        let state = TaskState::InProgress;
+        assert!(state.can_transition_to(&TaskState::ArbiterHold {
+            reason: "veto".into()
+        }));
+    }
+}

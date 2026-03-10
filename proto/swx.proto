@@ -1,0 +1,68 @@
+syntax = "proto3";
+package swx;
+
+service SwarmX {
+  rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse);
+  rpc GetTask(GetTaskRequest) returns (TaskResponse);
+  rpc ListTasks(ListTasksRequest) returns (stream TaskResponse);
+  rpc WatchTask(WatchTaskRequest) returns (stream TaskEvent);
+  rpc DaemonStatus(Empty) returns (DaemonStatusResponse);
+  rpc CancelTask(CancelTaskRequest) returns (TaskResponse);
+}
+
+message Empty {}
+
+message CreateTaskRequest {
+  string description = 1;
+  string project_id = 2;
+  optional string title = 3;
+}
+
+message GetTaskRequest {
+  string task_id = 1;
+}
+
+message CancelTaskRequest {
+  string task_id = 1;
+}
+
+message ListTasksRequest {
+  optional string project_id = 1;
+  optional string state_filter = 2;
+}
+
+message WatchTaskRequest {
+  string task_id = 1;
+}
+
+message TaskResponse {
+  string id = 1;
+  string title = 2;
+  string description = 3;
+  string state = 4;
+  optional string agent = 5;
+  uint64 tokens_used = 6;
+  string created_at = 7;
+  string updated_at = 8;
+}
+
+message TaskEvent {
+  string task_id = 1;
+  string kind = 2;
+  string agent_id = 3;
+  string data = 4;
+  string timestamp = 5;
+}
+
+message CreateTaskResponse {
+  string task_id = 1;
+  string state = 2;
+}
+
+message DaemonStatusResponse {
+  bool running = 1;
+  uint64 uptime_seconds = 2;
+  uint32 active_agents = 3;
+  uint32 active_tasks = 4;
+  uint64 session_tokens = 5;
+}
