@@ -7,6 +7,7 @@ use swx_llm::provider::{ToolDefinition, ToolResult};
 pub mod sandbox;
 pub mod read_file;
 pub mod write_file;
+pub mod edit_file;
 
 /// Trait for all agent tools. Tools return Ok(content) on success or Err(message) on failure.
 #[async_trait]
