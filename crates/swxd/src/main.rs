@@ -1,0 +1,247 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Instant;
+
+use swx_actors::agents::backend::BackendAgent;
+use swx_actors::conductor::Conductor;
+use swx_actors::mailbox;
+use swx_core::agent::AgentId;
+use swx_core::id::{ProjectId, TaskId};
+use swx_core::message::{Message, MessageKind, MessagePayload};
+use swx_core::task::Task;
+use swx_llm::gateway::LlmGateway;
+use swx_llm::mock::{MockProvider, MockResponse};
+use tokio::sync::{broadcast, mpsc};
+use tonic::{transport::Server, Request, Response, Status};
+use tracing::info;
+
+pub mod pb {
+    tonic::include_proto!("swx");
+}
+
+use pb::swarm_x_server::{SwarmX, SwarmXServer};
+
+/// Shared task state accessible by both the gRPC handlers and the conductor.
+type SharedTasks = Arc<tokio::sync::RwLock<HashMap<TaskId, Task>>>;
+
+struct SwxService {
+    conductor_tx: mpsc::Sender<Message>,
+    event_rx: broadcast::Sender<Message>,
+    tasks: SharedTasks,
+    start_time: Instant,
+    gateway: Arc<LlmGateway>,
+}
+
+#[tonic::async_trait]
+impl SwarmX for SwxService {
+    async fn create_task(
+        &self,
+        request: Request<pb::CreateTaskRequest>,
+    ) -> Result<Response<pb::CreateTaskResponse>, Status> {
+        let req = request.into_inner();
+        let project_id = if req.project_id.is_empty() {
+            ProjectId::new()
+        } else {
+            ProjectId::from_string(&req.project_id)
+                .map_err(|e| Status::invalid_argument(format!("invalid project_id: {}", e)))?
+        };
+
+        let title = req.title.unwrap_or_else(|| {
+            req.description.chars().take(60).collect::<String>()
+        });
+
+        let mut task = Task::new(title, req.description.clone(), project_id);
+        task.agent = Some(AgentId::Backend);
+        let _ = task.transition(swx_core::task::TaskState::Assigned);
+        let task_id = task.id;
+
+        // Store task in shared state for get_task lookups
+        self.tasks.write().await.insert(task_id, task);
+
+        // Send a TaskAssign message to conductor via channel (no lock needed).
+        // The conductor's run loop picks it up and routes to BackendAgent.
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Backend,
+            MessageKind::TaskAssign,
+            task_id,
+            MessagePayload::TaskAssign { description: req.description },
+        );
+        self.conductor_tx.send(msg).await
+            .map_err(|_| Status::internal("conductor channel closed"))?;
+
+        Ok(Response::new(pb::CreateTaskResponse {
+            task_id: task_id.to_string(),
+            state: "assigned".into(),
+        }))
+    }
+
+    async fn get_task(
+        &self,
+        request: Request<pb::GetTaskRequest>,
+    ) -> Result<Response<pb::TaskResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+
+        let tasks = self.tasks.read().await;
+        let task = tasks.get(&task_id)
+            .ok_or_else(|| Status::not_found("task not found"))?;
+
+        Ok(Response::new(task_to_proto(task)))
+    }
+
+    type ListTasksStream = tokio_stream::wrappers::ReceiverStream<Result<pb::TaskResponse, Status>>;
+
+    async fn list_tasks(
+        &self,
+        _request: Request<pb::ListTasksRequest>,
+    ) -> Result<Response<Self::ListTasksStream>, Status> {
+        // Plan 1: return empty stream. Full implementation in Plan 2.
+        let (tx, rx) = mpsc::channel(1);
+        drop(tx);
+        Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+    }
+
+    type WatchTaskStream = tokio_stream::wrappers::ReceiverStream<Result<pb::TaskEvent, Status>>;
+
+    async fn watch_task(
+        &self,
+        request: Request<pb::WatchTaskRequest>,
+    ) -> Result<Response<Self::WatchTaskStream>, Status> {
+        let req = request.into_inner();
+        let task_id = req.task_id;
+        let mut event_rx = self.event_rx.subscribe();
+        let (tx, rx) = mpsc::channel(64);
+
+        tokio::spawn(async move {
+            while let Ok(msg) = event_rx.recv().await {
+                if msg.task_ref.to_string() == task_id {
+                    let event = pb::TaskEvent {
+                        task_id: task_id.clone(),
+                        kind: format!("{:?}", msg.kind),
+                        agent_id: msg.from.to_string(),
+                        data: serde_json::to_string(&msg.payload).unwrap_or_default(),
+                        timestamp: msg.timestamp.to_rfc3339(),
+                    };
+                    if tx.send(Ok(event)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+    }
+
+    async fn daemon_status(
+        &self,
+        _request: Request<pb::Empty>,
+    ) -> Result<Response<pb::DaemonStatusResponse>, Status> {
+        Ok(Response::new(pb::DaemonStatusResponse {
+            running: true,
+            uptime_seconds: self.start_time.elapsed().as_secs(),
+            active_agents: 1, // Plan 1: just BackendAgent
+            active_tasks: 0,
+            session_tokens: self.gateway.session_tokens_used(),
+        }))
+    }
+
+    async fn cancel_task(
+        &self,
+        _request: Request<pb::CancelTaskRequest>,
+    ) -> Result<Response<pb::TaskResponse>, Status> {
+        Err(Status::unimplemented("cancel not yet implemented"))
+    }
+}
+
+fn task_to_proto(task: &Task) -> pb::TaskResponse {
+    pb::TaskResponse {
+        id: task.id.to_string(),
+        title: task.title.clone(),
+        description: task.description.clone(),
+        state: serde_json::to_string(&task.state).unwrap_or_default(),
+        agent: task.agent.map(|a| a.to_string()),
+        tokens_used: task.tokens_used,
+        created_at: task.created_at.to_rfc3339(),
+        updated_at: task.updated_at.to_rfc3339(),
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive("swxd=info".parse()?)
+                .add_directive("swx_actors=info".parse()?)
+        )
+        .init();
+
+    info!("swxd starting...");
+
+    // Setup LLM gateway
+    let mut gateway = LlmGateway::new("claude-opus-4-6".into(), Some(5_000_000));
+
+    // Use MockProvider if no API key, ClaudeProvider if available
+    if std::env::var("ANTHROPIC_API_KEY").is_ok() {
+        let claude = swx_llm::claude::ClaudeProvider::from_env("ANTHROPIC_API_KEY")?;
+        gateway.add_provider("claude", Arc::new(claude));
+        info!("using Claude API provider");
+    } else {
+        let mock = MockProvider::new(vec![
+            MockResponse::text("I would implement this feature with proper error handling, tests, and documentation. Here's my plan:\n\n1. Create the module structure\n2. Write the core logic\n3. Add error types\n4. Write unit tests\n\nTask complete."),
+        ]);
+        gateway.add_provider("mock", Arc::new(mock));
+        info!("using mock LLM provider (set ANTHROPIC_API_KEY for real API)");
+    }
+    let gateway = Arc::new(gateway);
+
+    // Setup channels
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(256);
+    let (event_tx, _) = broadcast::channel::<Message>(256);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(256);
+
+    // Shared task state for gRPC handlers
+    let tasks: SharedTasks = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
+
+    // Create conductor
+    let mut conductor = Conductor::new(conductor_rx, event_tx.clone());
+
+    // Spawn BackendAgent
+    let backend = BackendAgent::new(gateway.clone());
+    let backend_handle = mailbox::spawn(Box::new(backend), outbox_tx.clone());
+    conductor.register_agent(backend_handle);
+
+    // Give conductor ownership to its run loop (avoids deadlock)
+    tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    // Forward outbox messages to conductor inbox
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    // Start gRPC server (Plan 1: TCP. Unix domain socket deferred to Plan 2.)
+    let addr: SocketAddr = "127.0.0.1:50051".parse()?;
+    let service = SwxService {
+        conductor_tx: conductor_tx.clone(),
+        event_rx: event_tx.clone(),
+        tasks: tasks.clone(),
+        start_time: Instant::now(),
+        gateway: gateway.clone(),
+    };
+
+    info!(addr = %addr, "gRPC server listening");
+    Server::builder()
+        .add_service(SwarmXServer::new(service))
+        .serve(addr)
+        .await?;
+
+    Ok(())
+}
