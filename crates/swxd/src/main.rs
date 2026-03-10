@@ -154,6 +154,31 @@ impl SwarmX for SwxService {
     ) -> Result<Response<pb::TaskResponse>, Status> {
         Err(Status::unimplemented("cancel not yet implemented"))
     }
+
+    async fn get_gate_status(
+        &self,
+        request: Request<pb::GetGateStatusRequest>,
+    ) -> Result<Response<pb::GateStatusResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+
+        let store = self.store.lock().await;
+        let results = store.get_gate_results_for_task(&task_id)
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+
+        let gates = results.into_iter().map(|r| pb::GateStatusEntry {
+            gate: r.gate.to_string(),
+            status: r.status.to_string(),
+            output: r.output,
+            checked_at: r.checked_at.to_rfc3339(),
+        }).collect();
+
+        Ok(Response::new(pb::GateStatusResponse {
+            task_id: req.task_id,
+            gates,
+        }))
+    }
 }
 
 fn task_to_proto(task: &Task) -> pb::TaskResponse {

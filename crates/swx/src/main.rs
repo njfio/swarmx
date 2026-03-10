@@ -30,12 +30,26 @@ enum Commands {
         /// Task ID or @agent-id
         target: String,
     },
+    /// Check gate status for a task
+    Gate {
+        #[command(subcommand)]
+        action: GateAction,
+    },
 }
 
 #[derive(Subcommand)]
 enum DaemonAction {
     /// Show daemon status
     Status,
+}
+
+#[derive(Subcommand)]
+enum GateAction {
+    /// Show gate check results for a task
+    Status {
+        /// Task ID
+        task_id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -75,6 +89,11 @@ async fn main() -> anyhow::Result<()> {
         Commands::Watch { target } => {
             commands::watch::watch(&target).await?;
         }
+        Commands::Gate { action } => match action {
+            GateAction::Status { task_id } => {
+                commands::gate::status(&task_id).await?;
+            }
+        },
     }
 
     Ok(())
