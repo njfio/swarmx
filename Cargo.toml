@@ -8,6 +8,7 @@ members = [
     "crates/swx-sandbox",
     "crates/swx-actors",
     "crates/swxd",
+    "crates/swx",
 ]
 
 [workspace.package]
