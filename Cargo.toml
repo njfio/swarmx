@@ -7,6 +7,7 @@ members = [
     "crates/swx-git",
     "crates/swx-sandbox",
     "crates/swx-actors",
+    "crates/swx-intel",
     "crates/swxd",
     "crates/swx",
 ]
