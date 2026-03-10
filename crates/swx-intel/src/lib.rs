@@ -1,4 +1,5 @@
 pub mod languages;
+pub mod parser;
 
 use std::path::PathBuf;
 
