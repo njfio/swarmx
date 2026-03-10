@@ -6,6 +6,7 @@ members = [
     "crates/swx-llm",
     "crates/swx-git",
     "crates/swx-sandbox",
+    "crates/swx-actors",
 ]
 
 [workspace.package]
