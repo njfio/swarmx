@@ -48,14 +48,8 @@ impl Actor for FrontendAgent {
 
         // Build messages for LLM
         let messages = vec![
-            ChatMessage {
-                role: Role::System,
-                content: "You are a frontend implementation agent. You specialize in building UI components, layouts, styling, and client-side logic. Respond with a summary of what you would implement.".into(),
-            },
-            ChatMessage {
-                role: Role::User,
-                content: description,
-            },
+            ChatMessage::new(Role::System, "You are a frontend implementation agent. You specialize in building UI components, layouts, styling, and client-side logic. Respond with a summary of what you would implement."),
+            ChatMessage::new(Role::User, description),
         ];
 
         // Call LLM

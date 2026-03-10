@@ -62,14 +62,8 @@ impl Actor for ReviewerAgent {
         self.state = AgentState::Executing;
 
         let messages = vec![
-            ChatMessage {
-                role: Role::System,
-                content: "You are a code review agent. Given a task description and the implementation summary, evaluate whether the work is complete, correct, and addresses all requirements. If the work looks good, respond with 'APPROVED: [brief reason]'. If there are issues, respond with 'ISSUES: [severity: blocker|major|minor] [description of the issue]'.".into(),
-            },
-            ChatMessage {
-                role: Role::User,
-                content: format!("Task: {}\n\nImplementation summary:\n{}", description, handoff_summary),
-            },
+            ChatMessage::new(Role::System, "You are a code review agent. Given a task description and the implementation summary, evaluate whether the work is complete, correct, and addresses all requirements. If the work looks good, respond with 'APPROVED: [brief reason]'. If there are issues, respond with 'ISSUES: [severity: blocker|major|minor] [description of the issue]'."),
+            ChatMessage::new(Role::User, format!("Task: {}\n\nImplementation summary:\n{}", description, handoff_summary)),
         ];
 
         let task_id_str = task_id.to_string();

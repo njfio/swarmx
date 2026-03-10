@@ -48,14 +48,8 @@ impl Actor for ApiAgent {
 
         // Build messages for LLM
         let messages = vec![
-            ChatMessage {
-                role: Role::System,
-                content: "You are an API implementation agent. You specialize in designing and implementing REST/GraphQL endpoints, middleware, request validation, and routing. Respond with a summary of what you would implement.".into(),
-            },
-            ChatMessage {
-                role: Role::User,
-                content: description,
-            },
+            ChatMessage::new(Role::System, "You are an API implementation agent. You specialize in designing and implementing REST/GraphQL endpoints, middleware, request validation, and routing. Respond with a summary of what you would implement."),
+            ChatMessage::new(Role::User, description),
         ];
 
         // Call LLM

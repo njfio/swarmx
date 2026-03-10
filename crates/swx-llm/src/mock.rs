@@ -185,4 +185,41 @@ mod tests {
         let result = provider.chat(&[], &[], &ModelConfig::default()).await;
         assert!(result.is_ok());
     }
+
+    #[test]
+    fn chat_message_tool_fields_backward_compat() {
+        // Old format (no tool fields) should deserialize fine
+        let json = r#"{"role":"user","content":"hello"}"#;
+        let msg: ChatMessage = serde_json::from_str(json).unwrap();
+        assert_eq!(msg.content, "hello");
+        assert!(msg.tool_calls.is_empty());
+        assert!(msg.tool_results.is_empty());
+
+        // New format with tool fields should roundtrip
+        let msg_with_tools = ChatMessage {
+            role: Role::Assistant,
+            content: "Let me write that.".into(),
+            tool_calls: vec![ToolCall {
+                id: "tc_1".into(),
+                name: "write_file".into(),
+                input: serde_json::json!({"path": "src/main.rs"}),
+            }],
+            tool_results: vec![],
+        };
+        let json = serde_json::to_string(&msg_with_tools).unwrap();
+        let parsed: ChatMessage = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.tool_calls.len(), 1);
+        assert_eq!(parsed.tool_calls[0].name, "write_file");
+
+        // Empty vecs should not appear in JSON
+        let plain = ChatMessage {
+            role: Role::User,
+            content: "hello".into(),
+            tool_calls: vec![],
+            tool_results: vec![],
+        };
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("tool_calls"));
+        assert!(!json.contains("tool_results"));
+    }
 }

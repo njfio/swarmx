@@ -46,17 +46,11 @@ impl Actor for ResolverAgent {
         self.state = AgentState::Executing;
 
         let messages = vec![
-            ChatMessage {
-                role: Role::System,
-                content: "You are a feedback triage agent. Given review feedback about a task, decide whether the executing agent should amend their work (fix the issues) or whether the issues should be deferred (logged as known issues for later). For blocking or major issues, prefer amendment. For minor or cosmetic issues, prefer deferral. Respond with either 'AMEND: [instructions for the agent]' or 'DEFER: [reason for deferring]'.".into(),
-            },
-            ChatMessage {
-                role: Role::User,
-                content: format!(
-                    "Feedback severity: {:?}\nDescription: {}\nRecommendation: {}",
-                    feedback.severity, feedback.description, feedback.recommendation
-                ),
-            },
+            ChatMessage::new(Role::System, "You are a feedback triage agent. Given review feedback about a task, decide whether the executing agent should amend their work (fix the issues) or whether the issues should be deferred (logged as known issues for later). For blocking or major issues, prefer amendment. For minor or cosmetic issues, prefer deferral. Respond with either 'AMEND: [instructions for the agent]' or 'DEFER: [reason for deferring]'."),
+            ChatMessage::new(Role::User, format!(
+                "Feedback severity: {:?}\nDescription: {}\nRecommendation: {}",
+                feedback.severity, feedback.description, feedback.recommendation
+            )),
         ];
 
         let task_id_str = task_id.to_string();

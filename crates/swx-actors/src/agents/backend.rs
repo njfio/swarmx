@@ -48,14 +48,8 @@ impl Actor for BackendAgent {
 
         // Build messages for LLM
         let messages = vec![
-            ChatMessage {
-                role: Role::System,
-                content: "You are a backend implementation agent. You write code to implement features. Respond with a summary of what you would implement.".into(),
-            },
-            ChatMessage {
-                role: Role::User,
-                content: description,
-            },
+            ChatMessage::new(Role::System, "You are a backend implementation agent. You write code to implement features. Respond with a summary of what you would implement."),
+            ChatMessage::new(Role::User, description),
         ];
 
         // Call LLM

@@ -48,14 +48,8 @@ impl Actor for DataAgent {
 
         // Build messages for LLM
         let messages = vec![
-            ChatMessage {
-                role: Role::System,
-                content: "You are a data layer implementation agent. You specialize in database models, migrations, queries, schema design, and ORM configuration. Respond with a summary of what you would implement.".into(),
-            },
-            ChatMessage {
-                role: Role::User,
-                content: description,
-            },
+            ChatMessage::new(Role::System, "You are a data layer implementation agent. You specialize in database models, migrations, queries, schema design, and ORM configuration. Respond with a summary of what you would implement."),
+            ChatMessage::new(Role::User, description),
         ];
 
         // Call LLM

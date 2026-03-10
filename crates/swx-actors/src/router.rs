@@ -28,17 +28,11 @@ impl TaskRouter {
             .join("\n");
 
         let messages = vec![
-            ChatMessage {
-                role: Role::System,
-                content: format!(
-                    "Given this task description, which agent should handle it?\nAvailable agents:\n{}\nRespond with ONLY the agent name, nothing else.",
-                    agent_list
-                ),
-            },
-            ChatMessage {
-                role: Role::User,
-                content: description.to_string(),
-            },
+            ChatMessage::new(Role::System, format!(
+                "Given this task description, which agent should handle it?\nAvailable agents:\n{}\nRespond with ONLY the agent name, nothing else.",
+                agent_list
+            )),
+            ChatMessage::new(Role::User, description.to_string()),
         ];
 
         let mut full_response = String::new();
