@@ -39,7 +39,7 @@ impl Actor for BackendAgent {
 
         let task_id = msg.task_ref;
         let description = match &msg.payload {
-            MessagePayload::TaskAssign { description } => description.clone(),
+            MessagePayload::TaskAssign { description, .. } => description.clone(),
             _ => return Ok(vec![]),
         };
 
@@ -137,6 +137,7 @@ mod tests {
             TaskId::new(),
             MessagePayload::TaskAssign {
                 description: "Add JWT auth middleware".into(),
+                worktree_path: None,
             },
         );
 

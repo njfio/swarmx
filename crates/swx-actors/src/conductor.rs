@@ -125,7 +125,7 @@ impl Conductor {
     async fn handle_task_assign(&mut self, msg: &Message) {
         let task_id = msg.task_ref;
         let description = match &msg.payload {
-            MessagePayload::TaskAssign { description } => description.clone(),
+            MessagePayload::TaskAssign { description, .. } => description.clone(),
             _ => return,
         };
 
@@ -373,6 +373,7 @@ impl Conductor {
                 task_id,
                 MessagePayload::TaskAssign {
                     description: amended_description,
+                    worktree_path: None,
                 },
             );
             self.route_to_agent(&assign_msg).await;

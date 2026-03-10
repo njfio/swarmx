@@ -82,6 +82,7 @@ async fn task_flows_through_backend_agent() {
         task_id,
         MessagePayload::TaskAssign {
             description: "Add rate limiting to /api/users endpoint".into(),
+            worktree_path: None,
         },
     );
     conductor_tx.send(msg).await.unwrap();
@@ -189,6 +190,7 @@ async fn task_pipeline_with_gates() {
         task_id,
         MessagePayload::TaskAssign {
             description: "Implement rate limiting".into(),
+            worktree_path: None,
         },
     );
     conductor_tx.send(msg).await.unwrap();
@@ -340,6 +342,7 @@ async fn multi_agent_pipeline() {
         task_id,
         MessagePayload::TaskAssign {
             description: "Build a responsive login page with form validation".into(),
+            worktree_path: None,
         },
     );
     conductor_tx.send(msg).await.unwrap();

@@ -60,6 +60,8 @@ pub enum MessageKind {
 pub enum MessagePayload {
     TaskAssign {
         description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_path: Option<std::path::PathBuf>,
     },
     Handoff(Handoff),
     Feedback(Feedback),
@@ -136,6 +138,7 @@ mod tests {
             TaskId::new(),
             MessagePayload::TaskAssign {
                 description: "implement auth".into(),
+                worktree_path: None,
             },
         );
         let json = serde_json::to_string(&msg).unwrap();
@@ -182,6 +185,35 @@ mod tests {
             assert_eq!(handoff_summary, "Implemented JWT middleware");
         } else {
             panic!("expected ReviewRequest payload");
+        }
+    }
+
+    #[test]
+    fn task_assign_with_worktree_path() {
+        use std::path::PathBuf;
+        let payload = MessagePayload::TaskAssign {
+            description: "build feature".into(),
+            worktree_path: Some(PathBuf::from("/tmp/worktree-1")),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::TaskAssign { description, worktree_path } = parsed {
+            assert_eq!(description, "build feature");
+            assert_eq!(worktree_path, Some(PathBuf::from("/tmp/worktree-1")));
+        } else {
+            panic!("expected TaskAssign");
+        }
+    }
+
+    #[test]
+    fn task_assign_without_worktree_path() {
+        // Backward compat: old messages without worktree_path should parse
+        let json = r#"{"type":"task_assign","description":"do stuff"}"#;
+        let parsed: MessagePayload = serde_json::from_str(json).unwrap();
+        if let MessagePayload::TaskAssign { worktree_path, .. } = parsed {
+            assert_eq!(worktree_path, None);
+        } else {
+            panic!("expected TaskAssign");
         }
     }
 }

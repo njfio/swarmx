@@ -95,7 +95,7 @@ mod tests {
             AgentId::Backend,
             MessageKind::TaskAssign,
             TaskId::new(),
-            MessagePayload::TaskAssign { description: "test".into() },
+            MessagePayload::TaskAssign { description: "test".into(), worktree_path: None },
         );
         handle.send(msg).await.unwrap();
 
