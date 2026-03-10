@@ -6,6 +6,7 @@ pub mod symbols;
 pub(crate) mod watcher;
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub use languages::Language;
 pub use query::QueryMatch;
@@ -51,7 +52,7 @@ const MAX_SCAN_FILE_SIZE: u64 = 100 * 1024;
 /// symbol modules into a single entry point for code intelligence.
 pub struct CodeIntel {
     parser: parser::Parser,
-    watcher: Option<watcher::FileWatcher>,
+    watcher: Mutex<Option<watcher::FileWatcher>>,
     root: PathBuf,
 }
 
@@ -64,7 +65,7 @@ impl CodeIntel {
     pub fn new(root: PathBuf) -> IntelResult<Self> {
         let parser = parser::Parser::new();
         Self::scan_directory(&parser, &root)?;
-        let watcher = Some(watcher::FileWatcher::start(&root, parser.cache())?);
+        let watcher = Mutex::new(Some(watcher::FileWatcher::start(&root, parser.cache())?));
         Ok(Self { parser, watcher, root })
     }
 
@@ -74,7 +75,7 @@ impl CodeIntel {
     pub fn without_watcher(root: PathBuf) -> IntelResult<Self> {
         let parser = parser::Parser::new();
         Self::scan_directory(&parser, &root)?;
-        Ok(Self { parser, watcher: None, root })
+        Ok(Self { parser, watcher: Mutex::new(None), root })
     }
 
     /// Recursively walk `root`, skipping excluded directories and files
@@ -108,12 +109,15 @@ impl CodeIntel {
                 // Skip files that are too large
                 if let Ok(meta) = std::fs::metadata(&path) {
                     if meta.len() > MAX_SCAN_FILE_SIZE {
+                        tracing::warn!("skipping large file: {} ({} bytes)", path.display(), meta.len());
                         continue;
                     }
                 }
 
                 // Best-effort: skip files that fail to parse
-                let _ = parser.parse_file(&path);
+                if let Err(e) = parser.parse_file(&path) {
+                    tracing::warn!("failed to parse {}: {e}", path.display());
+                }
             }
         }
 
@@ -182,8 +186,8 @@ impl CodeIntel {
     }
 
     /// Stop the file-system watcher (if running). The watcher is dropped.
-    pub fn stop(&mut self) {
-        self.watcher.take();
+    pub fn stop(&self) {
+        self.watcher.lock().unwrap().take();
     }
 }
 
@@ -208,9 +212,9 @@ mod tests {
         let intel = CodeIntel::without_watcher(dir.path().to_path_buf()).unwrap();
 
         // Supported files should be parsed
-        let rs_path = dir.path().join("main.rs").canonicalize().unwrap();
-        let py_path = dir.path().join("lib.py").canonicalize().unwrap();
-        let ts_path = dir.path().join("app.ts").canonicalize().unwrap();
+        let rs_path = dir.path().join("main.rs");
+        let py_path = dir.path().join("lib.py");
+        let ts_path = dir.path().join("app.ts");
 
         assert!(
             intel.symbols(&rs_path).is_ok(),
@@ -226,7 +230,7 @@ mod tests {
         );
 
         // Unsupported file should NOT be parsed
-        let txt_path = dir.path().join("readme.txt").canonicalize().unwrap();
+        let txt_path = dir.path().join("readme.txt");
         assert!(
             matches!(intel.symbols(&txt_path), Err(IntelError::NotParsed(_))),
             "readme.txt should not be parsed"
@@ -248,14 +252,14 @@ mod tests {
         let intel = CodeIntel::without_watcher(dir.path().to_path_buf()).unwrap();
 
         // The file inside target/ should NOT be parsed
-        let gen_path = target_dir.join("generated.rs").canonicalize().unwrap();
+        let gen_path = target_dir.join("generated.rs");
         assert!(
             matches!(intel.symbols(&gen_path), Err(IntelError::NotParsed(_))),
             "files in target/ should be excluded"
         );
 
         // The file at root should be parsed
-        let src_path = dir.path().join("src.rs").canonicalize().unwrap();
+        let src_path = dir.path().join("src.rs");
         assert!(
             intel.symbols(&src_path).is_ok(),
             "src.rs should be parsed"
@@ -301,7 +305,7 @@ mod tests {
 
         let intel = CodeIntel::without_watcher(dir.path().to_path_buf()).unwrap();
 
-        let path = dir.path().join("funcs.rs").canonicalize().unwrap();
+        let path = dir.path().join("funcs.rs");
         let matches = intel
             .query(
                 "(function_item name: (identifier) @fn_name)",
@@ -321,7 +325,7 @@ mod tests {
 
         let intel = CodeIntel::without_watcher(dir.path().to_path_buf()).unwrap();
 
-        let path = dir.path().join("scope.rs").canonicalize().unwrap();
+        let path = dir.path().join("scope.rs");
         let info = intel.scope_at(&path, 2, 8).unwrap();
 
         assert!(
@@ -341,10 +345,10 @@ mod tests {
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("stop.rs"), "fn x() {}").unwrap();
 
-        let mut intel = CodeIntel::new(dir.path().to_path_buf()).unwrap();
-        assert!(intel.watcher.is_some(), "watcher should be active after new()");
+        let intel = CodeIntel::new(dir.path().to_path_buf()).unwrap();
+        assert!(intel.watcher.lock().unwrap().is_some(), "watcher should be active after new()");
 
         intel.stop();
-        assert!(intel.watcher.is_none(), "watcher should be None after stop()");
+        assert!(intel.watcher.lock().unwrap().is_none(), "watcher should be None after stop()");
     }
 }

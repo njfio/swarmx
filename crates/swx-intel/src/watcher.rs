@@ -110,14 +110,9 @@ impl FileWatcher {
                     return;
                 }
 
-                let canonical = match path.canonicalize() {
-                    Ok(p) => p,
-                    Err(_) => path.to_path_buf(),
-                };
-
                 let old_tree = {
                     let c = cache.read().unwrap();
-                    c.get(&canonical).map(|pf| pf.tree.clone())
+                    c.get(path).map(|pf| pf.tree.clone())
                 };
 
                 let tree = match ts_parser.parse(&source, old_tree.as_ref()) {
@@ -135,7 +130,7 @@ impl FileWatcher {
                 };
 
                 let mut c = cache.write().unwrap();
-                c.insert(canonical, parsed);
+                c.insert(path.to_path_buf(), parsed);
                 debug!("parsed {}", path.display());
             }
             EventKind::Remove(_) => {
@@ -173,9 +168,8 @@ mod tests {
         thread::sleep(Duration::from_millis(1500));
 
         let c = cache.read().unwrap();
-        let canonical = file_path.canonicalize().unwrap();
         assert!(
-            c.contains_key(&canonical),
+            c.contains_key(&file_path),
             "cache should contain the new file; keys: {:?}",
             c.keys().collect::<Vec<_>>()
         );
@@ -209,8 +203,7 @@ mod tests {
         thread::sleep(Duration::from_millis(1500));
 
         let c = cache.read().unwrap();
-        let canonical = file_path.canonicalize().unwrap();
-        let parsed = c.get(&canonical).expect("file should be in cache");
+        let parsed = c.get(&file_path).expect("file should be in cache");
         assert!(
             parsed.source.contains("modified"),
             "source should contain updated content, got: {}",
