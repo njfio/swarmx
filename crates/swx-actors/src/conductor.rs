@@ -373,7 +373,7 @@ impl Conductor {
                 task_id,
                 MessagePayload::TaskAssign {
                     description: amended_description,
-                    worktree_path: None,
+                    worktree_path: self.worktree_paths.get(&task_id).cloned(),
                 },
             );
             self.route_to_agent(&assign_msg).await;

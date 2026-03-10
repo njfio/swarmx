@@ -57,6 +57,7 @@ impl Tool for RunCommandTool {
             .current_dir(self.sandbox.root())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .map_err(|e| format!("failed to spawn command: {}", e))?;
 
