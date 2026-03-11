@@ -102,6 +102,15 @@ pub fn build_execution_tools(sandbox: Arc<sandbox::Sandbox>) -> ToolRegistry {
     registry
 }
 
+/// Create a ToolRegistry with only read-only tools for planning agents (Spec, Architect, Planner).
+pub fn build_planning_tools(sandbox: Arc<sandbox::Sandbox>) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
+    registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
+    registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
+    registry
+}
+
 /// Build a Handoff message from an AgentRunResult.
 pub fn build_handoff(agent_id: AgentId, task_id: TaskId, result: AgentRunResult) -> Message {
     Message::new(
@@ -227,5 +236,24 @@ mod tests {
         } else {
             panic!("expected Handoff payload");
         }
+    }
+
+    #[test]
+    fn build_planning_tools_registers_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Arc::new(sandbox::Sandbox::new(dir.path().to_path_buf()));
+        let registry = build_planning_tools(sandbox);
+        let defs = registry.definitions();
+        assert_eq!(defs.len(), 3);
+        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"read_file"));
+        assert!(names.contains(&"list_files"));
+        assert!(names.contains(&"search_files"));
+        assert!(!names.contains(&"write_file"));
+        assert!(!names.contains(&"edit_file"));
+        assert!(!names.contains(&"run_command"));
+        assert!(!names.contains(&"git_status"));
+        assert!(!names.contains(&"git_diff"));
+        assert!(!names.contains(&"git_commit"));
     }
 }
