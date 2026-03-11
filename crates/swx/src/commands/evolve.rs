@@ -115,11 +115,12 @@ pub async fn approve(evolution_id: &str, format: OutputFormat) -> anyhow::Result
     Ok(())
 }
 
-pub async fn reject(evolution_id: &str, format: OutputFormat) -> anyhow::Result<()> {
+pub async fn reject(evolution_id: &str, reason: &str, format: OutputFormat) -> anyhow::Result<()> {
     let mut client = connect().await?;
     let resp = client
         .reject_evolution(pb::RejectEvolutionRequest {
             evolution_id: evolution_id.into(),
+            reason: reason.into(),
         })
         .await?
         .into_inner();

@@ -202,6 +202,9 @@ enum EvolveAction {
     Reject {
         /// Evolution ID
         evolution_id: String,
+        /// Rejection reason
+        #[arg(default_value = "rejected by arbiter")]
+        reason: String,
     },
     /// Rollback an applied evolution
     Rollback {
@@ -328,7 +331,7 @@ async fn main() -> anyhow::Result<()> {
             EvolveAction::Status => commands::evolve::status(format).await?,
             EvolveAction::Show { evolution_id } => commands::evolve::show(&evolution_id, format).await?,
             EvolveAction::Approve { evolution_id } => commands::evolve::approve(&evolution_id, format).await?,
-            EvolveAction::Reject { evolution_id } => commands::evolve::reject(&evolution_id, format).await?,
+            EvolveAction::Reject { evolution_id, reason } => commands::evolve::reject(&evolution_id, &reason, format).await?,
             EvolveAction::Rollback { evolution_id } => commands::evolve::rollback(&evolution_id, format).await?,
             EvolveAction::History { limit } => commands::evolve::history(limit, format).await?,
         },

@@ -69,6 +69,10 @@ pub enum MessageKind {
     SkillInvokeComplete,
     PostMergeVerifyRequest,
     PostMergeVerifyComplete,
+    EvolutionApprove,
+    EvolutionReject,
+    EvolutionRollback,
+    EvolutionApplyResult,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +203,22 @@ pub enum MessagePayload {
         #[serde(default)]
         passed: bool,
         output: String,
+    },
+    EvolutionApprove {
+        evolution_id: String,
+    },
+    EvolutionReject {
+        evolution_id: String,
+        reason: String,
+    },
+    EvolutionRollback {
+        evolution_id: String,
+    },
+    EvolutionApplyResult {
+        evolution_id: String,
+        #[serde(default)]
+        success: bool,
+        message: String,
     },
 }
 

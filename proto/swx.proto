@@ -172,7 +172,10 @@ message ListEvolutionsRequest {
 }
 message GetEvolutionRequest { string evolution_id = 1; }
 message ApproveEvolutionRequest { string evolution_id = 1; }
-message RejectEvolutionRequest { string evolution_id = 1; }
+message RejectEvolutionRequest {
+  string evolution_id = 1;
+  string reason = 2;
+}
 message RollbackEvolutionRequest { string evolution_id = 1; }
 
 message EvolutionEntry {

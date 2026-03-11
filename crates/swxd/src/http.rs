@@ -593,27 +593,36 @@ async fn approve_evolution(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AckJson>, ApiError> {
-    let store = state.store.lock().await;
-    let row = store
-        .get_evolution(&id)
-        .map_err(|e| ApiError::internal(format!("store error: {e}")))?
-        .ok_or_else(|| ApiError::not_found(format!("evolution '{id}' not found")))?;
+    // Validate status
+    {
+        let store = state.store.lock().await;
+        let row = store
+            .get_evolution(&id)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?
+            .ok_or_else(|| ApiError::not_found(format!("evolution '{id}' not found")))?;
 
-    if row.status != "proposed" {
-        return Err(ApiError::conflict(format!(
-            "cannot approve evolution in status '{}' (must be 'proposed')",
-            row.status
-        )));
+        if row.status != "proposed" && row.status != "testing" {
+            return Err(ApiError::conflict(format!(
+                "cannot approve evolution in status '{}' (must be 'proposed' or 'testing')",
+                row.status
+            )));
+        }
     }
 
-    let now = chrono::Utc::now().to_rfc3339();
-    store
-        .update_evolution_status(&id, "applied", None, Some(&now))
-        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    // Route through conductor for actual file application
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::EvolutionApprove,
+        TaskId::new(),
+        MessagePayload::EvolutionApprove { evolution_id: id.clone() },
+    );
+    state.conductor_tx.send(msg).await
+        .map_err(|_| ApiError::internal("conductor channel closed".to_string()))?;
 
     Ok(Json(AckJson {
         success: true,
-        message: format!("evolution {id} approved and applied"),
+        message: format!("evolution {id} approved (applying via conductor)"),
     }))
 }
 

@@ -592,24 +592,34 @@ impl SwarmX for SwxService {
         request: Request<pb::ApproveEvolutionRequest>,
     ) -> Result<Response<pb::AckResponse>, Status> {
         let req = request.into_inner();
-        let store = self.store.lock().await;
-        let row = store.get_evolution(&req.evolution_id)
-            .map_err(|e| Status::internal(format!("store error: {}", e)))?
-            .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
 
-        if row.status != "proposed" {
-            return Err(Status::failed_precondition(format!(
-                "cannot approve evolution in status '{}' (must be 'proposed')", row.status
-            )));
+        // Validate the evolution exists and is in the right status
+        {
+            let store = self.store.lock().await;
+            let row = store.get_evolution(&req.evolution_id)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?
+                .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+
+            if row.status != "proposed" && row.status != "testing" {
+                return Err(Status::failed_precondition(format!(
+                    "cannot approve evolution in status '{}' (must be 'proposed' or 'testing')", row.status
+                )));
+            }
         }
 
-        let now = chrono::Utc::now().to_rfc3339();
-        store.update_evolution_status(&req.evolution_id, "applied", None, Some(&now))
-            .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        // Route through conductor for actual file application
+        let msg = Message::new(
+            AgentId::Conductor, AgentId::Conductor,
+            MessageKind::EvolutionApprove,
+            swx_core::id::TaskId::new(),
+            MessagePayload::EvolutionApprove { evolution_id: req.evolution_id.clone() },
+        );
+        self.conductor_tx.send(msg).await
+            .map_err(|_| Status::internal("conductor channel closed"))?;
 
         Ok(Response::new(pb::AckResponse {
             success: true,
-            message: format!("evolution {} approved and applied", req.evolution_id),
+            message: format!("evolution {} approved (applying via conductor)", req.evolution_id),
         }))
     }
 
@@ -618,19 +628,33 @@ impl SwarmX for SwxService {
         request: Request<pb::RejectEvolutionRequest>,
     ) -> Result<Response<pb::AckResponse>, Status> {
         let req = request.into_inner();
-        let store = self.store.lock().await;
-        let row = store.get_evolution(&req.evolution_id)
-            .map_err(|e| Status::internal(format!("store error: {}", e)))?
-            .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
 
-        if row.status != "proposed" && row.status != "testing" {
-            return Err(Status::failed_precondition(format!(
-                "cannot reject evolution in status '{}' (must be 'proposed' or 'testing')", row.status
-            )));
+        // Validate
+        {
+            let store = self.store.lock().await;
+            let row = store.get_evolution(&req.evolution_id)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?
+                .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+
+            if row.status != "proposed" && row.status != "testing" {
+                return Err(Status::failed_precondition(format!(
+                    "cannot reject evolution in status '{}' (must be 'proposed' or 'testing')", row.status
+                )));
+            }
         }
 
-        store.update_evolution_status(&req.evolution_id, "rejected", None, None)
-            .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        // Route through conductor
+        let msg = Message::new(
+            AgentId::Conductor, AgentId::Conductor,
+            MessageKind::EvolutionReject,
+            swx_core::id::TaskId::new(),
+            MessagePayload::EvolutionReject {
+                evolution_id: req.evolution_id.clone(),
+                reason: req.reason.clone(),
+            },
+        );
+        self.conductor_tx.send(msg).await
+            .map_err(|_| Status::internal("conductor channel closed"))?;
 
         Ok(Response::new(pb::AckResponse {
             success: true,
@@ -643,23 +667,34 @@ impl SwarmX for SwxService {
         request: Request<pb::RollbackEvolutionRequest>,
     ) -> Result<Response<pb::AckResponse>, Status> {
         let req = request.into_inner();
-        let store = self.store.lock().await;
-        let row = store.get_evolution(&req.evolution_id)
-            .map_err(|e| Status::internal(format!("store error: {}", e)))?
-            .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
 
-        if row.status != "applied" {
-            return Err(Status::failed_precondition(format!(
-                "cannot rollback evolution in status '{}' (must be 'applied')", row.status
-            )));
+        // Validate
+        {
+            let store = self.store.lock().await;
+            let row = store.get_evolution(&req.evolution_id)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?
+                .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+
+            if row.status != "applied" {
+                return Err(Status::failed_precondition(format!(
+                    "cannot rollback evolution in status '{}' (must be 'applied')", row.status
+                )));
+            }
         }
 
-        store.update_evolution_status(&req.evolution_id, "rolled_back", None, None)
-            .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        // Route through conductor for actual file rollback
+        let msg = Message::new(
+            AgentId::Conductor, AgentId::Conductor,
+            MessageKind::EvolutionRollback,
+            swx_core::id::TaskId::new(),
+            MessagePayload::EvolutionRollback { evolution_id: req.evolution_id.clone() },
+        );
+        self.conductor_tx.send(msg).await
+            .map_err(|_| Status::internal("conductor channel closed"))?;
 
         Ok(Response::new(pb::AckResponse {
             success: true,
-            message: format!("evolution {} rolled back", req.evolution_id),
+            message: format!("evolution {} rollback initiated", req.evolution_id),
         }))
     }
 
