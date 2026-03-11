@@ -4,3 +4,4 @@ pub mod data;
 pub mod frontend;
 pub mod resolver;
 pub mod reviewer;
+pub mod spec;
