@@ -635,6 +635,15 @@ impl Conductor {
                     info!(task = %msg.task_ref, "resolver decided: defer");
                     self.handle_defer(msg).await;
                 }
+                (AgentId::Merger, "merge_complete") => {
+                    info!(task = %msg.task_ref, "merge completed successfully");
+                    self.handle_merge_complete(msg).await;
+                }
+                (AgentId::Merger, "merge_conflict") | (AgentId::Merger, "merge_error") => {
+                    let detail = detail.clone().unwrap_or_else(|| "unknown merge failure".into());
+                    error!(task = %msg.task_ref, detail = %detail, "merge failed");
+                    self.handle_merge_failed(msg).await;
+                }
                 // Assurance agents — pool-based guard
                 (agent, "review_approved") if agent.pool() == AgentPool::Assurance => {
                     info!(task = %msg.task_ref, agent = %agent, "assurance approved");
@@ -688,7 +697,7 @@ impl Conductor {
         self.escalate_to_arbiter_hold(task_id, &format!("{:?} review parse error", agent_id)).await;
     }
 
-    /// Run Gate 5 and advance task to Approved -> Merged.
+    /// Run Gate 5 and advance task to Approved, then route to @merger or direct Merged.
     async fn advance_through_gate5(&mut self, task: &mut Task) {
         let gate5_result = self.gatekeeper.check_gate5(task).await;
 
@@ -704,13 +713,37 @@ impl Conductor {
         }
         self.update_task_in_store(task).await;
 
-        info!(task = %task.id, "advancing to Merged (git merge deferred)");
+        // Route to @merger if registered, otherwise direct merge
+        if self.agents.contains_key(&AgentId::Merger) {
+            let branch = task.branch.clone().unwrap_or_else(|| format!("task/{}", task.id));
+            let merge_msg = Message::new(
+                AgentId::Conductor,
+                AgentId::Merger,
+                MessageKind::MergeRequest,
+                task.id,
+                MessagePayload::MergeRequest {
+                    branch,
+                    target: "develop".into(),
+                },
+            );
+            info!(task = %task.id, "routing to @merger for git merge");
+            self.route_to_agent(&merge_msg).await;
+            return;
+        }
+
+        // No merger registered — direct merge (backward compat)
+        info!(task = %task.id, "advancing to Merged (no @merger registered, direct transition)");
         if let Err(e) = task.transition(TaskState::Merged) {
             error!(task = %task.id, error = %e, "failed to transition task to Merged");
             return;
         }
         self.update_task_in_store(task).await;
+        self.post_merge_actions(task).await;
+    }
 
+    /// Cleanup + reflection + evolution logic after a task reaches Merged.
+    /// Called from both the direct-merge path and the merge-complete handler.
+    async fn post_merge_actions(&mut self, task: &Task) {
         // Cleanup
         self.handoff_summaries.remove(&task.id);
         self.assurance_state.remove(&task.id);
@@ -738,6 +771,32 @@ impl Conductor {
             self.tasks_since_consolidation = 0;
             self.send_consolidate_request(task).await;
         }
+    }
+
+    async fn handle_merge_complete(&mut self, msg: &Message) {
+        let task_id = msg.task_ref;
+        let mut task = match self.load_task(&task_id).await {
+            Some(t) => t,
+            None => return,
+        };
+
+        if let Err(e) = task.transition(TaskState::Merged) {
+            error!(task = %task_id, error = %e, "failed to transition task to Merged after merge_complete");
+            return;
+        }
+        self.update_task_in_store(&task).await;
+        self.post_merge_actions(&task).await;
+    }
+
+    async fn handle_merge_failed(&mut self, msg: &Message) {
+        let task_id = msg.task_ref;
+        let detail = if let MessagePayload::Status { detail, .. } = &msg.payload {
+            detail.clone().unwrap_or_else(|| "merge failed".into())
+        } else {
+            "merge failed".into()
+        };
+
+        self.escalate_to_arbiter_hold(task_id, &format!("merge failure: {}", detail)).await;
     }
 
     /// Handle amend: re-send task to execution agent with feedback.
