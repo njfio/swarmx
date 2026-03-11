@@ -535,6 +535,14 @@ impl Conductor {
                     }
                     self.route_sub_task(sub_task_id, &sub_description, &worktree_path, &sub.agent_hint).await;
                 }
+                // Transition parent task to Blocked
+                if let Some(mut parent) = self.load_task(&task_id).await {
+                    let _ = parent.transition(TaskState::Blocked {
+                        reason: "waiting for sub-tasks".to_string(),
+                    });
+                    self.update_task_in_store(&parent).await;
+                }
+
                 info!(task = %task_id, count = sub_tasks.len(), "dispatched sub-tasks");
             }
             _ => {
@@ -552,7 +560,8 @@ impl Conductor {
         agent_hint: &Option<String>,
     ) {
         let target = if let Some(hint) = agent_hint {
-            match hint.as_str() {
+            let normalized = hint.trim_start_matches('@');
+            match normalized {
                 "frontend" => AgentId::Frontend,
                 "backend" => AgentId::Backend,
                 "api" => AgentId::Api,
