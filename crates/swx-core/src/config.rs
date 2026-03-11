@@ -216,6 +216,8 @@ pub struct ProjectFile {
     pub conductor: ConductorConfig,
     #[serde(default)]
     pub repos: Vec<RepoEntry>,
+    #[serde(default)]
+    pub github: GitHubConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -237,6 +239,46 @@ pub struct RepoEntry {
 
 fn default_remote() -> String { "origin".into() }
 fn default_branch_name() -> String { "main".into() }
+
+/// GitHub integration settings (PRD §13).
+/// Optional — disabled by default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitHubConfig {
+    /// Enable GitHub PR integration (§13.3).
+    #[serde(default)]
+    pub integration: bool,
+    /// Enable GitHub issue sync (§13.4).
+    #[serde(default)]
+    pub issues: bool,
+    /// GitHub repository owner (org or user).
+    #[serde(default)]
+    pub owner: String,
+    /// GitHub repository name.
+    #[serde(default)]
+    pub repo: String,
+    /// Base branch for PRs (default: "develop").
+    #[serde(default = "default_base_branch")]
+    pub base_branch: String,
+    /// Environment variable name for the GitHub token.
+    #[serde(default = "default_github_token_env")]
+    pub token_env: String,
+}
+
+fn default_base_branch() -> String { "develop".into() }
+fn default_github_token_env() -> String { "GITHUB_TOKEN".into() }
+
+impl Default for GitHubConfig {
+    fn default() -> Self {
+        Self {
+            integration: false,
+            issues: false,
+            owner: String::new(),
+            repo: String::new(),
+            base_branch: default_base_branch(),
+            token_env: default_github_token_env(),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -383,5 +425,32 @@ rollback_threshold = 0.2
         let toml_str = "[conductor]\nplanning_enabled = true";
         let project: ProjectFile = toml::from_str(toml_str).unwrap();
         assert!(project.conductor.planning_enabled);
+    }
+
+    #[test]
+    fn github_config_defaults() {
+        let project: ProjectFile = toml::from_str("").unwrap();
+        assert!(!project.github.integration);
+        assert!(!project.github.issues);
+        assert_eq!(project.github.base_branch, "develop");
+        assert_eq!(project.github.token_env, "GITHUB_TOKEN");
+    }
+
+    #[test]
+    fn github_config_from_toml() {
+        let toml_str = r#"
+[github]
+integration = true
+issues = true
+owner = "myorg"
+repo = "myrepo"
+base_branch = "main"
+"#;
+        let project: ProjectFile = toml::from_str(toml_str).unwrap();
+        assert!(project.github.integration);
+        assert!(project.github.issues);
+        assert_eq!(project.github.owner, "myorg");
+        assert_eq!(project.github.repo, "myrepo");
+        assert_eq!(project.github.base_branch, "main");
     }
 }

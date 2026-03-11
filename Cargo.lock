@@ -5725,6 +5725,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "swx-github"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "swx-core",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "swx-index"
 version = "0.1.0"
 dependencies = [
