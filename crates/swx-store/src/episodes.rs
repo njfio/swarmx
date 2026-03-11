@@ -184,6 +184,83 @@ impl Store {
         Ok(count as usize)
     }
 
+    /// Browse episodes with optional filters for agent, project, outcome, and time range.
+    /// All filter parameters are optional — `None` means "all".
+    pub fn browse_episodes(
+        &self,
+        agent_id: Option<&str>,
+        project_id: Option<&str>,
+        outcome_filter: Option<&str>, // "pass" or "fail"
+        after: Option<&str>,          // RFC 3339 lower bound
+        before: Option<&str>,         // RFC 3339 upper bound
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<EpisodeRow>> {
+        let mut sql = String::from(
+            "SELECT id, task_id, agent_id, project_id, outcome,
+                    what_worked, what_failed, root_cause, strategy_for_next,
+                    generalizable_lesson, tools_used, skills_invoked, tokens_used, duration_ms,
+                    consolidated, created_at
+             FROM episodes WHERE 1=1"
+        );
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+
+        if let Some(agent) = agent_id {
+            params.push(Box::new(agent.to_string()));
+            sql.push_str(&format!(" AND agent_id = ?{}", params.len()));
+        }
+        if let Some(project) = project_id {
+            params.push(Box::new(project.to_string()));
+            sql.push_str(&format!(" AND project_id = ?{}", params.len()));
+        }
+        if let Some(outcome) = outcome_filter {
+            if outcome == "pass" {
+                sql.push_str(" AND outcome LIKE '%Pass%'");
+            } else if outcome == "fail" {
+                sql.push_str(" AND outcome LIKE '%Fail%'");
+            }
+        }
+        if let Some(after_date) = after {
+            params.push(Box::new(after_date.to_string()));
+            sql.push_str(&format!(" AND created_at >= ?{}", params.len()));
+        }
+        if let Some(before_date) = before {
+            params.push(Box::new(before_date.to_string()));
+            sql.push_str(&format!(" AND created_at <= ?{}", params.len()));
+        }
+
+        params.push(Box::new(limit as i64));
+        let limit_idx = params.len();
+        params.push(Box::new(offset as i64));
+        let offset_idx = params.len();
+        sql.push_str(&format!(" ORDER BY created_at DESC LIMIT ?{} OFFSET ?{}", limit_idx, offset_idx));
+
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(param_refs.as_slice(), |row| {
+            Ok(EpisodeRow {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                agent_id: row.get(2)?,
+                project_id: row.get(3)?,
+                outcome: row.get(4)?,
+                what_worked: row.get(5)?,
+                what_failed: row.get(6)?,
+                root_cause: row.get(7)?,
+                strategy_for_next: row.get(8)?,
+                generalizable_lesson: row.get(9)?,
+                tools_used: row.get(10)?,
+                skills_invoked: row.get(11)?,
+                tokens_used: row.get::<_, i64>(12)? as u64,
+                duration_ms: row.get::<_, i64>(13)? as u64,
+                consolidated: row.get(14)?,
+                created_at: row.get(15)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
+
+        Ok(rows)
+    }
+
     /// Mark old episodes with lessons as consolidated (archival).
     /// Returns the number of episodes archived.
     pub fn archive_old_episodes(&self, cutoff_date: &str) -> StoreResult<usize> {
@@ -305,6 +382,99 @@ mod tests {
         store.insert_episode(&make_episode("ep-2", "backend", "proj-1", None)).unwrap();
 
         assert_eq!(store.count_episodes().unwrap(), 2);
+    }
+
+    #[test]
+    fn test_browse_episodes_no_filters() {
+        let store = Store::open_in_memory().unwrap();
+        store.insert_episode(&make_episode("ep-1", "backend", "proj-1", None)).unwrap();
+        store.insert_episode(&make_episode("ep-2", "frontend", "proj-2", None)).unwrap();
+
+        let results = store.browse_episodes(None, None, None, None, None, 50, 0).unwrap();
+        assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn test_browse_episodes_filter_by_agent() {
+        let store = Store::open_in_memory().unwrap();
+        store.insert_episode(&make_episode("ep-1", "backend", "proj-1", None)).unwrap();
+        store.insert_episode(&make_episode("ep-2", "frontend", "proj-1", None)).unwrap();
+
+        let results = store.browse_episodes(Some("backend"), None, None, None, None, 50, 0).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].agent_id, "backend");
+    }
+
+    #[test]
+    fn test_browse_episodes_filter_by_project() {
+        let store = Store::open_in_memory().unwrap();
+        store.insert_episode(&make_episode("ep-1", "backend", "proj-1", None)).unwrap();
+        store.insert_episode(&make_episode("ep-2", "backend", "proj-2", None)).unwrap();
+
+        let results = store.browse_episodes(None, Some("proj-2"), None, None, None, 50, 0).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].project_id, "proj-2");
+    }
+
+    #[test]
+    fn test_browse_episodes_filter_by_outcome() {
+        let store = Store::open_in_memory().unwrap();
+        let pass_ep = make_episode("ep-1", "backend", "proj-1", None);
+        let mut fail_ep = make_episode("ep-2", "backend", "proj-1", None);
+        fail_ep.outcome = r#"{"Fail":{"reason":"error","stage":"build"}}"#.to_string();
+
+        store.insert_episode(&pass_ep).unwrap();
+        store.insert_episode(&fail_ep).unwrap();
+
+        let pass_results = store.browse_episodes(None, None, Some("pass"), None, None, 50, 0).unwrap();
+        assert_eq!(pass_results.len(), 1);
+        assert_eq!(pass_results[0].id, "ep-1");
+
+        let fail_results = store.browse_episodes(None, None, Some("fail"), None, None, 50, 0).unwrap();
+        assert_eq!(fail_results.len(), 1);
+        assert_eq!(fail_results[0].id, "ep-2");
+    }
+
+    #[test]
+    fn test_browse_episodes_time_range() {
+        let store = Store::open_in_memory().unwrap();
+        let mut ep1 = make_episode("ep-1", "backend", "proj-1", None);
+        ep1.created_at = "2026-01-01T00:00:00Z".to_string();
+        let mut ep2 = make_episode("ep-2", "backend", "proj-1", None);
+        ep2.created_at = "2026-06-01T00:00:00Z".to_string();
+        let mut ep3 = make_episode("ep-3", "backend", "proj-1", None);
+        ep3.created_at = "2026-12-01T00:00:00Z".to_string();
+
+        store.insert_episode(&ep1).unwrap();
+        store.insert_episode(&ep2).unwrap();
+        store.insert_episode(&ep3).unwrap();
+
+        let results = store.browse_episodes(
+            None, None, None,
+            Some("2026-03-01T00:00:00Z"), Some("2026-09-01T00:00:00Z"),
+            50, 0,
+        ).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "ep-2");
+    }
+
+    #[test]
+    fn test_browse_episodes_pagination() {
+        let store = Store::open_in_memory().unwrap();
+        for i in 0..5 {
+            let mut ep = make_episode(&format!("ep-{i}"), "backend", "proj-1", None);
+            ep.created_at = format!("2026-03-1{i}T00:00:00Z");
+            store.insert_episode(&ep).unwrap();
+        }
+
+        let page1 = store.browse_episodes(None, None, None, None, None, 2, 0).unwrap();
+        assert_eq!(page1.len(), 2);
+
+        let page2 = store.browse_episodes(None, None, None, None, None, 2, 2).unwrap();
+        assert_eq!(page2.len(), 2);
+
+        let page3 = store.browse_episodes(None, None, None, None, None, 2, 4).unwrap();
+        assert_eq!(page3.len(), 1);
     }
 
     #[test]

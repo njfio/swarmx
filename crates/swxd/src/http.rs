@@ -51,6 +51,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/agents/{id}/metrics", get(agent_metrics))
         // Memory
         .route("/api/memory/search", get(memory_search))
+        .route("/api/memory/browse", get(memory_browse))
         // Skills
         .route("/api/skills", get(list_skills))
         // Projects (PRD §20.2)
@@ -164,6 +165,45 @@ struct EpisodeJson {
     outcome: String,
     created_at: String,
     generalizable_lesson: String,
+}
+
+#[derive(Deserialize)]
+struct MemoryBrowseQuery {
+    agent_id: Option<String>,
+    project_id: Option<String>,
+    outcome: Option<String>,   // "pass" or "fail"
+    after: Option<String>,     // RFC 3339 lower bound
+    before: Option<String>,    // RFC 3339 upper bound
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct BrowseEpisodeJson {
+    id: String,
+    task_id: String,
+    agent_id: String,
+    project_id: String,
+    outcome: String,
+    what_worked: Vec<String>,
+    what_failed: Vec<String>,
+    root_cause: Option<String>,
+    strategy_for_next: Option<String>,
+    generalizable_lesson: Option<String>,
+    tools_used: Vec<String>,
+    skills_invoked: Vec<String>,
+    tokens_used: u64,
+    duration_ms: u64,
+    consolidated: bool,
+    created_at: String,
+}
+
+#[derive(Serialize)]
+struct BrowseResponse {
+    episodes: Vec<BrowseEpisodeJson>,
+    total: usize,
+    limit: usize,
+    offset: usize,
 }
 
 #[derive(Serialize)]
@@ -680,6 +720,62 @@ async fn memory_search(
         .collect();
 
     Ok(Json(results))
+}
+
+// ── Memory Browse (PRD §8.2) ─────────────────────────────────────────
+
+async fn memory_browse(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<MemoryBrowseQuery>,
+) -> Result<Json<BrowseResponse>, ApiError> {
+    let limit = params.limit.unwrap_or(20);
+    let offset = params.offset.unwrap_or(0);
+
+    let store = state.store.lock().await;
+
+    let episodes = store
+        .browse_episodes(
+            params.agent_id.as_deref(),
+            params.project_id.as_deref(),
+            params.outcome.as_deref(),
+            params.after.as_deref(),
+            params.before.as_deref(),
+            limit,
+            offset,
+        )
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let total = store.count_episodes()
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let json_episodes: Vec<BrowseEpisodeJson> = episodes
+        .into_iter()
+        .map(|ep| BrowseEpisodeJson {
+            id: ep.id,
+            task_id: ep.task_id,
+            agent_id: ep.agent_id,
+            project_id: ep.project_id,
+            outcome: ep.outcome.clone(),
+            what_worked: serde_json::from_str(&ep.what_worked).unwrap_or_default(),
+            what_failed: serde_json::from_str(&ep.what_failed).unwrap_or_default(),
+            root_cause: ep.root_cause,
+            strategy_for_next: ep.strategy_for_next,
+            generalizable_lesson: ep.generalizable_lesson,
+            tools_used: serde_json::from_str(&ep.tools_used).unwrap_or_default(),
+            skills_invoked: serde_json::from_str(&ep.skills_invoked).unwrap_or_default(),
+            tokens_used: ep.tokens_used,
+            duration_ms: ep.duration_ms,
+            consolidated: ep.consolidated,
+            created_at: ep.created_at,
+        })
+        .collect();
+
+    Ok(Json(BrowseResponse {
+        episodes: json_episodes,
+        total,
+        limit,
+        offset,
+    }))
 }
 
 async fn list_skills(State(state): State<Arc<AppState>>) -> Json<Vec<SkillJson>> {
