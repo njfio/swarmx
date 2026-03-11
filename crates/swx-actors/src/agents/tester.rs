@@ -105,7 +105,7 @@ impl Actor for TesterAgent {
                 MessageKind::Status,
                 task_id,
                 MessagePayload::Status {
-                    state: "test_approved".into(),
+                    state: "review_approved".into(),
                     detail: Some(trimmed.to_string()),
                 },
             )
@@ -142,7 +142,7 @@ impl Actor for TesterAgent {
                 MessageKind::Status,
                 task_id,
                 MessagePayload::Status {
-                    state: "test_error".into(),
+                    state: "review_error".into(),
                     detail: Some("failed to parse test evaluation response".into()),
                 },
             )
@@ -194,7 +194,7 @@ mod tests {
         assert!(matches!(responses[0].kind, MessageKind::Status));
 
         if let MessagePayload::Status { state, detail } = &responses[0].payload {
-            assert_eq!(state, "test_approved");
+            assert_eq!(state, "review_approved");
             assert!(detail.as_deref().unwrap_or("").contains("adequate"));
         } else {
             panic!("expected Status payload");
@@ -238,7 +238,7 @@ mod tests {
         assert!(matches!(responses[0].kind, MessageKind::Status));
 
         if let MessagePayload::Status { state, .. } = &responses[0].payload {
-            assert_eq!(state, "test_error");
+            assert_eq!(state, "review_error");
         } else {
             panic!("expected Status payload");
         }
