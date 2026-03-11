@@ -10,3 +10,4 @@ pub mod planning;
 pub mod context_builder;
 pub mod recovery;
 pub mod supervisor;
+pub mod streaming;

@@ -5853,6 +5853,7 @@ dependencies = [
 name = "swx-sandbox"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "serde",
  "swx-core",
  "swx-git",
