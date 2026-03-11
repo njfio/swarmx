@@ -1,55 +1,63 @@
+use std::path::Path;
+
 use crate::MemoryError;
 
-/// A distilled pattern extracted from multiple episodic memories.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct SemanticPattern {
     pub id: String,
-    pub project_id: String,
-    pub pattern_text: String,
-    pub frequency: u32,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub pattern_name: String,
+    pub description: String,
+    pub rule: String,
+    pub confidence: f32,
+    pub observation_count: u32,
+    pub source_episodes: Vec<String>,
+    pub projects: Vec<String>,
+    pub vector: Vec<f32>,
+    pub created_at: String,
+    pub last_confirmed: String,
 }
 
-/// A search hit returned from semantic memory.
 #[derive(Debug, Clone)]
 pub struct PatternHit {
     pub pattern: SemanticPattern,
     pub score: f32,
 }
 
-/// Vector-backed store for semantic patterns derived from consolidation.
-pub struct SemanticStore;
+pub struct SemanticStore {
+    db: lancedb::Connection,
+    dimensions: usize,
+}
 
 impl SemanticStore {
-    /// Create a new SemanticStore.
-    pub async fn new() -> Result<Self, MemoryError> {
-        Ok(Self)
+    pub async fn open(db_path: &Path, dimensions: usize) -> Result<Self, MemoryError> {
+        let db = lancedb::connect(db_path.to_str().unwrap_or("memory_vectors"))
+            .execute()
+            .await
+            .map_err(|e| MemoryError::StoreError(format!("failed to open LanceDB: {e}")))?;
+        Ok(Self { db, dimensions })
     }
 
-    /// Persist a semantic pattern.
-    pub async fn save(&self, _pattern: &SemanticPattern) -> Result<(), MemoryError> {
-        todo!("implement semantic pattern persistence")
+    pub async fn store(&self, _pattern: &SemanticPattern) -> Result<(), MemoryError> {
+        todo!()
     }
 
-    /// Search semantic memory for patterns relevant to `query`.
-    pub async fn search(
-        &self,
-        _query: &str,
-        _top_k: usize,
-    ) -> Result<Vec<PatternHit>, MemoryError> {
+    pub async fn update(&self, _pattern: &SemanticPattern) -> Result<(), MemoryError> {
+        todo!()
+    }
+
+    pub async fn search(&self, _vector: &[f32], _top_k: usize, _project_filter: Option<&str>) -> Result<Vec<PatternHit>, MemoryError> {
         Ok(Vec::new())
     }
 
-    /// List all patterns for a project.
-    pub async fn for_project(
-        &self,
-        _project_id: &str,
-    ) -> Result<Vec<SemanticPattern>, MemoryError> {
-        todo!("implement semantic list by project")
+    pub async fn get(&self, _id: &str) -> Result<Option<SemanticPattern>, MemoryError> {
+        todo!()
     }
 
-    /// Delete a pattern by ID.
-    pub async fn delete(&self, _id: &str) -> Result<(), MemoryError> {
-        todo!("implement semantic pattern deletion")
+    pub async fn count(&self) -> Result<usize, MemoryError> {
+        Ok(0)
+    }
+
+    pub async fn reset(&self) -> Result<(), MemoryError> {
+        Ok(())
     }
 }
