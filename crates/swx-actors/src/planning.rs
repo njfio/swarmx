@@ -1,0 +1,274 @@
+/// Check Gate 1: Spec Complete.
+/// Returns Ok(()) if the spec output contains all required sections,
+/// or Err(reason) describing what's missing.
+pub fn check_gate1(summary: &str) -> Result<(), String> {
+    let mut missing = Vec::new();
+
+    // Check ## Acceptance Criteria header with at least one numbered item
+    let has_ac_header = summary.lines().any(|l| l.trim() == "## Acceptance Criteria");
+    if has_ac_header {
+        // Find the section and check for a numbered item (line starting with digit + period)
+        let mut in_ac = false;
+        let mut has_numbered = false;
+        for line in summary.lines() {
+            if line.trim() == "## Acceptance Criteria" {
+                in_ac = true;
+                continue;
+            }
+            if in_ac {
+                // Stop at the next ## header
+                if line.starts_with("## ") {
+                    break;
+                }
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    // Check if line starts with digit followed by period
+                    let mut chars = trimmed.chars();
+                    if let Some(first) = chars.next() {
+                        if first.is_ascii_digit() {
+                            if chars.next() == Some('.') {
+                                has_numbered = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !has_numbered {
+            missing.push("Acceptance Criteria (missing numbered items)");
+        }
+    } else {
+        missing.push("Acceptance Criteria");
+    }
+
+    if !summary.lines().any(|l| l.trim() == "## Edge Cases") {
+        missing.push("Edge Cases");
+    }
+
+    if !summary.lines().any(|l| l.trim() == "## Non-Functional Requirements") {
+        missing.push("Non-Functional Requirements");
+    }
+
+    if !summary.lines().any(|l| l.trim() == "## Scope") {
+        missing.push("Scope");
+    }
+
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Missing sections: {}", missing.join(", ")))
+    }
+}
+
+/// Check Gate 2: Architecture Approved.
+/// Returns Ok(()) if the architecture summary contains all required sections
+/// and has no unmitigated high-severity risks, or Err(reason) describing what's wrong.
+pub fn check_gate2(summary: &str) -> Result<(), String> {
+    let mut missing = Vec::new();
+
+    if !summary.lines().any(|l| l.trim() == "## Approach") {
+        missing.push("Approach");
+    }
+
+    if !summary.lines().any(|l| l.trim() == "## Contracts") {
+        missing.push("Contracts");
+    }
+
+    if !summary.lines().any(|l| l.trim() == "## File Boundaries") {
+        missing.push("File Boundaries");
+    }
+
+    if !summary.lines().any(|l| l.trim() == "## Risks") {
+        missing.push("Risks");
+    }
+
+    let mut errors = Vec::new();
+
+    if !missing.is_empty() {
+        errors.push(format!("Missing sections: {}", missing.join(", ")));
+    }
+
+    // Check for unmitigated [high] severity risks
+    for line in summary.lines() {
+        if line.contains("[high]") {
+            let lower = line.to_lowercase();
+            if !lower.contains("mitigation") && !lower.contains("mitigated") {
+                errors.push(format!(
+                    "Unmitigated high-severity risk: {}",
+                    line.trim()
+                ));
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate1_passes_valid_spec() {
+        let spec = "\
+## Scope
+This covers the login feature.
+
+## Acceptance Criteria
+1. User can log in with valid credentials
+2. Invalid credentials show error
+
+## Edge Cases
+Empty password field.
+
+## Non-Functional Requirements
+Response under 200ms.
+";
+        assert_eq!(check_gate1(spec), Ok(()));
+    }
+
+    #[test]
+    fn gate1_fails_missing_section() {
+        let spec = "\
+## Scope
+Covers login.
+
+## Acceptance Criteria
+1. User can log in
+
+## Edge Cases
+Empty password.
+";
+        let result = check_gate1(spec);
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("Non-Functional Requirements"),
+            "Expected 'Non-Functional Requirements' in error: {err}"
+        );
+    }
+
+    #[test]
+    fn gate1_fails_no_numbered_items() {
+        let spec = "\
+## Scope
+Covers login.
+
+## Acceptance Criteria
+- User can log in
+- Invalid credentials show error
+
+## Edge Cases
+Empty password.
+
+## Non-Functional Requirements
+Response under 200ms.
+";
+        let result = check_gate1(spec);
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("Acceptance Criteria"),
+            "Expected 'Acceptance Criteria' in error: {err}"
+        );
+    }
+
+    #[test]
+    fn gate1_fails_empty_input() {
+        let result = check_gate1("");
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("Acceptance Criteria"),
+            "Expected 'Acceptance Criteria' in error: {err}"
+        );
+    }
+
+    #[test]
+    fn gate2_passes_valid_architecture() {
+        let arch = "\
+## Approach
+Use a layered architecture with separation of concerns.
+
+## Contracts
+POST /api/login → { token: string }
+
+## File Boundaries
+- src/auth.rs owns authentication logic
+- src/routes.rs owns HTTP handlers
+
+## Risks
+- [low] Minor performance overhead from middleware
+";
+        assert_eq!(check_gate2(arch), Ok(()));
+    }
+
+    #[test]
+    fn gate2_fails_missing_section() {
+        let arch = "\
+## Approach
+Use a layered architecture.
+
+## Contracts
+POST /api/login → { token: string }
+";
+        let result = check_gate2(arch);
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("File Boundaries"),
+            "Expected 'File Boundaries' in error: {err}"
+        );
+        assert!(
+            err.contains("Risks"),
+            "Expected 'Risks' in error: {err}"
+        );
+    }
+
+    #[test]
+    fn gate2_fails_unmitigated_high_risk() {
+        let arch = "\
+## Approach
+Use a layered architecture.
+
+## Contracts
+POST /api/login → { token: string }
+
+## File Boundaries
+- src/auth.rs owns authentication logic
+
+## Risks
+- [high] SQL injection possible
+";
+        let result = check_gate2(arch);
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("Unmitigated high-severity risk"),
+            "Expected unmitigated high risk error: {err}"
+        );
+    }
+
+    #[test]
+    fn gate2_passes_mitigated_high_risk() {
+        let arch = "\
+## Approach
+Use a layered architecture.
+
+## Contracts
+POST /api/login → { token: string }
+
+## File Boundaries
+- src/auth.rs owns authentication logic
+
+## Risks
+- [high] SQL injection: mitigation via parameterized queries
+";
+        assert_eq!(check_gate2(arch), Ok(()));
+    }
+}
