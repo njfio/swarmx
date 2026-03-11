@@ -1,0 +1,231 @@
+use crate::output::OutputFormat;
+use crate::pb;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub async fn init(path: Option<&str>, format: OutputFormat) -> anyhow::Result<()> {
+    let project_path = match path {
+        Some(p) => PathBuf::from(p).canonicalize()?,
+        None => std::env::current_dir()?,
+    };
+
+    let swx_dir = project_path.join(".swx");
+    if swx_dir.exists() {
+        format.print_error(&format!("project already initialized at {}", project_path.display()));
+        return Ok(());
+    }
+
+    std::fs::create_dir_all(&swx_dir)?;
+
+    // Detect languages
+    let languages = detect_languages(&project_path);
+    let name = project_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "unnamed".into());
+
+    // Generate project.toml
+    let project_toml = format!(
+        r#"[project]
+name = "{}"
+languages = [{}]
+
+[conductor]
+max_amend_attempts = 3
+
+# [[repos]]
+# path = "."
+# remote = "origin"
+# default_branch = "main"
+"#,
+        name,
+        languages
+            .iter()
+            .map(|l| format!("\"{}\"", l))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    std::fs::write(swx_dir.join("project.toml"), &project_toml)?;
+
+    // Register in global registry
+    let id = ulid::Ulid::new().to_string();
+    let created_at = chrono::Utc::now().to_rfc3339();
+    register_project(&id, &name, &project_path.to_string_lossy(), &created_at)?;
+
+    let result = InitResult {
+        id: &id,
+        name: &name,
+        path: &project_path.to_string_lossy(),
+        languages: &languages,
+    };
+
+    format.print(&result, |r| {
+        println!("Project initialized: {}", r.name);
+        println!("  Path:      {}", r.path);
+        println!("  Languages: {}", r.languages.join(", "));
+        println!("  Config:    {}/.swx/project.toml", r.path);
+    });
+
+    Ok(())
+}
+
+pub async fn add_repo(repo_path: &str, format: OutputFormat) -> anyhow::Result<()> {
+    let project_toml = PathBuf::from(".swx/project.toml");
+    if !project_toml.exists() {
+        format.print_error("no .swx/project.toml found — run 'swx project init' first");
+        return Ok(());
+    }
+
+    let mut content = std::fs::read_to_string(&project_toml)?;
+
+    let repo_entry = format!(
+        r#"
+[[repos]]
+path = "{}"
+remote = "origin"
+default_branch = "main"
+"#,
+        repo_path
+    );
+    content.push_str(&repo_entry);
+    std::fs::write(&project_toml, &content)?;
+
+    let result = AddRepoResult {
+        path: repo_path,
+        message: &format!("repo '{}' added to project", repo_path),
+    };
+
+    format.print(&result, |r| {
+        println!("{}", r.message);
+    });
+
+    Ok(())
+}
+
+pub async fn list(format: OutputFormat) -> anyhow::Result<()> {
+    let projects = load_registry()?;
+
+    format.print(&projects, |projects| {
+        if projects.is_empty() {
+            println!("No projects registered. Run 'swx project init' to register a project.");
+            return;
+        }
+        println!("{:<28} {:<20} {}", "ID", "NAME", "PATH");
+        for p in projects {
+            println!("{:<28} {:<20} {}", p.id, p.name, p.path);
+        }
+    });
+
+    Ok(())
+}
+
+pub async fn index(full: bool, format: OutputFormat) -> anyhow::Result<()> {
+    let project_path = std::env::current_dir()?
+        .to_string_lossy()
+        .to_string();
+
+    let mut client = pb::swarm_x_client::SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to connect to swxd: {}", e))?;
+
+    let resp = client
+        .index_project(pb::IndexProjectRequest {
+            project_path,
+            full,
+        })
+        .await?
+        .into_inner();
+
+    let result = AckResult {
+        success: resp.success,
+        message: &resp.message,
+    };
+
+    format.print(&result, |r| {
+        println!("{}", r.message);
+    });
+
+    Ok(())
+}
+
+fn detect_languages(path: &Path) -> Vec<String> {
+    let mut langs = Vec::new();
+    if path.join("Cargo.toml").exists() {
+        langs.push("rust".into());
+    }
+    if path.join("package.json").exists() {
+        langs.push("typescript".into());
+    }
+    if path.join("pyproject.toml").exists() || path.join("requirements.txt").exists() {
+        langs.push("python".into());
+    }
+    if path.join("go.mod").exists() {
+        langs.push("go".into());
+    }
+    if langs.is_empty() {
+        langs.push("unknown".into());
+    }
+    langs
+}
+
+fn registry_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".swx").join("projects.json")
+}
+
+fn load_registry() -> anyhow::Result<Vec<ProjectEntry>> {
+    let path = registry_path();
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let content = std::fs::read_to_string(&path)?;
+    let projects: Vec<ProjectEntry> = serde_json::from_str(&content)?;
+    Ok(projects)
+}
+
+fn register_project(id: &str, name: &str, path: &str, created_at: &str) -> anyhow::Result<()> {
+    let registry = registry_path();
+    if let Some(parent) = registry.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let mut projects = load_registry().unwrap_or_default();
+    projects.push(ProjectEntry {
+        id: id.into(),
+        name: name.into(),
+        path: path.into(),
+        created_at: created_at.into(),
+    });
+
+    let json = serde_json::to_string_pretty(&projects)?;
+    std::fs::write(&registry, json)?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ProjectEntry {
+    id: String,
+    name: String,
+    path: String,
+    created_at: String,
+}
+
+#[derive(Serialize)]
+struct InitResult<'a> {
+    id: &'a str,
+    name: &'a str,
+    path: &'a str,
+    languages: &'a [String],
+}
+
+#[derive(Serialize)]
+struct AddRepoResult<'a> {
+    path: &'a str,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+struct AckResult<'a> {
+    success: bool,
+    message: &'a str,
+}

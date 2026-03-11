@@ -75,6 +75,11 @@ enum Commands {
         #[command(subcommand)]
         action: ReviewAction,
     },
+    /// Manage SwarmX projects
+    Project {
+        #[command(subcommand)]
+        action: ProjectAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -232,6 +237,28 @@ enum ReviewAction {
     },
 }
 
+#[derive(Subcommand)]
+enum ProjectAction {
+    /// Initialize a SwarmX project
+    Init {
+        /// Path to project root (default: current dir)
+        path: Option<String>,
+    },
+    /// Add a repo to the current project
+    AddRepo {
+        /// Path to repo
+        path: String,
+    },
+    /// List registered projects
+    List,
+    /// Rebuild code embeddings
+    Index {
+        /// Full reindex (default: incremental)
+        #[arg(long)]
+        full: bool,
+    },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -309,6 +336,12 @@ async fn main() -> anyhow::Result<()> {
             ReviewAction::Show { task_id } => commands::review::show(&task_id, format).await?,
             ReviewAction::Approve { task_id } => commands::review::approve(&task_id, format).await?,
             ReviewAction::Reject { task_id, reason } => commands::review::reject(&task_id, &reason, format).await?,
+        },
+        Commands::Project { action } => match action {
+            ProjectAction::Init { path } => commands::project::init(path.as_deref(), format).await?,
+            ProjectAction::AddRepo { path } => commands::project::add_repo(&path, format).await?,
+            ProjectAction::List => commands::project::list(format).await?,
+            ProjectAction::Index { full } => commands::project::index(full, format).await?,
         },
     }
 

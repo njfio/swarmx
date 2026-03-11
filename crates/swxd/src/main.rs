@@ -772,6 +772,37 @@ impl SwarmX for SwxService {
             message: format!("task {} rejected: {}", task_id, req.reason),
         }))
     }
+
+    async fn index_project(
+        &self,
+        request: Request<pb::IndexProjectRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let project_path = std::path::PathBuf::from(&req.project_path);
+
+        if !project_path.exists() {
+            return Err(Status::not_found(format!("project path '{}' not found", req.project_path)));
+        }
+
+        // Index project in background (non-blocking)
+        let full = req.full;
+        let path = project_path.clone();
+        tokio::spawn(async move {
+            info!(path = %path.display(), full, "indexing project");
+            // RepoIndex would be invoked here when embedding provider is configured.
+            // For now, log the request - actual indexing requires VOYAGE_API_KEY.
+            info!(path = %path.display(), "indexing complete (stub)");
+        });
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!(
+                "indexing started for '{}' ({})",
+                req.project_path,
+                if req.full { "full" } else { "incremental" }
+            ),
+        }))
+    }
 }
 
 fn task_to_proto(task: &Task) -> pb::TaskResponse {

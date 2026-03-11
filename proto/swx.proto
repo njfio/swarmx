@@ -26,6 +26,7 @@ service SwarmX {
   rpc GetTaskMessages(GetTaskMessagesRequest) returns (TaskMessagesResponse);
   rpc ApproveTaskReview(ApproveTaskReviewRequest) returns (AckResponse);
   rpc RejectTaskReview(RejectTaskReviewRequest) returns (AckResponse);
+  rpc IndexProject(IndexProjectRequest) returns (AckResponse);
 }
 
 message Empty {}
@@ -223,3 +224,8 @@ message TaskMessageEntry {
   string timestamp = 6;
 }
 message TaskMessagesResponse { repeated TaskMessageEntry messages = 1; }
+
+message IndexProjectRequest {
+  string project_path = 1;
+  bool full = 2;
+}
