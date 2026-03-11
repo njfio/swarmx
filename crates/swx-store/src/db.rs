@@ -94,12 +94,34 @@ impl Store {
                 checked_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS episodes (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                what_worked TEXT NOT NULL,
+                what_failed TEXT NOT NULL,
+                root_cause TEXT,
+                strategy_for_next TEXT,
+                generalizable_lesson TEXT,
+                tools_used TEXT NOT NULL,
+                skills_invoked TEXT NOT NULL DEFAULT '[]',
+                tokens_used INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                consolidated INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);
             CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
             CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_ref);
             CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id);
             CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
             CREATE INDEX IF NOT EXISTS idx_gate_results_task ON gate_results(task_id);
+            CREATE INDEX IF NOT EXISTS idx_episodes_task ON episodes(task_id);
+            CREATE INDEX IF NOT EXISTS idx_episodes_agent_project ON episodes(agent_id, project_id);
+            CREATE INDEX IF NOT EXISTS idx_episodes_consolidated ON episodes(consolidated);
             "
         )?;
         Ok(())
@@ -116,6 +138,19 @@ mod tests {
         let count: i64 = store.conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn episodes_table_exists() {
+        let store = Store::open_in_memory().unwrap();
+        let count: i64 = store.conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='episodes'",
                 [],
                 |row| row.get(0),
             )

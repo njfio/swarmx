@@ -3,3 +3,4 @@ pub mod tasks;
 pub mod messages;
 pub mod events;
 pub mod gate_results;
+pub mod episodes;
