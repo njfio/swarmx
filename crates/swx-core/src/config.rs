@@ -88,6 +88,8 @@ pub struct EvolutionConfig {
     pub rollback_threshold: f64,
     #[serde(default = "default_evolution_interval")]
     pub evolution_interval: u32,
+    #[serde(default = "default_scaffold_evolution_interval")]
+    pub scaffold_evolution_interval: u32,
 }
 
 impl Default for EvolutionConfig {
@@ -97,6 +99,7 @@ impl Default for EvolutionConfig {
             arbiter_approval_required: vec![],
             rollback_threshold: default_rollback_threshold(),
             evolution_interval: default_evolution_interval(),
+            scaffold_evolution_interval: default_scaffold_evolution_interval(),
         }
     }
 }
@@ -104,6 +107,7 @@ impl Default for EvolutionConfig {
 fn default_true() -> bool { true }
 fn default_rollback_threshold() -> f64 { 0.1 }
 fn default_evolution_interval() -> u32 { 10 }
+fn default_scaffold_evolution_interval() -> u32 { 20 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexerConfig {
@@ -261,6 +265,12 @@ max_amend_attempts = 5
         assert!(config.auto_apply_enabled);
         assert_eq!(config.evolution_interval, 10);
         assert!((config.rollback_threshold - 0.1).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn evolution_config_scaffold_interval_default() {
+        let config = EvolutionConfig::default();
+        assert_eq!(config.scaffold_evolution_interval, 20);
     }
 
     #[test]
