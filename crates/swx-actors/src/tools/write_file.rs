@@ -56,9 +56,8 @@ impl Tool for WriteFileTool {
             .resolve_path(path_str)
             .map_err(|e| e.to_string())?;
 
-        if !self.sandbox.can_write(&resolved) {
-            return Err(format!("permission denied: cannot write {}", path_str));
-        }
+        // Check ownership enforcement (if configured) before the basic write check.
+        self.sandbox.check_write(path_str).map_err(|e| e.to_string())?;
 
         if let Some(parent) = resolved.parent() {
             tokio::fs::create_dir_all(parent)

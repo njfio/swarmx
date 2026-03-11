@@ -1,6 +1,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use swx_core::ownership::OwnershipMap;
+
 #[derive(Debug, Clone)]
 pub struct SandboxError {
     pub kind: SandboxErrorKind,
@@ -12,6 +14,7 @@ pub enum SandboxErrorKind {
     PathEscapesRoot,
     NotWritable,
     NotReadable,
+    OwnershipViolation,
 }
 
 impl fmt::Display for SandboxError {
@@ -20,6 +23,7 @@ impl fmt::Display for SandboxError {
             SandboxErrorKind::PathEscapesRoot => write!(f, "path escapes sandbox root: {}", self.path),
             SandboxErrorKind::NotWritable => write!(f, "sandbox is read-only: {}", self.path),
             SandboxErrorKind::NotReadable => write!(f, "path is not readable: {}", self.path),
+            SandboxErrorKind::OwnershipViolation => write!(f, "{}", self.path),
         }
     }
 }
@@ -29,15 +33,30 @@ impl std::error::Error for SandboxError {}
 pub struct Sandbox {
     root: PathBuf,
     writable: bool,
+    /// Optional agent ID for ownership enforcement.
+    agent_id: Option<String>,
+    /// Optional ownership map for file boundary enforcement.
+    ownership: Option<OwnershipMap>,
 }
 
 impl Sandbox {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, writable: true }
+        Self { root, writable: true, agent_id: None, ownership: None }
     }
 
     pub fn read_only(root: PathBuf) -> Self {
-        Self { root, writable: false }
+        Self { root, writable: false, agent_id: None, ownership: None }
+    }
+
+    /// Create a sandbox with file ownership enforcement.
+    /// Writes are checked against the ownership map for the given agent.
+    pub fn with_ownership(root: PathBuf, agent_id: String, ownership: OwnershipMap) -> Self {
+        Self {
+            root,
+            writable: true,
+            agent_id: Some(agent_id),
+            ownership: Some(ownership),
+        }
     }
 
     pub fn resolve_path(&self, path: &str) -> Result<PathBuf, SandboxError> {
@@ -106,6 +125,28 @@ impl Sandbox {
 
     pub fn can_write(&self, _path: &Path) -> bool {
         self.writable
+    }
+
+    /// Check write permission including ownership enforcement.
+    /// Returns Ok(()) if allowed, Err with ownership violation message if blocked.
+    pub fn check_write(&self, relative_path: &str) -> Result<(), SandboxError> {
+        if !self.writable {
+            return Err(SandboxError {
+                kind: SandboxErrorKind::NotWritable,
+                path: relative_path.to_string(),
+            });
+        }
+
+        if let (Some(agent_id), Some(ownership)) = (&self.agent_id, &self.ownership) {
+            if let Err(violation) = ownership.check_write(agent_id, relative_path) {
+                return Err(SandboxError {
+                    kind: SandboxErrorKind::OwnershipViolation,
+                    path: violation.to_string(),
+                });
+            }
+        }
+
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -181,5 +222,55 @@ mod tests {
         let result = sandbox.resolve_path("escape_link/secret.txt");
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().kind, SandboxErrorKind::PathEscapesRoot);
+    }
+
+    #[test]
+    fn ownership_allows_owned_file() {
+        let dir = tempdir().unwrap();
+        let ownership = OwnershipMap::from_toml(
+            "[ownership]\n\"src/components/**\" = \"frontend\"\n\"src/api/**\" = \"backend\"\n"
+        ).unwrap();
+        let sandbox = Sandbox::with_ownership(
+            dir.path().to_path_buf(),
+            "frontend".into(),
+            ownership,
+        );
+        assert!(sandbox.check_write("src/components/Button.tsx").is_ok());
+    }
+
+    #[test]
+    fn ownership_blocks_unowned_file() {
+        let dir = tempdir().unwrap();
+        let ownership = OwnershipMap::from_toml(
+            "[ownership]\n\"src/components/**\" = \"frontend\"\n\"src/api/**\" = \"backend\"\n"
+        ).unwrap();
+        let sandbox = Sandbox::with_ownership(
+            dir.path().to_path_buf(),
+            "backend".into(),
+            ownership,
+        );
+        let result = sandbox.check_write("src/components/Button.tsx");
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert_eq!(err.kind, SandboxErrorKind::OwnershipViolation);
+        assert!(err.to_string().contains("OWNERSHIP VIOLATION"));
+        assert!(err.to_string().contains("@frontend"));
+    }
+
+    #[test]
+    fn ownership_not_configured_allows_all() {
+        let dir = tempdir().unwrap();
+        let sandbox = Sandbox::new(dir.path().to_path_buf());
+        // No ownership map → no ownership check → allowed
+        assert!(sandbox.check_write("any/file.rs").is_ok());
+    }
+
+    #[test]
+    fn read_only_sandbox_check_write_fails() {
+        let dir = tempdir().unwrap();
+        let sandbox = Sandbox::read_only(dir.path().to_path_buf());
+        let result = sandbox.check_write("any/file.rs");
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().kind, SandboxErrorKind::NotWritable);
     }
 }
