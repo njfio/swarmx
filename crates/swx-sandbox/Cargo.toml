@@ -10,6 +10,7 @@ serde.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+anyhow.workspace = true
 toml = "0.8"
 
 [dev-dependencies]
