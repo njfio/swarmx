@@ -77,6 +77,10 @@ cargo run -p swx -- project index --full
 cargo run -p swx -- --json task list
 cargo run -p swx -- --json agent list
 
+# Dashboard (React SPA, connects to swxd HTTP API)
+cd dashboard && npm install && npm run dev  # dev server on :5173 (proxies /api to :3000)
+cd dashboard && npm run build               # production build to dashboard/dist/
+
 # Run the MCP server (connects to swxd via gRPC, serves MCP over stdio)
 cargo run -p swx-mcp
 
@@ -114,6 +118,7 @@ SwarmX is a Rust workspace with these crates:
 - **swx-mcp** — MCP server for IDE integration. Exposes SwarmX functionality as MCP tools (swx_task, swx_status, swx_intervene, swx_review, swx_memory_search, swx_veto) and resources (swx://tasks, swx://agents, swx://skills, swx://evolution, swx://memory/{project}). Connects to swxd via gRPC, serves MCP protocol over stdio using rmcp. Designed for Claude Code, Cursor, and other MCP-capable editors.
 - **swxd** — Daemon binary. Boots actor system, gRPC server (tonic, port 50051), HTTP/SSE API (axum, port 3000), SQLite store at `~/.swx/swx.db`. HTTP API serves 15 REST endpoints + 2 SSE streams for dashboard integration.
 - **swx** — CLI binary (clap). Connects to swxd via gRPC.
+- **dashboard/** — React 19 + Vite SPA for web-based swarm monitoring. Tailwind CSS, Zustand (SSE event streaming), TanStack Query (REST polling). Views: Timeline (event stream), Agents (grid by pool), Skills, Evolutions. Sidebar with task list + agent list. Task detail panel with approve/veto. Connects to swxd HTTP API on port 3000.
 
 ### Message Flow
 
