@@ -38,6 +38,11 @@ pub struct Conductor {
     tasks_since_consolidation: u32,
     /// Evolution config (for interval).
     evolution_config: EvolutionConfig,
+    // NOTE: Full end-to-end branch routing (Handoff -> BranchComplete conversion) requires
+    // branch-specific task IDs and a tree_search_tasks: HashMap<TaskId, String> mapping.
+    // Currently, the SolutionTreeAgent dispatches all branches under the parent task ID,
+    // and branch completions are sent as direct BranchComplete messages (tested in integration).
+    // This routing bridge will be added when branch task creation is implemented.
 }
 
 impl Conductor {
@@ -179,6 +184,16 @@ impl Conductor {
                             "consolidation complete"
                         );
                     }
+                }
+                MessageKind::TreeSearchRequest => {
+                    warn!("unexpected TreeSearchRequest received by conductor");
+                }
+                MessageKind::TreeSearchComplete => {
+                    self.handle_tree_search_complete(&msg).await;
+                }
+                MessageKind::BranchComplete => {
+                    // Route to SolutionTreeAgent
+                    self.route_to_agent(&msg).await;
                 }
                 MessageKind::Escalation => {
                     warn!(from = %msg.from, task = %msg.task_ref, "escalation received");
@@ -573,6 +588,16 @@ impl Conductor {
             None => return,
         };
 
+        // If tree search is enabled and SolutionTree agent is registered,
+        // try tree search instead of escalating
+        if self.config.tree_search.enabled
+            && self.agents.contains_key(&AgentId::SolutionTree)
+        {
+            info!(task = %task_id, "promoting to tree search instead of ArbiterHold");
+            self.send_tree_search_request(&task, reason).await;
+            return;
+        }
+
         if let Err(e) = task.transition(TaskState::ArbiterHold {
             reason: reason.to_string(),
         }) {
@@ -704,6 +729,89 @@ impl Conductor {
         );
         let _ = self.event_tx.send(msg.clone());
         self.route_to_agent(&msg).await;
+    }
+
+    /// Send a TreeSearchRequest to the SolutionTreeAgent.
+    async fn send_tree_search_request(&self, task: &Task, trigger: &str) {
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::SolutionTree,
+            MessageKind::TreeSearchRequest,
+            task.id,
+            MessagePayload::TreeSearchRequest {
+                task_description: task.description.clone(),
+                trigger: trigger.to_string(),
+                project_id: task.project.to_string(),
+            },
+        );
+        let _ = self.event_tx.send(msg.clone());
+        self.route_to_agent(&msg).await;
+    }
+
+    /// Handle TreeSearchComplete from the SolutionTreeAgent.
+    async fn handle_tree_search_complete(&mut self, msg: &Message) {
+        if let MessagePayload::TreeSearchComplete {
+            winner_node_id,
+            branches_explored,
+            max_depth_reached,
+            winner_score,
+        } = &msg.payload
+        {
+            info!(
+                task = %msg.task_ref,
+                winner = ?winner_node_id,
+                branches = branches_explored,
+                depth = max_depth_reached,
+                score = ?winner_score,
+                "tree search complete"
+            );
+
+            if winner_node_id.is_some() {
+                // Winner found — resume normal flow: send to review
+                let mut task = match self.load_task(&msg.task_ref).await {
+                    Some(t) => t,
+                    None => return,
+                };
+                // Transition to InReview and send to Reviewer (same as post-Gate-3 flow)
+                if let Err(e) = task.transition(TaskState::InReview) {
+                    error!(task = %msg.task_ref, error = %e, "failed to transition winner to InReview");
+                    return;
+                }
+                self.update_task_in_store(&task).await;
+
+                if self.agents.contains_key(&AgentId::Reviewer) {
+                    let review_msg = Message::new(
+                        AgentId::Conductor,
+                        AgentId::Reviewer,
+                        MessageKind::ReviewRequest,
+                        task.id,
+                        MessagePayload::ReviewRequest {
+                            description: task.description.clone(),
+                            handoff_summary: format!("Tree search winner (score: {:?})", winner_score),
+                        },
+                    );
+                    self.route_to_agent(&review_msg).await;
+                } else {
+                    // No reviewer registered: skip review, go to Gate 5
+                    self.advance_through_gate5(&mut task).await;
+                }
+            } else {
+                // No winner — transition directly to ArbiterHold
+                // (don't use escalate_to_arbiter_hold which would re-trigger tree search)
+                let mut task = match self.load_task(&msg.task_ref).await {
+                    Some(t) => t,
+                    None => return,
+                };
+                let reason = "tree search exhausted without finding a solution".to_string();
+                if let Err(e) = task.transition(TaskState::ArbiterHold {
+                    reason: reason.clone(),
+                }) {
+                    error!(task = %msg.task_ref, error = %e, "failed to transition to ArbiterHold after tree search");
+                    return;
+                }
+                self.update_task_in_store(&task).await;
+            }
+        }
     }
 
     /// Send a fire-and-forget ScaffoldEvolveRequest to the ScaffoldEvolver (if registered).
@@ -1092,7 +1200,7 @@ mod tests {
 
         // Set max_amend_attempts = 0 so the very first amend attempt immediately escalates.
         // current_attempt (0) >= max (0) => true => ArbiterHold.
-        let config = ConductorConfig { max_amend_attempts: 0 };
+        let config = ConductorConfig { max_amend_attempts: 0, ..Default::default() };
         let (conductor_handle, conductor_tx, _event_rx, store) =
             setup_conductor_with_agents(config).await;
 

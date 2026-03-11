@@ -139,6 +139,25 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS idx_evolutions_status ON evolutions(status);
             CREATE INDEX IF NOT EXISTS idx_evolutions_target ON evolutions(target);
+
+            CREATE TABLE IF NOT EXISTS tree_nodes (
+                id          TEXT PRIMARY KEY,
+                tree_id     TEXT NOT NULL,
+                parent_id   TEXT,
+                task_id     TEXT NOT NULL,
+                depth       INTEGER NOT NULL DEFAULT 0,
+                branch_index INTEGER NOT NULL DEFAULT 0,
+                strategy    TEXT NOT NULL DEFAULT '',
+                worktree_path TEXT,
+                branch_name TEXT,
+                status      TEXT NOT NULL DEFAULT 'pending',
+                score       REAL,
+                summary     TEXT,
+                created_at  TEXT NOT NULL,
+                completed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tree_nodes_tree_id ON tree_nodes(tree_id);
+            CREATE INDEX IF NOT EXISTS idx_tree_nodes_task_id ON tree_nodes(task_id);
             "
         )?;
         Ok(())
