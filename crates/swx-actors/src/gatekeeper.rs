@@ -2,17 +2,28 @@ use std::path::Path;
 use std::sync::Arc;
 
 use swx_core::gate::{GateId, GateResult, GateStatus};
+use swx_core::skill::{ScriptResult, SkillInvocationResult, SkillTrigger, detect_triggers};
 use swx_core::task::{Task, TaskState};
+use swx_memory::SkillRegistry;
 use swx_sandbox::verification;
 use swx_store::db::Store;
+use tokio::process::Command;
 use tokio::sync::Mutex;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 /// Shared store type used throughout the daemon.
 pub type SharedStore = Arc<Mutex<Store>>;
 
-/// GateKeeper evaluates gate conditions and persists results.
-/// Not an actor — owned by the Conductor, called synchronously.
+/// Result of evaluating triggers for a set of changed files.
+#[derive(Debug, Clone)]
+pub struct TriggerResult {
+    pub triggers: Vec<SkillTrigger>,
+    pub skills_to_invoke: Vec<String>,
+}
+
+/// GateKeeper evaluates gate conditions, enforces mandatory triggers,
+/// and runs skill invocations. Not an actor — owned by the Conductor,
+/// called synchronously.
 pub struct GateKeeper {
     store: SharedStore,
 }
@@ -140,6 +151,136 @@ impl GateKeeper {
         result
     }
 
+    /// Evaluate which mandatory triggers fire for a set of changed files.
+    ///
+    /// Returns the triggers that fired and the default skill IDs that
+    /// must be invoked. The Conductor uses this to dispatch
+    /// SkillInvokeRequest messages.
+    pub fn check_triggers(&self, changed_files: &[String]) -> TriggerResult {
+        let triggers = detect_triggers(changed_files);
+        let skills_to_invoke: Vec<String> = triggers
+            .iter()
+            .map(|t| t.default_skill_id().to_string())
+            .collect();
+
+        debug!(
+            triggers = ?triggers,
+            skills = ?skills_to_invoke,
+            "evaluated mandatory triggers for {} changed files",
+            changed_files.len()
+        );
+
+        TriggerResult {
+            triggers,
+            skills_to_invoke,
+        }
+    }
+
+    /// Execute a skill's 3-stage invocation: load body, run scripts,
+    /// load references. Returns the invocation result.
+    ///
+    /// Stage 1 (Discovery) is handled by SkillRegistry::load().
+    /// Stage 2 (Activation) loads the full SKILL.md body.
+    /// Stage 3 (Execution) runs scripts and loads references.
+    pub async fn invoke_skill(
+        &self,
+        skill_id: &str,
+        registry: &SkillRegistry,
+        worktree_path: &Path,
+    ) -> SkillInvocationResult {
+        info!(skill = %skill_id, "invoking skill (3-stage)");
+
+        // Stage 2: Load body
+        let body_loaded = match registry.load_body(skill_id) {
+            Ok(body) => {
+                debug!(skill = %skill_id, body_len = body.len(), "stage 2: body loaded");
+                true
+            }
+            Err(e) => {
+                warn!(skill = %skill_id, error = %e, "stage 2: failed to load body");
+                false
+            }
+        };
+
+        // Stage 3a: Load references
+        let references_loaded = match registry.load_references(skill_id) {
+            Ok(refs) => {
+                debug!(skill = %skill_id, count = refs.len(), "stage 3: references loaded");
+                refs.into_iter().map(|(name, _content)| name).collect()
+            }
+            Err(e) => {
+                warn!(skill = %skill_id, error = %e, "stage 3: failed to load references");
+                Vec::new()
+            }
+        };
+
+        // Stage 3b: Run scripts
+        let script_paths = registry.script_paths(skill_id);
+        let mut scripts_run = Vec::new();
+        let mut all_scripts_passed = true;
+
+        for script_path in &script_paths {
+            let result = Self::run_script(script_path, worktree_path).await;
+            if result.exit_code != 0 {
+                all_scripts_passed = false;
+            }
+            scripts_run.push(result);
+        }
+
+        let success = body_loaded && all_scripts_passed;
+        info!(
+            skill = %skill_id,
+            success = success,
+            scripts = scripts_run.len(),
+            refs = references_loaded.len(),
+            "skill invocation complete"
+        );
+
+        SkillInvocationResult {
+            skill_id: skill_id.to_string(),
+            success,
+            body_loaded,
+            scripts_run,
+            references_loaded,
+        }
+    }
+
+    /// Run a single skill script in the given worktree directory.
+    async fn run_script(script_path: &Path, worktree: &Path) -> ScriptResult {
+        let path_str = script_path.display().to_string();
+        debug!(script = %path_str, "running skill script");
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            Command::new("sh")
+                .arg(script_path)
+                .current_dir(worktree)
+                .output(),
+        )
+        .await;
+
+        match result {
+            Ok(Ok(output)) => ScriptResult {
+                path: path_str,
+                exit_code: output.status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+                stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+            },
+            Ok(Err(e)) => ScriptResult {
+                path: path_str,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: format!("failed to execute: {e}"),
+            },
+            Err(_) => ScriptResult {
+                path: path_str,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: "timeout: exceeded 120s".to_string(),
+            },
+        }
+    }
+
     /// Persist a gate result. Logs errors but does not fail.
     async fn record(&self, result: &GateResult) {
         let store = self.store.lock().await;
@@ -159,7 +300,9 @@ mod tests {
     use super::*;
     use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
     use swx_core::id::ProjectId;
+    use swx_core::skill::SkillTrigger;
     use swx_core::task::Task;
+    use swx_memory::SkillRegistry;
     use std::fs;
 
     fn test_store() -> SharedStore {
@@ -275,5 +418,129 @@ mod tests {
         let result = gk.check_gate5(&task).await;
         assert!(!result.passed());
         assert!(result.output.contains("gate 3 has not passed"));
+    }
+
+    #[test]
+    fn check_triggers_code_changed() {
+        let store = test_store();
+        let gk = GateKeeper::new(store);
+
+        let files = vec!["src/main.rs".to_string()];
+        let result = gk.check_triggers(&files);
+        assert!(result.triggers.contains(&SkillTrigger::CodeChanged));
+        assert!(result.skills_to_invoke.contains(&"code-change-verification".to_string()));
+    }
+
+    #[test]
+    fn check_triggers_multiple() {
+        let store = test_store();
+        let gk = GateKeeper::new(store);
+
+        let files = vec![
+            "Cargo.toml".to_string(),
+            "src/routes.rs".to_string(),
+            "migrations/001.sql".to_string(),
+        ];
+        let result = gk.check_triggers(&files);
+        assert!(result.triggers.contains(&SkillTrigger::CodeChanged));
+        assert!(result.triggers.contains(&SkillTrigger::DependencyAdded));
+        assert!(result.triggers.contains(&SkillTrigger::ApiChanged));
+        assert!(result.triggers.contains(&SkillTrigger::SchemaChanged));
+        assert_eq!(result.triggers.len(), result.skills_to_invoke.len());
+    }
+
+    #[test]
+    fn check_triggers_empty_files() {
+        let store = test_store();
+        let gk = GateKeeper::new(store);
+
+        let result = gk.check_triggers(&[]);
+        assert!(result.triggers.is_empty());
+        assert!(result.skills_to_invoke.is_empty());
+    }
+
+    #[tokio::test]
+    async fn invoke_skill_with_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("test-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: test-skill\ndescription: A test skill\nowner: any\ntrigger: code_changed\n---\n\n# Test Skill\nRun verification.",
+        ).unwrap();
+
+        // Create a script
+        let scripts_dir = skill_dir.join("scripts");
+        fs::create_dir_all(&scripts_dir).unwrap();
+        fs::write(scripts_dir.join("check.sh"), "echo 'all good'").unwrap();
+
+        // Create a reference
+        let refs_dir = skill_dir.join("references");
+        fs::create_dir_all(&refs_dir).unwrap();
+        fs::write(refs_dir.join("spec.md"), "# Spec\nDetails here.").unwrap();
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        let store = test_store();
+        let gk = GateKeeper::new(store);
+
+        let worktree = tempfile::tempdir().unwrap();
+        let result = gk.invoke_skill("test-skill", &registry, worktree.path()).await;
+
+        assert!(result.success);
+        assert!(result.body_loaded);
+        assert_eq!(result.scripts_run.len(), 1);
+        assert_eq!(result.scripts_run[0].exit_code, 0);
+        assert!(result.scripts_run[0].stdout.contains("all good"));
+        assert_eq!(result.references_loaded.len(), 1);
+        assert_eq!(result.references_loaded[0], "spec.md");
+    }
+
+    #[tokio::test]
+    async fn invoke_skill_script_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("fail-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: fail-skill\ndescription: A failing skill\nowner: any\n---\n\nBody.",
+        ).unwrap();
+
+        let scripts_dir = skill_dir.join("scripts");
+        fs::create_dir_all(&scripts_dir).unwrap();
+        fs::write(scripts_dir.join("fail.sh"), "exit 1").unwrap();
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        let store = test_store();
+        let gk = GateKeeper::new(store);
+
+        let worktree = tempfile::tempdir().unwrap();
+        let result = gk.invoke_skill("fail-skill", &registry, worktree.path()).await;
+
+        assert!(!result.success);
+        assert!(result.body_loaded);
+        assert_eq!(result.scripts_run.len(), 1);
+        assert_ne!(result.scripts_run[0].exit_code, 0);
+    }
+
+    #[tokio::test]
+    async fn invoke_skill_no_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("simple-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: simple-skill\ndescription: No scripts\nowner: any\n---\n\nJust body.",
+        ).unwrap();
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        let store = test_store();
+        let gk = GateKeeper::new(store);
+
+        let worktree = tempfile::tempdir().unwrap();
+        let result = gk.invoke_skill("simple-skill", &registry, worktree.path()).await;
+
+        assert!(result.success);
+        assert!(result.body_loaded);
+        assert!(result.scripts_run.is_empty());
     }
 }

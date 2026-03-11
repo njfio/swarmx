@@ -65,6 +65,8 @@ pub enum MessageKind {
     TreeSearchComplete,
     BranchComplete,
     MergeRequest,
+    SkillInvokeRequest,
+    SkillInvokeComplete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +172,22 @@ pub enum MessagePayload {
     MergeRequest {
         branch: String,
         target: String,
+    },
+    SkillInvokeRequest {
+        skill_id: String,
+        trigger: String,
+        #[serde(default)]
+        changed_files: Vec<String>,
+        #[serde(default)]
+        worktree_path: Option<std::path::PathBuf>,
+    },
+    SkillInvokeComplete {
+        skill_id: String,
+        #[serde(default)]
+        success: bool,
+        output: String,
+        #[serde(default)]
+        script_outputs: Vec<String>,
     },
 }
 
