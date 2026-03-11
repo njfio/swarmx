@@ -29,6 +29,15 @@ struct AssuranceState {
     pending: HashSet<AgentId>,
 }
 
+/// Tracks an applied evolution for auto-rollback monitoring.
+struct EvolutionMonitor {
+    kind: String,
+    target: String,
+    tasks_since_applied: u32,
+    successes: u32,
+    failures: u32,
+}
+
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
 pub struct Conductor {
     agents: HashMap<AgentId, ActorHandle>,
@@ -56,11 +65,12 @@ pub struct Conductor {
     planning_state: HashMap<TaskId, PlanningContext>,
     /// Tasks currently in assurance phase, tracking pending agent responses.
     assurance_state: HashMap<TaskId, AssuranceState>,
-    // NOTE: Full end-to-end branch routing (Handoff -> BranchComplete conversion) requires
-    // branch-specific task IDs and a tree_search_tasks: HashMap<TaskId, String> mapping.
-    // Currently, the SolutionTreeAgent dispatches all branches under the parent task ID,
-    // and branch completions are sent as direct BranchComplete messages (tested in integration).
-    // This routing bridge will be added when branch task creation is implemented.
+    /// Root path for skills (for evolution apply/rollback).
+    skills_root: Option<PathBuf>,
+    /// Root path for scaffolds (for evolution apply/rollback).
+    scaffolds_root: Option<PathBuf>,
+    /// Tracks applied evolution IDs with task count for auto-rollback monitoring.
+    evolution_monitor: HashMap<String, EvolutionMonitor>,
 }
 
 impl Conductor {
@@ -90,6 +100,9 @@ impl Conductor {
             evolution_config: EvolutionConfig::default(),
             planning_state: HashMap::new(),
             assurance_state: HashMap::new(),
+            skills_root: None,
+            scaffolds_root: None,
+            evolution_monitor: HashMap::new(),
         }
     }
 
@@ -101,6 +114,16 @@ impl Conductor {
     /// Set evolution config for periodic SkillEvolver triggering.
     pub fn set_evolution_config(&mut self, config: EvolutionConfig) {
         self.evolution_config = config;
+    }
+
+    /// Set skills root path for evolution apply/rollback.
+    pub fn set_skills_root(&mut self, path: PathBuf) {
+        self.skills_root = Some(path);
+    }
+
+    /// Set scaffolds root path for evolution apply/rollback.
+    pub fn set_scaffolds_root(&mut self, path: PathBuf) {
+        self.scaffolds_root = Some(path);
     }
 
     pub fn register_agent(&mut self, handle: ActorHandle) {
@@ -243,6 +266,24 @@ impl Conductor {
                         );
                         if !passed {
                             warn!(task = %msg.task_ref, output = %output, "resolver reports post-merge verification failure");
+                        }
+                    }
+                }
+                MessageKind::EvolutionApprove => {
+                    self.handle_evolution_approve(&msg).await;
+                }
+                MessageKind::EvolutionReject => {
+                    self.handle_evolution_reject(&msg).await;
+                }
+                MessageKind::EvolutionRollback => {
+                    self.handle_evolution_rollback(&msg).await;
+                }
+                MessageKind::EvolutionApplyResult => {
+                    if let MessagePayload::EvolutionApplyResult { ref evolution_id, success, ref message } = msg.payload {
+                        if success {
+                            info!(evolution = %evolution_id, "evolution applied: {message}");
+                        } else {
+                            warn!(evolution = %evolution_id, "evolution apply failed: {message}");
                         }
                     }
                 }
@@ -850,6 +891,9 @@ impl Conductor {
             self.tasks_since_consolidation = 0;
             self.send_consolidate_request(task).await;
         }
+
+        // Monitor applied evolutions for auto-rollback (success path)
+        self.monitor_evolutions(true).await;
     }
 
     async fn handle_merge_complete(&mut self, msg: &Message) {
@@ -1030,6 +1074,9 @@ impl Conductor {
             self.tasks_since_consolidation = 0;
             self.send_consolidate_request(&task).await;
         }
+
+        // Monitor applied evolutions for auto-rollback (failure path)
+        self.monitor_evolutions(false).await;
 
         // Cleanup
         self.handoff_summaries.remove(&task_id);
@@ -1235,6 +1282,276 @@ impl Conductor {
         let _ = self.event_tx.send(msg.clone());
         self.route_to_agent(&msg).await;
     }
+
+    /// Handle evolution approval: load from store, apply changes, update status.
+    async fn handle_evolution_approve(&mut self, msg: &Message) {
+        let evolution_id = match &msg.payload {
+            MessagePayload::EvolutionApprove { evolution_id } => evolution_id.clone(),
+            _ => return,
+        };
+
+        let store = self.store.lock().await;
+        let row = match store.get_evolution(&evolution_id) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                warn!(evolution = %evolution_id, "evolution not found for approval");
+                return;
+            }
+            Err(e) => {
+                error!(evolution = %evolution_id, error = %e, "failed to load evolution");
+                return;
+            }
+        };
+
+        if row.status != "proposed" && row.status != "testing" {
+            warn!(
+                evolution = %evolution_id,
+                status = %row.status,
+                "cannot approve evolution in this status (must be 'proposed' or 'testing')"
+            );
+            return;
+        }
+
+        // Apply the evolution
+        let result = self.apply_evolution_row(&row);
+
+        let now = chrono::Utc::now().to_rfc3339();
+        if result.success {
+            let _ = store.update_evolution_status(&evolution_id, "applied", None, Some(&now));
+            info!(evolution = %evolution_id, "evolution approved and applied");
+
+            // Start monitoring for auto-rollback
+            drop(store);
+            self.evolution_monitor.insert(evolution_id.clone(), EvolutionMonitor {
+                kind: row.kind.clone(),
+                target: row.target.clone(),
+                tasks_since_applied: 0,
+                successes: 0,
+                failures: 0,
+            });
+        } else {
+            warn!(evolution = %evolution_id, message = %result.message, "evolution apply failed");
+            let _ = store.update_evolution_status(&evolution_id, "rejected", None, None);
+        }
+    }
+
+    /// Handle evolution rejection: update status in store.
+    async fn handle_evolution_reject(&self, msg: &Message) {
+        let (evolution_id, reason) = match &msg.payload {
+            MessagePayload::EvolutionReject { evolution_id, reason } => {
+                (evolution_id.clone(), reason.clone())
+            }
+            _ => return,
+        };
+
+        let store = self.store.lock().await;
+        let row = match store.get_evolution(&evolution_id) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                warn!(evolution = %evolution_id, "evolution not found for rejection");
+                return;
+            }
+            Err(e) => {
+                error!(evolution = %evolution_id, error = %e, "failed to load evolution");
+                return;
+            }
+        };
+
+        if row.status != "proposed" && row.status != "testing" {
+            warn!(
+                evolution = %evolution_id,
+                status = %row.status,
+                "cannot reject evolution in this status"
+            );
+            return;
+        }
+
+        let _ = store.update_evolution_status(&evolution_id, "rejected", None, None);
+        info!(evolution = %evolution_id, reason = %reason, "evolution rejected");
+    }
+
+    /// Handle evolution rollback: revert file changes and update status.
+    async fn handle_evolution_rollback(&mut self, msg: &Message) {
+        let evolution_id = match &msg.payload {
+            MessagePayload::EvolutionRollback { evolution_id } => evolution_id.clone(),
+            _ => return,
+        };
+
+        let store = self.store.lock().await;
+        let row = match store.get_evolution(&evolution_id) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                warn!(evolution = %evolution_id, "evolution not found for rollback");
+                return;
+            }
+            Err(e) => {
+                error!(evolution = %evolution_id, error = %e, "failed to load evolution");
+                return;
+            }
+        };
+
+        if row.status != "applied" {
+            warn!(
+                evolution = %evolution_id,
+                status = %row.status,
+                "cannot rollback evolution in this status (must be 'applied')"
+            );
+            return;
+        }
+
+        let result = self.rollback_evolution_row(&row);
+        if result.success {
+            let _ = store.update_evolution_status(&evolution_id, "rolled_back", None, None);
+            info!(evolution = %evolution_id, "evolution rolled back");
+            drop(store);
+            self.evolution_monitor.remove(&evolution_id);
+        } else {
+            warn!(evolution = %evolution_id, message = %result.message, "evolution rollback failed");
+        }
+    }
+
+    /// Apply an evolution based on its kind.
+    fn apply_evolution_row(
+        &self,
+        row: &swx_store::evolutions::EvolutionRow,
+    ) -> swx_core::evolution_applicator::ApplyResult {
+        use swx_core::evolution_applicator;
+
+        match row.kind.as_str() {
+            "skill_edit" => {
+                if let Some(ref root) = self.skills_root {
+                    // The diff field stores the original body for rollback.
+                    // For approval, we re-read the proposed content from the LLM response.
+                    // Since the diff was the original content, and the skill was already
+                    // modified by auto-apply, for arbiter-approval evolutions the diff
+                    // IS the proposed new content to apply.
+                    evolution_applicator::apply_skill_evolution(root, &row.target, &row.diff)
+                } else {
+                    evolution_applicator::ApplyResult {
+                        success: false,
+                        message: "skills_root not configured".to_string(),
+                        backup_path: None,
+                    }
+                }
+            }
+            "prompt_edit" | "tool_add" | "workflow_change" => {
+                if let Some(ref root) = self.scaffolds_root {
+                    evolution_applicator::apply_scaffold_evolution(
+                        root, &row.target, "replace", &row.diff,
+                    )
+                } else {
+                    evolution_applicator::ApplyResult {
+                        success: false,
+                        message: "scaffolds_root not configured".to_string(),
+                        backup_path: None,
+                    }
+                }
+            }
+            "spec_change" => {
+                // Spec changes always require arbiter approval; apply as scaffold
+                if let Some(ref root) = self.scaffolds_root {
+                    evolution_applicator::apply_scaffold_evolution(
+                        root, &row.target, "replace", &row.diff,
+                    )
+                } else {
+                    evolution_applicator::ApplyResult {
+                        success: false,
+                        message: "scaffolds_root not configured".to_string(),
+                        backup_path: None,
+                    }
+                }
+            }
+            other => evolution_applicator::ApplyResult {
+                success: false,
+                message: format!("unknown evolution kind: {other}"),
+                backup_path: None,
+            },
+        }
+    }
+
+    /// Rollback an evolution based on its kind.
+    fn rollback_evolution_row(
+        &self,
+        row: &swx_store::evolutions::EvolutionRow,
+    ) -> swx_core::evolution_applicator::ApplyResult {
+        use swx_core::evolution_applicator;
+
+        match row.kind.as_str() {
+            "skill_edit" => {
+                if let Some(ref root) = self.skills_root {
+                    evolution_applicator::rollback_skill_evolution(root, &row.target)
+                } else {
+                    evolution_applicator::ApplyResult {
+                        success: false,
+                        message: "skills_root not configured".to_string(),
+                        backup_path: None,
+                    }
+                }
+            }
+            "prompt_edit" | "tool_add" | "workflow_change" | "spec_change" => {
+                if let Some(ref root) = self.scaffolds_root {
+                    evolution_applicator::rollback_scaffold_evolution(root, &row.target)
+                } else {
+                    evolution_applicator::ApplyResult {
+                        success: false,
+                        message: "scaffolds_root not configured".to_string(),
+                        backup_path: None,
+                    }
+                }
+            }
+            other => evolution_applicator::ApplyResult {
+                success: false,
+                message: format!("unknown evolution kind for rollback: {other}"),
+                backup_path: None,
+            },
+        }
+    }
+
+    /// Monitor evolution health after task completion. Called from post_merge_actions.
+    /// Checks if any applied evolutions have degraded success rate beyond threshold.
+    async fn monitor_evolutions(&mut self, success: bool) {
+        let threshold = self.evolution_config.rollback_threshold;
+        let mut to_rollback = Vec::new();
+
+        for (evo_id, monitor) in self.evolution_monitor.iter_mut() {
+            monitor.tasks_since_applied += 1;
+            if success {
+                monitor.successes += 1;
+            } else {
+                monitor.failures += 1;
+            }
+
+            // Need at least 5 tasks for meaningful statistics
+            let total = monitor.successes + monitor.failures;
+            if total >= 5 {
+                let failure_rate = monitor.failures as f64 / total as f64;
+                if failure_rate > threshold {
+                    warn!(
+                        evolution = %evo_id,
+                        failure_rate = failure_rate,
+                        threshold = threshold,
+                        "evolution auto-rollback triggered"
+                    );
+                    to_rollback.push(evo_id.clone());
+                }
+            }
+        }
+
+        for evo_id in to_rollback {
+            let store = self.store.lock().await;
+            if let Ok(Some(row)) = store.get_evolution(&evo_id) {
+                if row.status == "applied" {
+                    let result = self.rollback_evolution_row(&row);
+                    if result.success {
+                        let _ = store.update_evolution_status(&evo_id, "rolled_back", None, None);
+                        info!(evolution = %evo_id, "auto-rollback applied due to degraded success rate");
+                    }
+                }
+            }
+            drop(store);
+            self.evolution_monitor.remove(&evo_id);
+        }
+    }
 }
 
 fn truncate_output(s: &str, max: usize) -> String {
@@ -1248,6 +1565,7 @@ fn truncate_output(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use crate::mailbox;
     use swx_core::agent::AgentState;
     use swx_core::config::ConductorConfig;
@@ -1902,6 +2220,250 @@ mod tests {
         assert!(routable.contains(&AgentId::Backend), "Execution agent should be routable");
         assert!(routable.contains(&AgentId::Refactor), "Specialist agent should be routable");
         assert_eq!(routable.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn evolution_approve_applies_scaffold_and_updates_store() {
+        use swx_store::evolutions::EvolutionRow;
+
+        let store = test_store();
+        let gateway = mock_gateway();
+
+        // Create a temp scaffolds directory
+        let scaffolds_dir = tempfile::tempdir().unwrap();
+
+        // Insert a proposed evolution into the store
+        {
+            let s = store.lock().await;
+            s.insert_evolution(&EvolutionRow {
+                id: "evo-test-1".into(),
+                kind: "prompt_edit".into(),
+                target: "prompts/system.md".into(),
+                diff: "New prompt content".into(),
+                reason: "improve accuracy".into(),
+                source_episodes: "[]".into(),
+                safety_tier: "arbiter_approval".into(),
+                status: "proposed".into(),
+                pre_score: 0.5,
+                post_score: None,
+                created_at: "2026-03-11T00:00:00Z".into(),
+                applied_at: None,
+            }).unwrap();
+        }
+
+        let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(64);
+
+        let mut conductor = Conductor::new(
+            conductor_rx, event_tx, store.clone(), gateway, ConductorConfig::default(),
+        );
+        conductor.set_scaffolds_root(scaffolds_dir.path().to_path_buf());
+
+        let conductor_handle = tokio::spawn(async move {
+            conductor.run().await;
+        });
+
+        // Send EvolutionApprove message
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::EvolutionApprove,
+            swx_core::id::TaskId::new(),
+            MessagePayload::EvolutionApprove { evolution_id: "evo-test-1".into() },
+        );
+        conductor_tx.send(msg).await.unwrap();
+
+        // Give conductor time to process
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Verify the evolution status was updated to "applied"
+        let s = store.lock().await;
+        let row = s.get_evolution("evo-test-1").unwrap().unwrap();
+        assert_eq!(row.status, "applied", "evolution should be marked as applied");
+        assert!(row.applied_at.is_some(), "applied_at should be set");
+
+        // Verify the scaffold file was created
+        let content = std::fs::read_to_string(
+            scaffolds_dir.path().join("prompts/system.md"),
+        ).unwrap();
+        assert_eq!(content, "New prompt content");
+
+        drop(s);
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn evolution_reject_updates_store() {
+        use swx_store::evolutions::EvolutionRow;
+
+        let store = test_store();
+        let gateway = mock_gateway();
+
+        {
+            let s = store.lock().await;
+            s.insert_evolution(&EvolutionRow {
+                id: "evo-test-2".into(),
+                kind: "spec_change".into(),
+                target: "spec.md".into(),
+                diff: "new spec".into(),
+                reason: "add new gate".into(),
+                source_episodes: "[]".into(),
+                safety_tier: "arbiter_approval".into(),
+                status: "proposed".into(),
+                pre_score: 0.5,
+                post_score: None,
+                created_at: "2026-03-11T00:00:00Z".into(),
+                applied_at: None,
+            }).unwrap();
+        }
+
+        let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(64);
+
+        let mut conductor = Conductor::new(
+            conductor_rx, event_tx, store.clone(), gateway, ConductorConfig::default(),
+        );
+
+        let conductor_handle = tokio::spawn(async move {
+            conductor.run().await;
+        });
+
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::EvolutionReject,
+            swx_core::id::TaskId::new(),
+            MessagePayload::EvolutionReject {
+                evolution_id: "evo-test-2".into(),
+                reason: "not needed".into(),
+            },
+        );
+        conductor_tx.send(msg).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let s = store.lock().await;
+        let row = s.get_evolution("evo-test-2").unwrap().unwrap();
+        assert_eq!(row.status, "rejected", "evolution should be rejected");
+
+        drop(s);
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn evolution_rollback_restores_backup() {
+        use swx_store::evolutions::EvolutionRow;
+
+        let store = test_store();
+        let gateway = mock_gateway();
+
+        let scaffolds_dir = tempfile::tempdir().unwrap();
+        // Create an "applied" evolution with backup
+        let target_path = scaffolds_dir.path().join("workflow.toml");
+        let backup_path = scaffolds_dir.path().join("workflow.bak");
+        std::fs::write(&target_path, "modified content").unwrap();
+        std::fs::write(&backup_path, "original content").unwrap();
+
+        {
+            let s = store.lock().await;
+            s.insert_evolution(&EvolutionRow {
+                id: "evo-test-3".into(),
+                kind: "workflow_change".into(),
+                target: "workflow.toml".into(),
+                diff: "modified content".into(),
+                reason: "optimize routing".into(),
+                source_episodes: "[]".into(),
+                safety_tier: "propose_test".into(),
+                status: "applied".into(),
+                pre_score: 0.5,
+                post_score: None,
+                created_at: "2026-03-11T00:00:00Z".into(),
+                applied_at: Some("2026-03-11T01:00:00Z".into()),
+            }).unwrap();
+        }
+
+        let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(64);
+
+        let mut conductor = Conductor::new(
+            conductor_rx, event_tx, store.clone(), gateway, ConductorConfig::default(),
+        );
+        conductor.set_scaffolds_root(scaffolds_dir.path().to_path_buf());
+
+        let conductor_handle = tokio::spawn(async move {
+            conductor.run().await;
+        });
+
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::EvolutionRollback,
+            swx_core::id::TaskId::new(),
+            MessagePayload::EvolutionRollback { evolution_id: "evo-test-3".into() },
+        );
+        conductor_tx.send(msg).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Verify status updated
+        let s = store.lock().await;
+        let row = s.get_evolution("evo-test-3").unwrap().unwrap();
+        assert_eq!(row.status, "rolled_back", "evolution should be rolled back");
+
+        // Verify file restored
+        let content = std::fs::read_to_string(&target_path).unwrap();
+        assert_eq!(content, "original content", "file should be restored from backup");
+        assert!(!backup_path.exists(), "backup file should be removed");
+
+        drop(s);
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn evolution_monitor_tracks_success_failure() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_tx, rx) = mpsc::channel::<Message>(1);
+        let (event_tx, _) = broadcast::channel::<Message>(1);
+
+        let mut conductor = Conductor::new(
+            rx, event_tx, store, gateway, ConductorConfig::default(),
+        );
+
+        // Simulate an applied evolution being monitored
+        conductor.evolution_monitor.insert("evo-mon-1".into(), EvolutionMonitor {
+            kind: "prompt_edit".into(),
+            target: "prompts/system.md".into(),
+            tasks_since_applied: 0,
+            successes: 0,
+            failures: 0,
+        });
+
+        // Record 3 successes
+        for _ in 0..3 {
+            conductor.monitor_evolutions(true).await;
+        }
+
+        let mon = conductor.evolution_monitor.get("evo-mon-1").unwrap();
+        assert_eq!(mon.successes, 3);
+        assert_eq!(mon.failures, 0);
+        assert_eq!(mon.tasks_since_applied, 3);
+
+        // Record 2 failures (not enough for rollback yet, total=5 but ratio=0.4 > 0.1)
+        for _ in 0..2 {
+            conductor.monitor_evolutions(false).await;
+        }
+
+        // With default threshold 0.1, 2/5 = 0.4 failure rate should trigger rollback
+        // But rollback requires store lookup, so without a matching store entry it just removes from monitor
+        // The key test is that the monitor was removed due to threshold breach
+        assert!(
+            !conductor.evolution_monitor.contains_key("evo-mon-1"),
+            "evolution should be removed from monitor after threshold breach"
+        );
     }
 
 }
