@@ -90,6 +90,7 @@ pub struct EpisodicMemory {
     pub strategy_for_next: Option<String>,
     pub generalizable_lesson: Option<String>,
     pub tools_used: Vec<String>,
+    pub skills_invoked: Vec<String>,      // skill IDs used during the task
     pub tokens_used: u64,
     pub duration_ms: u64,
     pub consolidated: bool,
@@ -98,6 +99,8 @@ pub struct EpisodicMemory {
 ```
 
 Storage: SQLite `episodes` table (new table added to swx-store schema).
+
+**Sync-in-async bridging:** `EpisodicStore` is synchronous (matching swx-store's rusqlite). It uses `tokio::sync::Mutex::blocking_lock()` to access the `SharedStore` without blocking the async runtime. This follows the existing pattern in swx-actors where `SharedStore = Arc<Mutex<Store>>`.
 
 ### 5.2 Semantic Memory
 
@@ -141,6 +144,8 @@ pub struct SkillMeta {
     pub trigger: Option<String>,              // trigger condition
     pub version: u32,
     pub path: PathBuf,                        // SKILL.md location
+    pub scripts: Vec<PathBuf>,                // scripts/ directory entries
+    pub references: Vec<PathBuf>,             // references/ directory entries
     pub success_rate: Option<f32>,
     pub invocation_count: u32,
 }
@@ -165,7 +170,7 @@ pub struct MemoryContext {
 #[derive(Debug, thiserror::Error)]
 pub enum MemoryError {
     #[error("SQLite error: {0}")]
-    SqliteError(String),
+    SqliteError(#[from] swx_store::db::StoreError),
 
     #[error("store error: {0}")]
     StoreError(String),
@@ -232,7 +237,7 @@ impl SemanticStore {
     /// Insert a new semantic pattern with its embedding vector.
     pub async fn store(&self, pattern: &SemanticPattern) -> Result<(), MemoryError>;
 
-    /// Update an existing pattern (bump observation_count, confidence, etc.).
+    /// Update an existing pattern (delete-by-id + re-insert, matching swx-index pattern).
     pub async fn update(&self, pattern: &SemanticPattern) -> Result<(), MemoryError>;
 
     /// Semantic similarity search for patterns matching a query vector.
@@ -367,6 +372,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     strategy_for_next TEXT,
     generalizable_lesson TEXT,
     tools_used TEXT NOT NULL,       -- JSON array
+    skills_invoked TEXT NOT NULL DEFAULT '[]',  -- JSON array
     tokens_used INTEGER NOT NULL DEFAULT 0,
     duration_ms INTEGER NOT NULL DEFAULT 0,
     consolidated INTEGER NOT NULL DEFAULT 0,
@@ -443,16 +449,23 @@ The `Consolidator` transforms episodic memories into semantic patterns without L
 
 Single-episode groups are skipped (not enough evidence for a pattern).
 
+**Batch-local clustering:** Each `consolidate()` call clusters only the provided episodes (not the full semantic store). Confidence accumulates across runs via `MemoryStore::run_consolidation()`, which can later be enhanced to merge new patterns with existing stored patterns by searching the semantic store for similar patterns before inserting.
+
 ## 11. PRD Deviations
 
 | PRD Feature | Implementation | Reason |
 |-------------|---------------|--------|
+| Strong ID types (TaskId, AgentId, ProjectId) | String IDs in EpisodicMemory | Simpler serialization; callers convert with `.to_string()` at API boundary. Strong types can be added later without schema changes since SQLite stores strings. |
 | LLM-based consolidation | Embedding similarity + heuristics | YAGNI — LLM consolidation can layer on top via MemoryConsolidator actor |
 | Evolution tracking | Deferred | Separate concern; will be its own crate |
 | 30-day episodic archival | `consolidated` flag only, no deletion | Simpler; archival can be added later |
 | Skill success_rate tracking | `record_invocation()` with success bool | Lightweight; full analytics deferred |
 | `reflections` LanceDB table | Not separate; episodes in SQLite, patterns in LanceDB | Simpler; reflections are structured data better suited to SQLite |
 | `solutions` LanceDB table | Deferred | Part of the AIDE/Solution Tree feature, not core memory |
+| Human-readable markdown export (`~/.swx/memory/`) | Deferred | Low-priority UX feature; can be added as a `MemoryStore::export_markdown()` method later |
+| Content-based episode retrieval | Deferred | `recent()` filters by agent/project. Content-based search can be added via semantic patterns' `source_episodes` linkage or a future episode embedding column |
+| `skills` LanceDB table (vectorized skill descriptions) | Deferred | Small skill count makes in-memory HashMap sufficient for now |
+| `.agents/skills/` tier in skill loading | Deferred | Only global + project tiers loaded; `.agents/skills/` can be added as a third `load()` parameter |
 
 ## 12. Testing Strategy
 
