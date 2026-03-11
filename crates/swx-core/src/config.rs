@@ -162,6 +162,8 @@ pub fn dirs() -> PathBuf {
 pub struct ConductorConfig {
     #[serde(default = "default_max_amend_attempts")]
     pub max_amend_attempts: u8,
+    #[serde(default)]
+    pub tree_search: TreeSearchConfig,
 }
 
 fn default_max_amend_attempts() -> u8 { 3 }
@@ -170,6 +172,34 @@ impl Default for ConductorConfig {
     fn default() -> Self {
         Self {
             max_amend_attempts: default_max_amend_attempts(),
+            tree_search: TreeSearchConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TreeSearchConfig {
+    #[serde(default = "default_tree_max_depth")]
+    pub max_depth: u32,
+    #[serde(default = "default_tree_branching_factor")]
+    pub branching_factor: u32,
+    #[serde(default = "default_tree_max_concurrent")]
+    pub max_concurrent: u32,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+fn default_tree_max_depth() -> u32 { 3 }
+fn default_tree_branching_factor() -> u32 { 2 }
+fn default_tree_max_concurrent() -> u32 { 4 }
+
+impl Default for TreeSearchConfig {
+    fn default() -> Self {
+        Self {
+            max_depth: default_tree_max_depth(),
+            branching_factor: default_tree_branching_factor(),
+            max_concurrent: default_tree_max_concurrent(),
+            enabled: false,
         }
     }
 }
@@ -304,5 +334,14 @@ rollback_threshold = 0.2
         let config: Config = toml::from_str(toml_str).unwrap();
         assert!(!config.evolution.auto_apply_enabled);
         assert_eq!(config.evolution.evolution_interval, 5);
+    }
+
+    #[test]
+    fn tree_search_config_defaults() {
+        let config = TreeSearchConfig::default();
+        assert_eq!(config.max_depth, 3);
+        assert_eq!(config.branching_factor, 2);
+        assert_eq!(config.max_concurrent, 4);
+        assert!(!config.enabled);
     }
 }

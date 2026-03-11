@@ -61,6 +61,9 @@ pub enum MessageKind {
     ScaffoldEvolveComplete,
     ConsolidateRequest,
     ConsolidateComplete,
+    TreeSearchRequest,
+    TreeSearchComplete,
+    BranchComplete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +142,29 @@ pub enum MessagePayload {
         patterns_merged: u32,
         #[serde(default)]
         episodes_archived: u32,
+    },
+    TreeSearchRequest {
+        task_description: String,
+        trigger: String,
+        project_id: String,
+    },
+    TreeSearchComplete {
+        #[serde(default)]
+        winner_node_id: Option<String>,
+        #[serde(default)]
+        branches_explored: u32,
+        #[serde(default)]
+        max_depth_reached: u32,
+        #[serde(default)]
+        winner_score: Option<f64>,
+    },
+    BranchComplete {
+        node_id: String,
+        #[serde(default)]
+        passed: bool,
+        #[serde(default)]
+        score: f64,
+        summary: String,
     },
 }
 
@@ -496,5 +522,66 @@ mod tests {
         let parsed: Message = serde_json::from_str(&json).unwrap();
         assert_eq!(msg.id, parsed.id);
         assert!(matches!(parsed.kind, MessageKind::ConsolidateRequest));
+    }
+
+    #[test]
+    fn tree_search_request_payload_serde() {
+        let payload = MessagePayload::TreeSearchRequest {
+            task_description: "Implement auth".into(),
+            trigger: "manual".into(),
+            project_id: "proj-1".into(),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"tree_search_request\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::TreeSearchRequest { task_description, trigger, project_id } = parsed {
+            assert_eq!(task_description, "Implement auth");
+            assert_eq!(trigger, "manual");
+            assert_eq!(project_id, "proj-1");
+        } else {
+            panic!("expected TreeSearchRequest payload");
+        }
+    }
+
+    #[test]
+    fn tree_search_complete_payload_serde() {
+        let payload = MessagePayload::TreeSearchComplete {
+            winner_node_id: Some("node-42".into()),
+            branches_explored: 6,
+            max_depth_reached: 3,
+            winner_score: Some(0.95),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"tree_search_complete\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::TreeSearchComplete { winner_node_id, branches_explored, max_depth_reached, winner_score } = parsed {
+            assert_eq!(winner_node_id, Some("node-42".into()));
+            assert_eq!(branches_explored, 6);
+            assert_eq!(max_depth_reached, 3);
+            assert!((winner_score.unwrap() - 0.95).abs() < f64::EPSILON);
+        } else {
+            panic!("expected TreeSearchComplete payload");
+        }
+    }
+
+    #[test]
+    fn branch_complete_payload_serde() {
+        let payload = MessagePayload::BranchComplete {
+            node_id: "node-7".into(),
+            passed: true,
+            score: 0.88,
+            summary: "All tests pass".into(),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"branch_complete\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::BranchComplete { node_id, passed, score, summary } = parsed {
+            assert_eq!(node_id, "node-7");
+            assert!(passed);
+            assert!((score - 0.88).abs() < f64::EPSILON);
+            assert_eq!(summary, "All tests pass");
+        } else {
+            panic!("expected BranchComplete payload");
+        }
     }
 }

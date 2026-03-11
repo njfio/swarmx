@@ -37,6 +37,7 @@ pub enum AgentId {
     SkillEvolver,
     ScaffoldEvolver,
     MemoryConsolidator,
+    SolutionTree,
 }
 
 impl fmt::Display for AgentId {
@@ -68,6 +69,7 @@ impl fmt::Display for AgentId {
             AgentId::SkillEvolver => "skill_evolver",
             AgentId::ScaffoldEvolver => "scaffold_evolver",
             AgentId::MemoryConsolidator => "memory_consolidator",
+            AgentId::SolutionTree => "solution_tree",
         };
         write!(f, "@{}", name)
     }
@@ -108,7 +110,8 @@ impl AgentId {
             | Self::Perf | Self::Docs => AgentPool::Assurance,
             Self::Merger | Self::Resolver => AgentPool::Delivery,
             Self::Reflection | Self::SkillEvolver
-            | Self::ScaffoldEvolver | Self::MemoryConsolidator => AgentPool::Evolve,
+            | Self::ScaffoldEvolver | Self::MemoryConsolidator
+            | Self::SolutionTree => AgentPool::Evolve,
         }
     }
 }
