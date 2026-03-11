@@ -39,6 +39,7 @@ use tonic::{transport::Server, Request, Response, Status};
 use tracing::info;
 
 mod http;
+mod config_watcher;
 
 pub mod pb {
     tonic::include_proto!("swx");
