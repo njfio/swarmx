@@ -112,7 +112,7 @@ impl MemoryStore {
         episode_limit: usize,
         pattern_limit: usize,
     ) -> Result<MemoryContext, MemoryError> {
-        let episodes = self.episodic.recent(agent_id, project_id, episode_limit)?;
+        let episodes = self.episodic.recent(agent_id, project_id, episode_limit).await?;
 
         let query_vec = self.consolidator.embedder()
             .embed_query(task_description)
@@ -133,7 +133,7 @@ impl MemoryStore {
 
     /// Run consolidation: gather unconsolidated episodes, consolidate, store patterns.
     pub async fn run_consolidation(&self) -> Result<usize, MemoryError> {
-        let episodes = self.episodic.unconsolidated()?;
+        let episodes = self.episodic.unconsolidated().await?;
         if episodes.is_empty() {
             return Ok(0);
         }
@@ -146,8 +146,76 @@ impl MemoryStore {
         }
 
         let ids: Vec<String> = episodes.iter().map(|e| e.id.clone()).collect();
-        self.episodic.mark_consolidated(&ids)?;
+        self.episodic.mark_consolidated(&ids).await?;
 
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod facade_tests {
+    use super::*;
+    use swx_index::embed::MockProvider;
+
+    #[tokio::test]
+    async fn test_memory_store_creation() {
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let embedder = Arc::new(MockProvider::new(128));
+        let db_dir = tempfile::tempdir().unwrap();
+        let skills_dir = tempfile::tempdir().unwrap();
+
+        let mem = MemoryStore::new(
+            store, embedder, db_dir.path(), skills_dir.path(), None,
+        ).await.unwrap();
+
+        assert_eq!(mem.episodic().count().await.unwrap(), 0);
+        assert_eq!(mem.semantic().count().await.unwrap(), 0);
+        assert_eq!(mem.skills().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_run_consolidation() {
+        let store_arc = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let embedder = Arc::new(MockProvider::new(128));
+        let db_dir = tempfile::tempdir().unwrap();
+        let skills_dir = tempfile::tempdir().unwrap();
+
+        let mem = MemoryStore::new(
+            store_arc.clone(), embedder, db_dir.path(), skills_dir.path(), None,
+        ).await.unwrap();
+
+        // Record 3 episodes with same lesson.
+        for i in 0..3 {
+            let ep = EpisodicMemory {
+                id: format!("ep-{i}"),
+                task_id: format!("task-{i}"),
+                agent_id: "backend".to_string(),
+                project_id: "proj-1".to_string(),
+                outcome: Outcome::Pass,
+                what_worked: vec!["tests passed".to_string()],
+                what_failed: vec![],
+                root_cause: None,
+                strategy_for_next: None,
+                generalizable_lesson: Some("always validate input types".to_string()),
+                tools_used: vec!["read_file".to_string()],
+                skills_invoked: vec![],
+                tokens_used: 500,
+                duration_ms: 3000,
+                consolidated: false,
+                created_at: chrono::Utc::now(),
+            };
+            mem.episodic().record(&ep).await.unwrap();
+        }
+
+        // Run consolidation.
+        let count = mem.run_consolidation().await.unwrap();
+        assert_eq!(count, 1, "should produce 1 pattern from 3 similar episodes");
+
+        // Episodes should be marked consolidated.
+        let uncons = mem.episodic().unconsolidated().await.unwrap();
+        assert!(uncons.is_empty(), "all episodes should be consolidated");
+
+        // Pattern should be searchable.
+        assert_eq!(mem.semantic().count().await.unwrap(), 1);
     }
 }
