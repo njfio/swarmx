@@ -1,9 +1,15 @@
 use std::sync::Arc;
 
+use chrono::Utc;
 use swx_core::agent::{AgentId, AgentState};
+use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
-use swx_memory::EpisodicStore;
+use swx_llm::provider::{ChatEvent, ChatMessage, Role};
+use swx_memory::{EpisodicMemory, EpisodicStore, Outcome};
+use tokio_stream::StreamExt;
+use ulid::Ulid;
 
+use crate::actor::Actor;
 use crate::gatekeeper::SharedStore;
 
 pub struct ReflectionAgent {
@@ -29,6 +35,156 @@ impl ReflectionAgent {
 
     pub fn episodic(&self) -> &EpisodicStore {
         &self.episodic
+    }
+}
+
+#[async_trait::async_trait]
+impl Actor for ReflectionAgent {
+    fn id(&self) -> AgentId {
+        AgentId::Reflection
+    }
+
+    fn state(&self) -> AgentState {
+        self.state
+    }
+
+    async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+        self.state = AgentState::Activated;
+
+        let task_id = msg.task_ref;
+        let (
+            task_description,
+            agent_id,
+            outcome_str,
+            project_id,
+            tools_used,
+            skills_invoked,
+            duration_ms,
+            tokens_used,
+            is_retry,
+        ) = match msg.payload {
+            MessagePayload::ReflectionRequest {
+                task_description,
+                agent_id,
+                outcome,
+                project_id,
+                tools_used,
+                skills_invoked,
+                duration_ms,
+                tokens_used,
+                is_retry,
+            } => (
+                task_description,
+                agent_id,
+                outcome,
+                project_id,
+                tools_used,
+                skills_invoked,
+                duration_ms,
+                tokens_used,
+                is_retry,
+            ),
+            _ => return Ok(vec![]),
+        };
+
+        tracing::info!(task = %task_id, agent = %agent_id, "ReflectionAgent processing request");
+        self.state = AgentState::Executing;
+
+        // Fetch recent episodes for context
+        let episodes = match self.episodic.recent(&agent_id, &project_id, 5).await {
+            Ok(eps) => eps,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to fetch recent episodes");
+                vec![]
+            }
+        };
+
+        // Decode the outcome string
+        let outcome = decode_outcome(&outcome_str);
+
+        // Build the LLM prompt
+        let prompt_text = build_reflection_prompt(&task_description, &outcome, &episodes, is_retry);
+
+        // Call LLM using streaming pattern
+        let messages = vec![
+            ChatMessage::new(Role::System, REFLECTION_SYSTEM_PROMPT),
+            ChatMessage::new(Role::User, prompt_text),
+        ];
+
+        let task_id_str = task_id.to_string();
+        let mut full_response = String::new();
+
+        match self.gateway.chat(&self.id(), &task_id_str, &messages, &[]).await {
+            Ok(stream) => {
+                tokio::pin!(stream);
+                while let Some(event) = stream.next().await {
+                    match event {
+                        ChatEvent::TextDelta(text) => {
+                            full_response.push_str(&text);
+                        }
+                        ChatEvent::Done {
+                            input_tokens,
+                            output_tokens,
+                            ..
+                        } => {
+                            self.gateway
+                                .record_usage(&task_id_str, input_tokens, output_tokens)
+                                .await;
+                        }
+                        ChatEvent::Error(e) => {
+                            tracing::error!(error = %e, "LLM error during reflection");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "LLM call failed for reflection");
+                self.state = AgentState::Idle;
+                return Ok(vec![]);
+            }
+        }
+
+        // Parse the LLM response
+        let parsed = parse_reflection(&full_response);
+
+        // Build the episodic memory record
+        let episode_id = Ulid::new().to_string();
+        let episode = EpisodicMemory {
+            id: episode_id.clone(),
+            task_id: task_id.to_string(),
+            agent_id,
+            project_id,
+            outcome,
+            what_worked: parsed.what_worked,
+            what_failed: parsed.what_failed,
+            root_cause: parsed.root_cause,
+            strategy_for_next: parsed.strategy_for_next_attempt,
+            generalizable_lesson: parsed.generalizable_lesson,
+            tools_used,
+            skills_invoked,
+            duration_ms,
+            tokens_used,
+            consolidated: false,
+            created_at: Utc::now(),
+        };
+
+        // Store the episode
+        if let Err(e) = self.episodic.record(&episode).await {
+            tracing::error!(error = %e, "failed to store reflection episode");
+            self.state = AgentState::Idle;
+            return Ok(vec![]);
+        }
+
+        self.state = AgentState::Idle;
+
+        Ok(vec![Message::new(
+            self.id(),
+            AgentId::Conductor,
+            MessageKind::ReflectionComplete,
+            task_id,
+            MessagePayload::ReflectionComplete { episode_id },
+        )])
     }
 }
 
@@ -101,8 +257,6 @@ fn parse_reflection(text: &str) -> ParsedReflection {
 // ---------------------------------------------------------------------------
 // Outcome encoding / decoding
 // ---------------------------------------------------------------------------
-
-use swx_memory::Outcome;
 
 /// Encode an `Outcome` into a compact string representation for message
 /// payloads and prompt injection.
