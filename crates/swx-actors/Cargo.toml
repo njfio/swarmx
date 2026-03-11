@@ -7,6 +7,8 @@ edition.workspace = true
 swx-core = { path = "../swx-core" }
 swx-store = { path = "../swx-store" }
 swx-llm = { path = "../swx-llm" }
+swx-memory = { path = "../swx-memory" }
+swx-index = { path = "../swx-index" }
 swx-sandbox = { path = "../swx-sandbox" }
 swx-git = { path = "../swx-git" }
 tokio.workspace = true
