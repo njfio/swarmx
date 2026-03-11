@@ -10,6 +10,7 @@ members = [
     "crates/swx-intel",
     "crates/swx-lsp",
     "crates/swx-index",
+    "crates/swx-memory",
     "crates/swxd",
     "crates/swx",
 ]

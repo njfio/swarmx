@@ -1,0 +1,371 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tracing::{debug, warn};
+
+use crate::MemoryError;
+
+/// Metadata for a discoverable skill (Stage 1: Discovery).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillMeta {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub owner: String,
+    pub trigger: Option<String>,
+    pub version: u32,
+    pub path: PathBuf,
+    pub scripts: Vec<PathBuf>,
+    pub references: Vec<PathBuf>,
+    pub success_rate: Option<f32>,
+    pub invocation_count: u32,
+}
+
+/// YAML frontmatter from SKILL.md.
+#[derive(Debug, Deserialize)]
+struct SkillFrontmatter {
+    name: String,
+    description: String,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    trigger: Option<String>,
+    #[serde(default = "default_version")]
+    version: u32,
+}
+
+fn default_version() -> u32 { 1 }
+
+pub struct SkillRegistry {
+    skills: HashMap<String, SkillMeta>,
+}
+
+impl SkillRegistry {
+    /// Load skills from global and project skill directories.
+    /// Project skills override global skills with the same ID.
+    pub fn load(
+        global_path: &Path,
+        project_path: Option<&Path>,
+    ) -> Result<Self, MemoryError> {
+        let mut skills = HashMap::new();
+
+        // Load global skills first.
+        if global_path.is_dir() {
+            Self::load_from_dir(global_path, &mut skills)?;
+        }
+
+        // Project skills override global.
+        if let Some(pp) = project_path {
+            if pp.is_dir() {
+                Self::load_from_dir(pp, &mut skills)?;
+            }
+        }
+
+        debug!("loaded {} skills", skills.len());
+        Ok(Self { skills })
+    }
+
+    fn load_from_dir(
+        dir: &Path,
+        skills: &mut HashMap<String, SkillMeta>,
+    ) -> Result<(), MemoryError> {
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| MemoryError::SkillError(format!("failed to read {}: {e}", dir.display())))?;
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+
+            let skill_md = path.join("SKILL.md");
+            if !skill_md.exists() {
+                continue;
+            }
+
+            match Self::parse_skill_md(&skill_md) {
+                Ok(meta) => {
+                    debug!("loaded skill: {}", meta.id);
+                    skills.insert(meta.id.clone(), meta);
+                }
+                Err(e) => {
+                    warn!("failed to parse {}: {e}", skill_md.display());
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn parse_skill_md(path: &Path) -> Result<SkillMeta, MemoryError> {
+        let content = std::fs::read_to_string(path)
+            .map_err(|e| MemoryError::SkillError(format!("failed to read {}: {e}", path.display())))?;
+
+        // Extract YAML frontmatter between --- delimiters.
+        let frontmatter = Self::extract_frontmatter(&content)
+            .ok_or_else(|| MemoryError::SkillError(
+                format!("no YAML frontmatter in {}", path.display())
+            ))?;
+
+        let fm: SkillFrontmatter = serde_json::from_value(
+            serde_json::to_value(
+                Self::parse_simple_yaml(&frontmatter)
+            ).map_err(|e| MemoryError::SkillError(format!("frontmatter error: {e}")))?
+        ).map_err(|e| MemoryError::SkillError(format!("frontmatter parse error: {e}")))?;
+
+        // Skill ID is the directory name.
+        let skill_dir = path.parent().unwrap_or(Path::new("."));
+        let id = skill_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        // Scan scripts/ and references/ directories.
+        let scripts = Self::list_dir_entries(&skill_dir.join("scripts"));
+        let references = Self::list_dir_entries(&skill_dir.join("references"));
+
+        Ok(SkillMeta {
+            id,
+            name: fm.name,
+            description: fm.description,
+            owner: fm.owner.unwrap_or_else(|| "any".to_string()),
+            trigger: fm.trigger,
+            version: fm.version,
+            path: path.to_path_buf(),
+            scripts,
+            references,
+            success_rate: None,
+            invocation_count: 0,
+        })
+    }
+
+    fn list_dir_entries(dir: &Path) -> Vec<PathBuf> {
+        if !dir.is_dir() {
+            return Vec::new();
+        }
+        std::fs::read_dir(dir)
+            .ok()
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn extract_frontmatter(content: &str) -> Option<String> {
+        let content = content.trim();
+        if !content.starts_with("---") {
+            return None;
+        }
+        let rest = &content[3..];
+        let end = rest.find("---")?;
+        Some(rest[..end].trim().to_string())
+    }
+
+    fn parse_simple_yaml(yaml: &str) -> HashMap<String, serde_json::Value> {
+        let mut map = HashMap::new();
+        for line in yaml.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, val)) = line.split_once(':') {
+                let key = key.trim().to_string();
+                let val = val.trim();
+                // Try to parse as number first, then string.
+                if let Ok(n) = val.parse::<u64>() {
+                    map.insert(key, serde_json::Value::Number(n.into()));
+                } else {
+                    map.insert(key, serde_json::Value::String(val.to_string()));
+                }
+            }
+        }
+        map
+    }
+
+    pub fn all(&self) -> Vec<&SkillMeta> {
+        self.skills.values().collect()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&SkillMeta> {
+        self.skills.get(id)
+    }
+
+    pub fn for_agent(&self, agent_id: &str) -> Vec<&SkillMeta> {
+        self.skills.values()
+            .filter(|s| s.owner == agent_id || s.owner == "any")
+            .collect()
+    }
+
+    /// Load the full SKILL.md body (Stage 2: Activation).
+    pub fn load_body(&self, id: &str) -> Result<String, MemoryError> {
+        let meta = self.skills.get(id)
+            .ok_or_else(|| MemoryError::SkillError(format!("skill not found: {id}")))?;
+
+        let content = std::fs::read_to_string(&meta.path)
+            .map_err(|e| MemoryError::SkillError(format!("failed to read {}: {e}", meta.path.display())))?;
+
+        // Return everything after the closing --- of frontmatter.
+        if let Some(pos) = content.find("---") {
+            let rest = &content[pos + 3..];
+            if let Some(pos2) = rest.find("---") {
+                return Ok(rest[pos2 + 3..].trim().to_string());
+            }
+        }
+        Ok(content)
+    }
+
+    pub fn record_invocation(&mut self, id: &str, success: bool) {
+        if let Some(meta) = self.skills.get_mut(id) {
+            meta.invocation_count += 1;
+            let total = meta.invocation_count as f32;
+            let current_rate = meta.success_rate.unwrap_or(1.0);
+            let success_val = if success { 1.0 } else { 0.0 };
+            meta.success_rate = Some(current_rate + (success_val - current_rate) / total);
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.skills.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_skill_dir(parent: &Path, name: &str, frontmatter: &str, body: &str) {
+        let dir = parent.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let content = format!("---\n{frontmatter}\n---\n\n{body}");
+        std::fs::write(dir.join("SKILL.md"), content).unwrap();
+    }
+
+    #[test]
+    fn test_load_skills_from_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(
+            dir.path(), "code-verify",
+            "name: code-change-verification\ndescription: Run lint and test\nowner: tester\ntrigger: code_changed\nversion: 1",
+            "# Verification\nRun all checks.",
+        );
+        create_skill_dir(
+            dir.path(), "docs-sync",
+            "name: docs-sync\ndescription: Sync documentation\nowner: docs",
+            "# Docs Sync\nAudit docs.",
+        );
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        assert_eq!(registry.count(), 2);
+
+        let skill = registry.get("code-verify").unwrap();
+        assert_eq!(skill.name, "code-change-verification");
+        assert_eq!(skill.owner, "tester");
+        assert_eq!(skill.trigger.as_deref(), Some("code_changed"));
+        assert_eq!(skill.version, 1);
+    }
+
+    #[test]
+    fn test_project_skills_override_global() {
+        let global = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+
+        create_skill_dir(
+            global.path(), "code-verify",
+            "name: code-verify-global\ndescription: Global version\nowner: tester",
+            "Global body",
+        );
+        create_skill_dir(
+            project.path(), "code-verify",
+            "name: code-verify-project\ndescription: Project version\nowner: tester",
+            "Project body",
+        );
+
+        let registry = SkillRegistry::load(global.path(), Some(project.path())).unwrap();
+        assert_eq!(registry.count(), 1);
+        assert_eq!(registry.get("code-verify").unwrap().name, "code-verify-project");
+    }
+
+    #[test]
+    fn test_for_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(dir.path(), "s1", "name: s1\ndescription: d1\nowner: tester", "");
+        create_skill_dir(dir.path(), "s2", "name: s2\ndescription: d2\nowner: backend", "");
+        create_skill_dir(dir.path(), "s3", "name: s3\ndescription: d3\nowner: any", "");
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        let tester_skills = registry.for_agent("tester");
+        // s1 (owner=tester) + s3 (owner=any)
+        assert_eq!(tester_skills.len(), 2);
+    }
+
+    #[test]
+    fn test_load_body() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(dir.path(), "my-skill", "name: my-skill\ndescription: test", "This is the body content.");
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        let body = registry.load_body("my-skill").unwrap();
+        assert_eq!(body, "This is the body content.");
+    }
+
+    #[test]
+    fn test_record_invocation() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(dir.path(), "s1", "name: s1\ndescription: d\nowner: any", "");
+
+        let mut registry = SkillRegistry::load(dir.path(), None).unwrap();
+        assert_eq!(registry.get("s1").unwrap().invocation_count, 0);
+
+        registry.record_invocation("s1", true);
+        registry.record_invocation("s1", false);
+        registry.record_invocation("s1", true);
+
+        let meta = registry.get("s1").unwrap();
+        assert_eq!(meta.invocation_count, 3);
+        assert!(meta.success_rate.is_some());
+    }
+
+    #[test]
+    fn test_skip_dirs_without_skill_md() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("no-skill")).unwrap();
+        std::fs::write(dir.path().join("no-skill/README.md"), "not a skill").unwrap();
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        assert_eq!(registry.count(), 0);
+    }
+
+    #[test]
+    fn test_load_nonexistent_directory() {
+        let registry = SkillRegistry::load(Path::new("/nonexistent"), None).unwrap();
+        assert_eq!(registry.count(), 0);
+    }
+
+    #[test]
+    fn test_scripts_and_references_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("my-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "---\nname: my-skill\ndescription: test\nowner: any\n---\n\nBody.").unwrap();
+
+        // Create scripts/ and references/ dirs with files.
+        let scripts_dir = skill_dir.join("scripts");
+        std::fs::create_dir_all(&scripts_dir).unwrap();
+        std::fs::write(scripts_dir.join("run.sh"), "#!/bin/bash").unwrap();
+
+        let refs_dir = skill_dir.join("references");
+        std::fs::create_dir_all(&refs_dir).unwrap();
+        std::fs::write(refs_dir.join("spec.md"), "# Spec").unwrap();
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        let meta = registry.get("my-skill").unwrap();
+        assert_eq!(meta.scripts.len(), 1);
+        assert_eq!(meta.references.len(), 1);
+    }
+}
