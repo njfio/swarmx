@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use crate::provider::*;
+use crate::resilience::{CircuitBreaker, RateLimiter, RetryConfig, with_retry};
 use swx_core::agent::AgentId;
 
 /// Central LLM access point. Routes agents to providers, tracks tokens, enforces budgets.
+/// Includes retry, circuit breaker, and rate limiting per PRD §11.2/11.3.
 pub struct LlmGateway {
     providers: HashMap<String, Arc<dyn LlmProvider>>,
     model_routing: HashMap<String, String>, // agent_name -> model_id
@@ -15,6 +18,9 @@ pub struct LlmGateway {
     session_tokens: AtomicU64,
     session_budget: Option<u64>,
     task_budgets: RwLock<HashMap<String, (u64, u64)>>, // task_id -> (budget, used)
+    retry_config: RetryConfig,
+    circuit_breaker: Arc<CircuitBreaker>,
+    rate_limiter: Arc<RateLimiter>,
 }
 
 impl LlmGateway {
@@ -26,7 +32,17 @@ impl LlmGateway {
             session_tokens: AtomicU64::new(0),
             session_budget,
             task_budgets: RwLock::new(HashMap::new()),
+            retry_config: RetryConfig::default(),
+            // Circuit breaker: open after 3 consecutive failures, recover after 30s
+            circuit_breaker: Arc::new(CircuitBreaker::new(3, Duration::from_secs(30))),
+            // Rate limiter: max 10 concurrent requests, min 100ms between requests
+            rate_limiter: Arc::new(RateLimiter::new(10, Duration::from_millis(100))),
         }
+    }
+
+    /// Set custom retry configuration.
+    pub fn set_retry_config(&mut self, config: RetryConfig) {
+        self.retry_config = config;
     }
 
     pub fn add_provider(&mut self, name: &str, provider: Arc<dyn LlmProvider>) {
@@ -83,21 +99,50 @@ impl LlmGateway {
         }
 
         let model = self.model_for_agent(agent);
-        let config = ModelConfig {
+        let model_config = ModelConfig {
             model: model.clone(),
             ..Default::default()
         };
 
         // Find provider (for now, always use first available)
         let provider = self.providers.values().next()
-            .ok_or_else(|| anyhow::anyhow!("no LLM provider configured"))?;
+            .ok_or_else(|| anyhow::anyhow!("no LLM provider configured"))?
+            .clone();
 
         info!(agent = %agent, model = %model, task = %task_id, "LLM request");
 
-        let stream = provider.chat(messages, tools, &config).await?;
+        // Check circuit breaker
+        self.circuit_breaker
+            .allow_request()
+            .await
+            .map_err(|e| anyhow::anyhow!("circuit breaker: {}", e))?;
+
+        // Acquire rate limit permit
+        let _permit = self.rate_limiter.acquire().await;
+
+        // Clone refs for retry closure
+        let cb = self.circuit_breaker.clone();
+        let msgs = messages.to_vec();
+        let tool_defs = tools.to_vec();
+
+        let stream = with_retry(&self.retry_config, || {
+            let provider = provider.clone();
+            let model_config = model_config.clone();
+            let msgs = msgs.clone();
+            let tool_defs = tool_defs.clone();
+            async move {
+                provider.chat(&msgs, &tool_defs, &model_config).await
+            }
+        })
+        .await;
+
+        match &stream {
+            Ok(_) => cb.record_success().await,
+            Err(_) => cb.record_failure().await,
+        }
 
         // Token tracking is handled by the caller via record_usage() after stream completes.
-        Ok(stream)
+        stream
     }
 
     pub async fn record_usage(&self, task_id: &str, input_tokens: u64, output_tokens: u64) {
