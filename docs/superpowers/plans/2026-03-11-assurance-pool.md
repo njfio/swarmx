@@ -616,6 +616,12 @@ git commit -m "feat(conductor): parallel assurance response tracking with handle
 **Files:**
 - Create: `crates/swx-actors/tests/assurance_pipeline_test.rs`
 
+**Important patterns from existing integration tests (`planning_pipeline_test.rs`):**
+- `Task::new` takes 3 args: `(title: String, description: String, project: ProjectId)` — generates its own TaskId
+- Tasks must be pre-transitioned to `InProgress` before insertion (the Conductor expects tasks in `InProgress` for `handle_handoff` to transition to `InReview`)
+- Agent outbox messages MUST be forwarded back to the conductor inbox via a spawned loop
+- `MessagePayload::TaskAssign.worktree_path` is `Option<PathBuf>`, not `PathBuf`
+
 - [ ] **Step 1: Create integration test file**
 
 Create `crates/swx-actors/tests/assurance_pipeline_test.rs`:
@@ -624,11 +630,9 @@ Create `crates/swx-actors/tests/assurance_pipeline_test.rs`:
 //! Integration tests for the parallel assurance pipeline in the Conductor.
 //!
 //! Tests verify:
-//! 1. All registered assurance agents receive ReviewRequest after Gate 3
-//! 2. Gate 5 advances only after ALL agents approve
-//! 3. Single-agent backward compatibility (only Reviewer registered)
-//! 4. No assurance agents → direct Gate 5 advance
-//! 5. Defer clears assurance and advances Gate 5
+//! 1. All registered assurance agents receive ReviewRequest and Gate 5 advances after all approve
+//! 2. Single Reviewer backward compatibility
+//! 3. No assurance agents → direct Gate 5 advance
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -662,6 +666,16 @@ fn mock_gateway() -> Arc<LlmGateway> {
     Arc::new(gw)
 }
 
+/// Create a task pre-transitioned to InProgress, insert into store, return its id.
+fn create_in_progress_task(store_inner: &swx_store::db::Store) -> swx_core::id::TaskId {
+    let mut task = Task::new("Test task".into(), "Build something".into(), ProjectId::new());
+    let _ = task.transition(TaskState::Assigned);
+    let _ = task.transition(TaskState::InProgress);
+    let task_id = task.id;
+    store_inner.insert_task(&task).unwrap();
+    task_id
+}
+
 /// Stub assurance agent that always approves.
 struct StubApprovalAgent {
     id: AgentId,
@@ -691,76 +705,8 @@ impl Actor for StubApprovalAgent {
     }
 }
 
-/// Stub execution agent that produces a handoff with an artifact.
-struct StubExecutionAgent;
-
-#[async_trait::async_trait]
-impl Actor for StubExecutionAgent {
-    fn id(&self) -> AgentId {
-        AgentId::Backend
-    }
-
-    fn state(&self) -> AgentState {
-        AgentState::Idle
-    }
-
-    async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
-        Ok(vec![Message::new(
-            AgentId::Backend,
-            AgentId::Conductor,
-            MessageKind::Handoff,
-            msg.task_ref,
-            MessagePayload::Handoff(Handoff {
-                summary: "implemented the feature".into(),
-                artifacts: vec![Artifact {
-                    path: "src/lib.rs".into(),
-                    action: ArtifactAction::Created,
-                    checksum: Sha256("abc".into()),
-                    description: "impl".into(),
-                }],
-                limitations: vec![],
-                next_focus: vec![],
-                deviations: vec![],
-                verification_report: None,
-            }),
-        )])
-    }
-}
-
-/// Helper: create a task in the store and send a TaskAssign that routes to Backend.
-async fn setup_task_and_assign(
-    store: &SharedStore,
-    conductor_tx: &mpsc::Sender<Message>,
-) -> swx_core::id::TaskId {
-    let task_id = swx_core::id::TaskId::new();
-    let task = Task::new(task_id, ProjectId::new(), "Test task".into(), "Build something".into());
-    {
-        let s = store.lock().await;
-        s.insert_task(&task).unwrap();
-    }
-    // Send TaskAssign directly to conductor — this simulates the normal flow
-    // after TaskRouter has classified the task
-    let assign_msg = Message::new(
-        AgentId::Conductor,
-        AgentId::Backend,
-        MessageKind::TaskAssign,
-        task_id,
-        MessagePayload::TaskAssign {
-            description: "Build something".into(),
-            worktree_path: PathBuf::from("."),
-        },
-    );
-    conductor_tx.send(assign_msg).await.unwrap();
-    task_id
-}
-
-use std::path::PathBuf;
-
 /// Test 1: Multiple assurance agents all receive ReviewRequest and Gate 5 advances
 /// only after all approve.
-///
-/// Flow: Backend handoff → Gate 3 (skip, no verification.toml) → InReview
-///       → Fan-out to [Reviewer, Tester] → Both approve → Gate 5 → Merged
 #[tokio::test]
 async fn parallel_assurance_all_approve() {
     let store = test_store();
@@ -769,17 +715,11 @@ async fn parallel_assurance_all_approve() {
 
     let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
-    let (outbox_tx, _outbox_rx) = mpsc::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     let mut conductor = Conductor::new(
         conductor_rx, event_tx, store.clone(), gateway, config,
     );
-
-    // Register execution agent
-    conductor.register_agent(mailbox::spawn(
-        Box::new(StubExecutionAgent),
-        outbox_tx.clone(),
-    ));
 
     // Register TWO assurance agents
     conductor.register_agent(mailbox::spawn(
@@ -791,23 +731,26 @@ async fn parallel_assurance_all_approve() {
         outbox_tx.clone(),
     ));
 
+    // Create task in InProgress state
+    let task_id = {
+        let s = store.lock().await;
+        create_in_progress_task(&s)
+    };
+
+    // Forward outbox -> conductor inbox (CRITICAL: without this, agent responses are lost)
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
     // Start conductor
     tokio::spawn(async move { conductor.run().await });
 
-    // Create task and send assign
-    let task_id = swx_core::id::TaskId::new();
-    let task = Task::new(task_id, ProjectId::new(), "Test task".into(), "Build something".into());
-    {
-        let s = store.lock().await;
-        s.insert_task(&task).unwrap();
-    }
-
-    // Send a handoff directly from Backend (simulates execution agent completing)
+    // Send handoff from Backend (simulates execution agent completing)
     let handoff_msg = Message::new(
-        AgentId::Backend,
-        AgentId::Conductor,
-        MessageKind::Handoff,
-        task_id,
+        AgentId::Backend, AgentId::Conductor, MessageKind::Handoff, task_id,
         MessagePayload::Handoff(Handoff {
             summary: "implemented the feature".into(),
             artifacts: vec![Artifact {
@@ -816,16 +759,13 @@ async fn parallel_assurance_all_approve() {
                 checksum: Sha256("abc".into()),
                 description: "impl".into(),
             }],
-            limitations: vec![],
-            next_focus: vec![],
-            deviations: vec![],
+            limitations: vec![], next_focus: vec![], deviations: vec![],
             verification_report: None,
         }),
     );
     conductor_tx.send(handoff_msg).await.unwrap();
 
-    // Collect events — we expect Status messages from both assurance agents
-    // and eventually the task should reach Merged state
+    // Collect events — expect Status messages from both assurance agents
     let mut saw_reviewer_approved = false;
     let mut saw_tester_approved = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -835,20 +775,13 @@ async fn parallel_assurance_all_approve() {
             Ok(Ok(msg)) => {
                 if let MessagePayload::Status { ref state, .. } = msg.payload {
                     if state == "review_approved" {
-                        if msg.from == AgentId::Reviewer {
-                            saw_reviewer_approved = true;
-                        }
-                        if msg.from == AgentId::Tester {
-                            saw_tester_approved = true;
-                        }
+                        if msg.from == AgentId::Reviewer { saw_reviewer_approved = true; }
+                        if msg.from == AgentId::Tester { saw_tester_approved = true; }
                     }
                 }
-                if saw_reviewer_approved && saw_tester_approved {
-                    break;
-                }
+                if saw_reviewer_approved && saw_tester_approved { break; }
             }
-            Ok(Err(_)) => break,
-            Err(_) => break,
+            Ok(Err(_)) | Err(_) => break,
         }
     }
 
@@ -859,14 +792,10 @@ async fn parallel_assurance_all_approve() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let s = store.lock().await;
     let task = s.get_task(&task_id).unwrap();
-    assert!(
-        matches!(task.state, TaskState::Merged),
-        "Expected Merged state, got {:?}",
-        task.state
-    );
+    assert!(matches!(task.state, TaskState::Merged), "Expected Merged, got {:?}", task.state);
 }
 
-/// Test 2: Single Reviewer (backward compatibility) — same flow as before.
+/// Test 2: Single Reviewer (backward compatibility).
 #[tokio::test]
 async fn single_reviewer_backward_compatible() {
     let store = test_store();
@@ -875,29 +804,30 @@ async fn single_reviewer_backward_compatible() {
 
     let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
-    let (outbox_tx, _outbox_rx) = mpsc::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     let mut conductor = Conductor::new(
         conductor_rx, event_tx, store.clone(), gateway, config,
     );
 
     conductor.register_agent(mailbox::spawn(
-        Box::new(StubExecutionAgent),
-        outbox_tx.clone(),
-    ));
-    conductor.register_agent(mailbox::spawn(
         Box::new(StubApprovalAgent { id: AgentId::Reviewer }),
         outbox_tx.clone(),
     ));
 
-    tokio::spawn(async move { conductor.run().await });
-
-    let task_id = swx_core::id::TaskId::new();
-    let task = Task::new(task_id, ProjectId::new(), "Test".into(), "Do thing".into());
-    {
+    let task_id = {
         let s = store.lock().await;
-        s.insert_task(&task).unwrap();
-    }
+        create_in_progress_task(&s)
+    };
+
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    tokio::spawn(async move { conductor.run().await });
 
     let handoff_msg = Message::new(
         AgentId::Backend, AgentId::Conductor, MessageKind::Handoff, task_id,
@@ -915,7 +845,6 @@ async fn single_reviewer_backward_compatible() {
     );
     conductor_tx.send(handoff_msg).await.unwrap();
 
-    // Wait for approval event
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut saw_approved = false;
     loop {
@@ -933,7 +862,6 @@ async fn single_reviewer_backward_compatible() {
     }
 
     assert!(saw_approved, "Expected Reviewer approval");
-
     tokio::time::sleep(Duration::from_millis(200)).await;
     let s = store.lock().await;
     let task = s.get_task(&task_id).unwrap();
@@ -949,26 +877,27 @@ async fn no_assurance_agents_skips_review() {
 
     let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
     let (event_tx, _event_rx) = broadcast::channel::<Message>(64);
-    let (outbox_tx, _outbox_rx) = mpsc::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     let mut conductor = Conductor::new(
         conductor_rx, event_tx, store.clone(), gateway, config,
     );
 
-    // Register execution agent ONLY — no assurance agents
-    conductor.register_agent(mailbox::spawn(
-        Box::new(StubExecutionAgent),
-        outbox_tx.clone(),
-    ));
+    // No assurance agents registered
+
+    let task_id = {
+        let s = store.lock().await;
+        create_in_progress_task(&s)
+    };
+
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
 
     tokio::spawn(async move { conductor.run().await });
-
-    let task_id = swx_core::id::TaskId::new();
-    let task = Task::new(task_id, ProjectId::new(), "Test".into(), "Do thing".into());
-    {
-        let s = store.lock().await;
-        s.insert_task(&task).unwrap();
-    }
 
     let handoff_msg = Message::new(
         AgentId::Backend, AgentId::Conductor, MessageKind::Handoff, task_id,
