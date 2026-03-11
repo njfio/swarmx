@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 mod commands;
+pub mod output;
 
 pub mod pb {
     tonic::include_proto!("swx");
@@ -9,6 +10,10 @@ pub mod pb {
 #[derive(Parser)]
 #[command(name = "swx", about = "SwarmX CLI - AI agent swarm for code")]
 struct Cli {
+    /// Output as JSON
+    #[arg(long, global = true)]
+    json: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -34,6 +39,11 @@ enum Commands {
     Gate {
         #[command(subcommand)]
         action: GateAction,
+    },
+    /// List and inspect agents
+    Agent {
+        #[command(subcommand)]
+        action: AgentAction,
     },
 }
 
@@ -64,6 +74,28 @@ enum TaskAction {
         /// Task ID
         task_id: String,
     },
+    /// List all tasks
+    List {
+        /// Filter by state (e.g., in_progress, cancelled)
+        #[arg(long)]
+        state: Option<String>,
+    },
+    /// Cancel a running task
+    Cancel {
+        /// Task ID
+        task_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentAction {
+    /// List all registered agents
+    List,
+    /// Show agent details
+    Show {
+        /// Agent ID (e.g., backend, @frontend)
+        agent_id: String,
+    },
 }
 
 #[tokio::main]
@@ -73,25 +105,40 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    let format = output::OutputFormat::from_json_flag(cli.json);
 
     match cli.command {
         Commands::Daemon { action } => match action {
-            DaemonAction::Status => commands::daemon::status().await?,
+            DaemonAction::Status => commands::daemon::status(format).await?,
         },
         Commands::Task { action } => match action {
             TaskAction::Create { description } => {
-                commands::task::create(&description).await?;
+                commands::task::create(&description, format).await?;
             }
             TaskAction::Show { task_id } => {
-                commands::task::show(&task_id).await?;
+                commands::task::show(&task_id, format).await?;
+            }
+            TaskAction::List { state } => {
+                commands::task::list(state, format).await?;
+            }
+            TaskAction::Cancel { task_id } => {
+                commands::task::cancel(&task_id, format).await?;
             }
         },
         Commands::Watch { target } => {
-            commands::watch::watch(&target).await?;
+            commands::watch::watch(&target, format).await?;
         }
         Commands::Gate { action } => match action {
             GateAction::Status { task_id } => {
-                commands::gate::status(&task_id).await?;
+                commands::gate::status(&task_id, format).await?;
+            }
+        },
+        Commands::Agent { action } => match action {
+            AgentAction::List => {
+                commands::agent::list(format).await?;
+            }
+            AgentAction::Show { agent_id } => {
+                commands::agent::show(&agent_id, format).await?;
             }
         },
     }

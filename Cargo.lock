@@ -5525,6 +5525,7 @@ dependencies = [
  "clap",
  "prost 0.13.5",
  "protoc-bin-vendored",
+ "serde",
  "serde_json",
  "swx-core",
  "tokio",

@@ -30,7 +30,7 @@ use swx_core::agent::AgentId;
 use swx_core::config::{ConductorConfig, ProjectFile};
 use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
-use swx_core::task::Task;
+use swx_core::task::{Task, TaskState};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
 use swx_store::db::Store;
@@ -50,6 +50,7 @@ struct SwxService {
     store: SharedStore,
     start_time: Instant,
     gateway: Arc<LlmGateway>,
+    registered_agents: Arc<Vec<AgentId>>,
 }
 
 #[tonic::async_trait]
@@ -116,10 +117,40 @@ impl SwarmX for SwxService {
 
     async fn list_tasks(
         &self,
-        _request: Request<pb::ListTasksRequest>,
+        request: Request<pb::ListTasksRequest>,
     ) -> Result<Response<Self::ListTasksStream>, Status> {
-        let (tx, rx) = mpsc::channel(1);
-        drop(tx);
+        let req = request.into_inner();
+
+        let project = if let Some(ref pid) = req.project_id {
+            if pid.is_empty() {
+                None
+            } else {
+                Some(
+                    ProjectId::from_string(pid)
+                        .map_err(|e| Status::invalid_argument(format!("invalid project_id: {}", e)))?,
+                )
+            }
+        } else {
+            None
+        };
+
+        let state_filter: Option<String> = req.state_filter.filter(|s| !s.is_empty());
+
+        let tasks = {
+            let store = self.store.lock().await;
+            store
+                .list_tasks(project.as_ref(), state_filter.as_deref())
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?
+        };
+
+        let (tx, rx) = mpsc::channel(64);
+        tokio::spawn(async move {
+            for task in tasks {
+                if tx.send(Ok(task_to_proto(&task))).await.is_err() {
+                    break;
+                }
+            }
+        });
         Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
     }
 
@@ -169,9 +200,30 @@ impl SwarmX for SwxService {
 
     async fn cancel_task(
         &self,
-        _request: Request<pb::CancelTaskRequest>,
+        request: Request<pb::CancelTaskRequest>,
     ) -> Result<Response<pb::TaskResponse>, Status> {
-        Err(Status::unimplemented("cancel not yet implemented"))
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+
+        let store = self.store.lock().await;
+        let mut task = store
+            .get_task(&task_id)
+            .map_err(|_| Status::not_found("task not found"))?;
+
+        let current_state = format!("{:?}", task.state);
+        task.transition(TaskState::Cancelled).map_err(|_| {
+            Status::failed_precondition(format!(
+                "cannot cancel task in state {}",
+                current_state
+            ))
+        })?;
+
+        store
+            .update_task(&task)
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+
+        Ok(Response::new(task_to_proto(&task)))
     }
 
     async fn get_gate_status(
@@ -197,6 +249,21 @@ impl SwarmX for SwxService {
             task_id: req.task_id,
             gates,
         }))
+    }
+
+    async fn agent_list(
+        &self,
+        _request: Request<pb::Empty>,
+    ) -> Result<Response<pb::AgentListResponse>, Status> {
+        let agents = self
+            .registered_agents
+            .iter()
+            .map(|id| pb::AgentStatusEntry {
+                agent_id: id.to_string(),
+                pool: format!("{:?}", id.pool()).to_lowercase(),
+            })
+            .collect();
+        Ok(Response::new(pb::AgentListResponse { agents }))
     }
 }
 
@@ -339,6 +406,36 @@ async fn main() -> anyhow::Result<()> {
 
     info!("21 agents registered");
 
+    let registered_agents = Arc::new(vec![
+        // Orchestration
+        AgentId::Conductor,
+        // Planning
+        AgentId::Spec,
+        AgentId::Architect,
+        AgentId::Planner,
+        // Execution
+        AgentId::Backend,
+        AgentId::Frontend,
+        AgentId::Api,
+        AgentId::Data,
+        AgentId::Infra,
+        AgentId::Integrator,
+        // Specialist
+        AgentId::Refactor,
+        AgentId::Debug,
+        AgentId::Migrate,
+        AgentId::A11y,
+        AgentId::I18n,
+        // Assurance
+        AgentId::Tester,
+        AgentId::Reviewer,
+        AgentId::Security,
+        AgentId::Perf,
+        AgentId::Docs,
+        // Delivery
+        AgentId::Merger,
+    ]);
+
     tokio::spawn(async move {
         conductor.run().await;
     });
@@ -359,6 +456,7 @@ async fn main() -> anyhow::Result<()> {
         store: shared_store,
         start_time: Instant::now(),
         gateway,
+        registered_agents,
     };
 
     info!(addr = %addr, "gRPC server listening");

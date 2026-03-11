@@ -9,6 +9,7 @@ service SwarmX {
   rpc DaemonStatus(Empty) returns (DaemonStatusResponse);
   rpc CancelTask(CancelTaskRequest) returns (TaskResponse);
   rpc GetGateStatus(GetGateStatusRequest) returns (GateStatusResponse);
+  rpc AgentList(Empty) returns (AgentListResponse);
 }
 
 message Empty {}
@@ -82,4 +83,13 @@ message GateStatusEntry {
 message GateStatusResponse {
   string task_id = 1;
   repeated GateStatusEntry gates = 2;
+}
+
+message AgentStatusEntry {
+  string agent_id = 1;
+  string pool = 2;
+}
+
+message AgentListResponse {
+  repeated AgentStatusEntry agents = 1;
 }
