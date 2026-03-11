@@ -68,6 +68,58 @@ export interface TaskReport {
   }>;
 }
 
+export interface TaskDiff {
+  task_id: string;
+  branch: string | null;
+  diff: string;
+  stat: string;
+  files_changed: number;
+}
+
+export interface TaskGraphNode {
+  id: string;
+  title: string;
+  state: string;
+  agent: string | null;
+}
+
+export interface TaskGraphEdge {
+  from: string;
+  to: string;
+  kind: string;
+}
+
+export interface TaskGraph {
+  nodes: TaskGraphNode[];
+  edges: TaskGraphEdge[];
+}
+
+export interface BrowseEpisode {
+  id: string;
+  task_id: string;
+  agent_id: string;
+  project_id: string;
+  outcome: string;
+  what_worked: string[];
+  what_failed: string[];
+  root_cause: string | null;
+  strategy_for_next: string | null;
+  generalizable_lesson: string | null;
+  tools_used: string[];
+  skills_invoked: string[];
+  tokens_used: number;
+  duration_ms: number;
+  consolidated: boolean;
+  created_at: string;
+}
+
+export interface BrowseResponse {
+  episodes: BrowseEpisode[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export const api = {
   health: () => fetchJson<Health>('/health'),
   listTasks: (state?: string) => {
@@ -100,4 +152,26 @@ export const api = {
     fetchJson<{ success: boolean; message: string }>(`/evolutions/${id}/approve`, {
       method: 'POST',
     }),
+  getTaskDiff: (id: string) => fetchJson<TaskDiff>(`/tasks/${id}/diff`),
+  getTaskGraph: () => fetchJson<TaskGraph>('/tasks/graph'),
+  browseMemory: (params?: {
+    agent_id?: string;
+    project_id?: string;
+    outcome?: string;
+    after?: string;
+    before?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.agent_id) query.set('agent_id', params.agent_id);
+    if (params?.project_id) query.set('project_id', params.project_id);
+    if (params?.outcome) query.set('outcome', params.outcome);
+    if (params?.after) query.set('after', params.after);
+    if (params?.before) query.set('before', params.before);
+    if (params?.limit) query.set('limit', String(params.limit));
+    if (params?.offset) query.set('offset', String(params.offset));
+    const qs = query.toString();
+    return fetchJson<BrowseResponse>(`/memory/browse${qs ? `?${qs}` : ''}`);
+  },
 };
