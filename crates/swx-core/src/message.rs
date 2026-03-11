@@ -64,6 +64,7 @@ pub enum MessageKind {
     TreeSearchRequest,
     TreeSearchComplete,
     BranchComplete,
+    MergeRequest,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,6 +166,10 @@ pub enum MessagePayload {
         #[serde(default)]
         score: f64,
         summary: String,
+    },
+    MergeRequest {
+        branch: String,
+        target: String,
     },
 }
 
