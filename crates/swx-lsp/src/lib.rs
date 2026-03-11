@@ -1,4 +1,5 @@
 pub mod types;
+pub(crate) mod config;
 
 use std::path::PathBuf;
 
