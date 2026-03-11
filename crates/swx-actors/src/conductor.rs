@@ -120,10 +120,12 @@ impl Conductor {
             && self.agents.contains_key(&AgentId::Planner)
     }
 
-    /// Returns the list of registered execution agent IDs.
-    fn execution_agents(&self) -> Vec<AgentId> {
+    /// Returns the list of registered routable agent IDs (Execution + Specialist pools).
+    fn routable_agents(&self) -> Vec<AgentId> {
         self.agents.keys()
-            .filter(|id| matches!(id.pool(), swx_core::agent::AgentPool::Execution))
+            .filter(|id| matches!(id.pool(),
+                swx_core::agent::AgentPool::Execution | swx_core::agent::AgentPool::Specialist
+            ))
             .copied()
             .collect()
     }
@@ -285,7 +287,7 @@ impl Conductor {
         }
 
         // Classify via router
-        let available = self.execution_agents();
+        let available = self.routable_agents();
         let target = if available.is_empty() {
             AgentId::Backend
         } else {
@@ -586,15 +588,20 @@ impl Conductor {
                 "data" => AgentId::Data,
                 "infra" => AgentId::Infra,
                 "integrator" => AgentId::Integrator,
+                "refactor" => AgentId::Refactor,
+                "debug" => AgentId::Debug,
+                "migrate" => AgentId::Migrate,
+                "a11y" => AgentId::A11y,
+                "i18n" => AgentId::I18n,
                 _ => {
-                    let available = self.execution_agents();
+                    let available = self.routable_agents();
                     if available.is_empty() { AgentId::Backend } else {
                         self.router.classify(description, &available).await
                     }
                 }
             }
         } else {
-            let available = self.execution_agents();
+            let available = self.routable_agents();
             if available.is_empty() { AgentId::Backend } else {
                 self.router.classify(description, &available).await
             }
@@ -1561,6 +1568,34 @@ mod tests {
 
         drop(conductor_tx);
         let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn routable_agents_includes_specialist_pool() {
+        // Build a conductor with both Execution and Specialist agents registered
+        let store = test_store();
+        let gateway = mock_gateway();
+        let config = ConductorConfig::default();
+        let (_tx, rx) = tokio::sync::mpsc::channel::<Message>(1);
+        let (event_tx, _) = tokio::sync::broadcast::channel::<Message>(1);
+        let (outbox_tx, _outbox_rx) = tokio::sync::mpsc::channel::<Message>(1);
+
+        let mut conductor = Conductor::new(rx, event_tx, store, gateway, config);
+
+        // Register one Execution agent and one Specialist agent
+        conductor.register_agent(mailbox::spawn(
+            Box::new(StubAgent { id: AgentId::Backend }),
+            outbox_tx.clone(),
+        ));
+        conductor.register_agent(mailbox::spawn(
+            Box::new(StubAgent { id: AgentId::Refactor }),
+            outbox_tx.clone(),
+        ));
+
+        let routable = conductor.routable_agents();
+        assert!(routable.contains(&AgentId::Backend), "Execution agent should be routable");
+        assert!(routable.contains(&AgentId::Refactor), "Specialist agent should be routable");
+        assert_eq!(routable.len(), 2);
     }
 
 }

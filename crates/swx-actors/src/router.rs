@@ -78,24 +78,38 @@ impl TaskRouter {
 }
 
 /// Map a lowercase agent name string to an AgentId.
-/// Only execution agents are valid routing targets.
+/// Execution and specialist agents are valid routing targets.
 fn parse_agent_name(s: &str) -> Option<AgentId> {
     match s.trim().to_lowercase().as_str() {
         "frontend" | "@frontend" => Some(AgentId::Frontend),
         "backend" | "@backend" => Some(AgentId::Backend),
         "api" | "@api" => Some(AgentId::Api),
         "data" | "@data" => Some(AgentId::Data),
+        "infra" | "@infra" => Some(AgentId::Infra),
+        "integrator" | "@integrator" => Some(AgentId::Integrator),
+        "refactor" | "@refactor" => Some(AgentId::Refactor),
+        "debug" | "@debug" => Some(AgentId::Debug),
+        "migrate" | "@migrate" => Some(AgentId::Migrate),
+        "a11y" | "@a11y" => Some(AgentId::A11y),
+        "i18n" | "@i18n" => Some(AgentId::I18n),
         _ => None,
     }
 }
 
-/// Return the domain description for an execution agent (used in routing prompts).
+/// Return the domain description for a routable agent (used in routing prompts).
 fn agent_domain(id: &AgentId) -> Option<&'static str> {
     match id {
-        AgentId::Frontend => Some("UI components, layouts, styling, CSS, React, accessibility"),
+        AgentId::Frontend => Some("UI components, layouts, styling, CSS, React"),
         AgentId::Backend => Some("server logic, business rules, application code"),
         AgentId::Api => Some("REST/GraphQL endpoints, middleware, request validation, routing"),
-        AgentId::Data => Some("database models, migrations, queries, schema design"),
+        AgentId::Data => Some("database models, queries, schema design, ORM entities"),
+        AgentId::Infra => Some("Dockerfiles, CI/CD pipelines, deployment configs, infrastructure-as-code, containers"),
+        AgentId::Integrator => Some("third-party API integration, webhooks, OAuth, external service clients"),
+        AgentId::Refactor => Some("code restructuring, extract/rename/move operations, simplifying complex code"),
+        AgentId::Debug => Some("debugging failing tests, root cause analysis, error tracing, targeted bug fixes"),
+        AgentId::Migrate => Some("database schema migrations, API version migrations, data format transformations"),
+        AgentId::A11y => Some("accessibility audit, WCAG compliance, ARIA attributes, keyboard navigation"),
+        AgentId::I18n => Some("internationalization, string extraction, translation files, locale formatting"),
         _ => None,
     }
 }
@@ -106,7 +120,11 @@ mod tests {
     use swx_llm::mock::{MockProvider, MockResponse};
 
     fn available_agents() -> Vec<AgentId> {
-        vec![AgentId::Frontend, AgentId::Backend, AgentId::Api, AgentId::Data]
+        vec![
+            AgentId::Frontend, AgentId::Backend, AgentId::Api, AgentId::Data,
+            AgentId::Infra, AgentId::Integrator,
+            AgentId::Refactor, AgentId::Debug, AgentId::Migrate, AgentId::A11y, AgentId::I18n,
+        ]
     }
 
     fn mock_gateway_with_response(text: &str) -> Arc<LlmGateway> {
@@ -148,5 +166,17 @@ mod tests {
         let router = TaskRouter::new(gateway);
         let result = router.classify("Add REST endpoint", &available_agents()).await;
         assert_eq!(result, AgentId::Api);
+    }
+
+    #[test]
+    fn parse_agent_name_recognizes_new_agents() {
+        assert_eq!(parse_agent_name("infra"), Some(AgentId::Infra));
+        assert_eq!(parse_agent_name("@integrator"), Some(AgentId::Integrator));
+        assert_eq!(parse_agent_name("refactor"), Some(AgentId::Refactor));
+        assert_eq!(parse_agent_name("@debug"), Some(AgentId::Debug));
+        assert_eq!(parse_agent_name("migrate"), Some(AgentId::Migrate));
+        assert_eq!(parse_agent_name("a11y"), Some(AgentId::A11y));
+        assert_eq!(parse_agent_name("@i18n"), Some(AgentId::I18n));
+        assert_eq!(parse_agent_name("nonexistent"), None);
     }
 }

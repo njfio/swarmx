@@ -8,6 +8,20 @@ use swx_actors::agents::api::ApiAgent;
 use swx_actors::agents::data::DataAgent;
 use swx_actors::agents::reviewer::ReviewerAgent;
 use swx_actors::agents::resolver::ResolverAgent;
+use swx_actors::agents::infra::InfraAgent;
+use swx_actors::agents::integrator::IntegratorAgent;
+use swx_actors::agents::refactor::RefactorAgent;
+use swx_actors::agents::debug_agent::DebugAgent;
+use swx_actors::agents::migrate::MigrateAgent;
+use swx_actors::agents::a11y::A11yAgent;
+use swx_actors::agents::i18n::I18nAgent;
+use swx_actors::agents::spec::SpecAgent;
+use swx_actors::agents::architect::ArchitectAgent;
+use swx_actors::agents::planner::PlannerAgent;
+use swx_actors::agents::tester::TesterAgent;
+use swx_actors::agents::security::SecurityAgent;
+use swx_actors::agents::perf::PerfAgent;
+use swx_actors::agents::docs_agent::DocsAgent;
 use swx_actors::conductor::Conductor;
 use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
@@ -146,7 +160,7 @@ impl SwarmX for SwxService {
         Ok(Response::new(pb::DaemonStatusResponse {
             running: true,
             uptime_seconds: self.start_time.elapsed().as_secs(),
-            active_agents: 6,
+            active_agents: 20, // All execution, specialist, planning, assurance, and delivery agents
             active_tasks: 0,
             session_tokens: self.gateway.session_tokens_used(),
         }))
@@ -282,7 +296,43 @@ async fn main() -> anyhow::Result<()> {
     conductor.register_agent(mailbox::spawn(Box::new(reviewer), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(resolver), outbox_tx.clone()));
 
-    info!("6 agents registered");
+    // Execution agents
+    let infra = InfraAgent::new(gateway.clone());
+    let integrator = IntegratorAgent::new(gateway.clone());
+    conductor.register_agent(mailbox::spawn(Box::new(infra), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(integrator), outbox_tx.clone()));
+
+    // Specialist agents
+    let refactor = RefactorAgent::new(gateway.clone());
+    let debug_ag = DebugAgent::new(gateway.clone());
+    let migrate = MigrateAgent::new(gateway.clone());
+    let a11y = A11yAgent::new(gateway.clone());
+    let i18n = I18nAgent::new(gateway.clone());
+    conductor.register_agent(mailbox::spawn(Box::new(refactor), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(debug_ag), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(migrate), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(a11y), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(i18n), outbox_tx.clone()));
+
+    // Planning agents
+    let spec_agent = SpecAgent::new(gateway.clone());
+    let architect = ArchitectAgent::new(gateway.clone());
+    let planner = PlannerAgent::new(gateway.clone());
+    conductor.register_agent(mailbox::spawn(Box::new(spec_agent), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(architect), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(planner), outbox_tx.clone()));
+
+    // Assurance agents
+    let tester = TesterAgent::new(gateway.clone());
+    let security = SecurityAgent::new(gateway.clone());
+    let perf = PerfAgent::new(gateway.clone());
+    let docs = DocsAgent::new(gateway.clone());
+    conductor.register_agent(mailbox::spawn(Box::new(tester), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(security), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(perf), outbox_tx.clone()));
+    conductor.register_agent(mailbox::spawn(Box::new(docs), outbox_tx.clone()));
+
+    info!("20 agents registered");
 
     tokio::spawn(async move {
         conductor.run().await;
