@@ -86,6 +86,8 @@ pub struct EvolutionConfig {
     pub arbiter_approval_required: Vec<String>,
     #[serde(default = "default_rollback_threshold")]
     pub rollback_threshold: f64,
+    #[serde(default = "default_evolution_interval")]
+    pub evolution_interval: u32,
 }
 
 impl Default for EvolutionConfig {
@@ -94,12 +96,14 @@ impl Default for EvolutionConfig {
             auto_apply_enabled: default_true(),
             arbiter_approval_required: vec![],
             rollback_threshold: default_rollback_threshold(),
+            evolution_interval: default_evolution_interval(),
         }
     }
 }
 
 fn default_true() -> bool { true }
 fn default_rollback_threshold() -> f64 { 0.1 }
+fn default_evolution_interval() -> u32 { 10 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexerConfig {
@@ -249,5 +253,31 @@ max_amend_attempts = 5
         let toml_str = "";
         let project: ProjectFile = toml::from_str(toml_str).unwrap();
         assert_eq!(project.conductor.max_amend_attempts, 3);
+    }
+
+    #[test]
+    fn evolution_config_defaults() {
+        let config = EvolutionConfig::default();
+        assert!(config.auto_apply_enabled);
+        assert_eq!(config.evolution_interval, 10);
+        assert!((config.rollback_threshold - 0.1).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn evolution_config_from_toml() {
+        let toml_str = r#"
+[daemon]
+[llm]
+default_provider = "claude"
+default_model = "claude-opus-4-6"
+[sandbox]
+[evolution]
+auto_apply_enabled = false
+evolution_interval = 5
+rollback_threshold = 0.2
+"#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert!(!config.evolution.auto_apply_enabled);
+        assert_eq!(config.evolution.evolution_interval, 5);
     }
 }

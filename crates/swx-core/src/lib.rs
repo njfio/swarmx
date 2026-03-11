@@ -5,3 +5,4 @@ pub mod agent;
 pub mod artifact;
 pub mod config;
 pub mod gate;
+pub mod evolution;

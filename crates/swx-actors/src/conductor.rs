@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use swx_core::agent::AgentId;
-use swx_core::config::ConductorConfig;
+use swx_core::config::{ConductorConfig, EvolutionConfig};
 use swx_core::id::TaskId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
@@ -30,6 +30,10 @@ pub struct Conductor {
     handoff_summaries: HashMap<TaskId, String>,
     /// Optional memory store for injecting context into task descriptions.
     memory: Option<swx_memory::MemoryStore>,
+    /// Counter for tasks since last skill evolution trigger.
+    tasks_since_evolution: u32,
+    /// Evolution config (for interval).
+    evolution_config: EvolutionConfig,
 }
 
 impl Conductor {
@@ -53,12 +57,19 @@ impl Conductor {
             worktree_paths: HashMap::new(),
             handoff_summaries: HashMap::new(),
             memory: None,
+            tasks_since_evolution: 0,
+            evolution_config: EvolutionConfig::default(),
         }
     }
 
     /// Set the memory store for injecting context into task descriptions.
     pub fn set_memory_store(&mut self, memory: swx_memory::MemoryStore) {
         self.memory = Some(memory);
+    }
+
+    /// Set evolution config for periodic SkillEvolver triggering.
+    pub fn set_evolution_config(&mut self, config: EvolutionConfig) {
+        self.evolution_config = config;
     }
 
     pub fn register_agent(&mut self, handle: ActorHandle) {
@@ -109,6 +120,23 @@ impl Conductor {
                 }
                 MessageKind::ReflectionComplete => {
                     info!(from = %msg.from, task = %msg.task_ref, "reflection complete");
+                }
+                MessageKind::SkillEvolveRequest => {
+                    warn!("unexpected SkillEvolveRequest received by conductor");
+                }
+                MessageKind::SkillEvolveComplete => {
+                    if let MessagePayload::SkillEvolveComplete {
+                        evolutions_proposed,
+                        evolutions_applied,
+                    } = &msg.payload
+                    {
+                        info!(
+                            from = %msg.from,
+                            proposed = evolutions_proposed,
+                            applied = evolutions_applied,
+                            "skill evolution complete"
+                        );
+                    }
                 }
                 MessageKind::Escalation => {
                     warn!(from = %msg.from, task = %msg.task_ref, "escalation received");
@@ -372,6 +400,13 @@ impl Conductor {
 
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
+
+        // Check if it's time to trigger skill evolution
+        self.tasks_since_evolution += 1;
+        if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
+            self.tasks_since_evolution = 0;
+            self.send_skill_evolve_request(task).await;
+        }
     }
 
     /// Handle amend: re-send task to execution agent with feedback.
@@ -493,6 +528,13 @@ impl Conductor {
         // Reflection: terminal failure (escalated)
         self.send_reflection_request(&task, &format!("fail:{}:escalation", reason), false).await;
 
+        // Count terminal failures toward skill evolution trigger
+        self.tasks_since_evolution += 1;
+        if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
+            self.tasks_since_evolution = 0;
+            self.send_skill_evolve_request(&task).await;
+        }
+
         // Cleanup
         self.handoff_summaries.remove(&task_id);
     }
@@ -550,6 +592,26 @@ impl Conductor {
             },
         );
         // Broadcast to event bus for observability
+        let _ = self.event_tx.send(msg.clone());
+        self.route_to_agent(&msg).await;
+    }
+
+    /// Send a fire-and-forget SkillEvolveRequest to the SkillEvolver (if registered).
+    async fn send_skill_evolve_request(&self, task: &Task) {
+        if !self.agents.contains_key(&AgentId::SkillEvolver) {
+            return;
+        }
+
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::SkillEvolver,
+            MessageKind::SkillEvolveRequest,
+            task.id,
+            MessagePayload::SkillEvolveRequest {
+                trigger: "periodic".into(),
+                project_id: task.project.to_string(),
+            },
+        );
         let _ = self.event_tx.send(msg.clone());
         self.route_to_agent(&msg).await;
     }

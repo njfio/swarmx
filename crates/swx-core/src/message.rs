@@ -55,6 +55,8 @@ pub enum MessageKind {
     ReviewRequest,
     ReflectionRequest,
     ReflectionComplete,
+    SkillEvolveRequest,
+    SkillEvolveComplete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +103,16 @@ pub enum MessagePayload {
     },
     ReflectionComplete {
         episode_id: String,
+    },
+    SkillEvolveRequest {
+        trigger: String,
+        project_id: String,
+    },
+    SkillEvolveComplete {
+        #[serde(default)]
+        evolutions_proposed: u32,
+        #[serde(default)]
+        evolutions_applied: u32,
     },
 }
 
@@ -300,5 +312,57 @@ mod tests {
         let parsed: Message = serde_json::from_str(&json).unwrap();
         assert_eq!(msg.id, parsed.id);
         assert!(matches!(parsed.kind, MessageKind::ReflectionRequest));
+    }
+
+    #[test]
+    fn skill_evolve_request_payload_serde() {
+        let payload = MessagePayload::SkillEvolveRequest {
+            trigger: "periodic".into(),
+            project_id: "proj-1".into(),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"skill_evolve_request\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::SkillEvolveRequest { trigger, project_id } = parsed {
+            assert_eq!(trigger, "periodic");
+            assert_eq!(project_id, "proj-1");
+        } else {
+            panic!("expected SkillEvolveRequest payload");
+        }
+    }
+
+    #[test]
+    fn skill_evolve_complete_payload_serde() {
+        let payload = MessagePayload::SkillEvolveComplete {
+            evolutions_proposed: 3,
+            evolutions_applied: 1,
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"skill_evolve_complete\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::SkillEvolveComplete { evolutions_proposed, evolutions_applied } = parsed {
+            assert_eq!(evolutions_proposed, 3);
+            assert_eq!(evolutions_applied, 1);
+        } else {
+            panic!("expected SkillEvolveComplete payload");
+        }
+    }
+
+    #[test]
+    fn skill_evolve_request_message_roundtrip() {
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::SkillEvolver,
+            MessageKind::SkillEvolveRequest,
+            TaskId::new(),
+            MessagePayload::SkillEvolveRequest {
+                trigger: "pattern_detected".into(),
+                project_id: "proj-2".into(),
+            },
+        );
+        let json = serde_json::to_string(&msg).unwrap();
+        let parsed: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg.id, parsed.id);
+        assert!(matches!(parsed.kind, MessageKind::SkillEvolveRequest));
     }
 }
