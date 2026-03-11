@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -22,6 +22,11 @@ struct PlanningContext {
     worktree_path: Option<PathBuf>,
     spec_output: Option<String>,
     architecture_output: Option<String>,
+}
+
+/// Tracks which assurance agents have pending reviews for a task.
+struct AssuranceState {
+    pending: HashSet<AgentId>,
 }
 
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
@@ -49,6 +54,8 @@ pub struct Conductor {
     evolution_config: EvolutionConfig,
     /// Tasks currently in planning phase, with accumulated context.
     planning_state: HashMap<TaskId, PlanningContext>,
+    /// Tasks currently in assurance phase, tracking pending agent responses.
+    assurance_state: HashMap<TaskId, AssuranceState>,
     // NOTE: Full end-to-end branch routing (Handoff -> BranchComplete conversion) requires
     // branch-specific task IDs and a tree_search_tasks: HashMap<TaskId, String> mapping.
     // Currently, the SolutionTreeAgent dispatches all branches under the parent task ID,
@@ -82,6 +89,7 @@ impl Conductor {
             tasks_since_consolidation: 0,
             evolution_config: EvolutionConfig::default(),
             planning_state: HashMap::new(),
+            assurance_state: HashMap::new(),
         }
     }
 
@@ -412,23 +420,33 @@ impl Conductor {
             self.handoff_summaries.insert(task.id, h.summary.clone());
         }
 
-        // Send ReviewRequest to @reviewer
-        if self.agents.contains_key(&AgentId::Reviewer) {
-            let review_msg = Message::new(
-                AgentId::Conductor,
-                AgentId::Reviewer,
-                MessageKind::ReviewRequest,
-                task.id,
-                MessagePayload::ReviewRequest {
-                    description: task.description.clone(),
-                    handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
-                },
-            );
-            self.route_to_agent(&review_msg).await;
-        } else {
-            // No reviewer registered: skip review, go straight to Gate 5
-            info!(task = %task.id, "no reviewer registered, skipping review");
+        // Fan-out ReviewRequest to all registered assurance agents
+        let assurance_agents: HashSet<AgentId> = self.agents.keys()
+            .filter(|id| id.pool() == AgentPool::Assurance)
+            .copied()
+            .collect();
+
+        if assurance_agents.is_empty() {
+            info!(task = %task.id, "no assurance agents registered, skipping review");
             self.advance_through_gate5(&mut task).await;
+        } else {
+            info!(task = %task.id, count = assurance_agents.len(), "dispatching to assurance agents");
+            self.assurance_state.insert(task.id, AssuranceState {
+                pending: assurance_agents.clone(),
+            });
+            for agent_id in &assurance_agents {
+                let review_msg = Message::new(
+                    AgentId::Conductor,
+                    *agent_id,
+                    MessageKind::ReviewRequest,
+                    task.id,
+                    MessagePayload::ReviewRequest {
+                        description: task.description.clone(),
+                        handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
+                    },
+                );
+                self.route_to_agent(&review_msg).await;
+            }
         }
     }
 
@@ -601,14 +619,7 @@ impl Conductor {
     async fn handle_status(&mut self, msg: &Message) {
         if let MessagePayload::Status { ref state, ref detail } = msg.payload {
             match (msg.from, state.as_str()) {
-                (AgentId::Reviewer, "review_approved") => {
-                    info!(task = %msg.task_ref, "review approved");
-                    self.handle_review_approved(msg).await;
-                }
-                (AgentId::Reviewer, "review_error") => {
-                    warn!(task = %msg.task_ref, detail = ?detail, "review parse error, escalating");
-                    self.escalate_to_arbiter_hold(msg.task_ref, "review parse error").await;
-                }
+                // Resolver arms — exact match, must come before assurance guard
                 (AgentId::Resolver, "amend") => {
                     info!(task = %msg.task_ref, "resolver decided: amend");
                     self.handle_amend(msg).await;
@@ -617,9 +628,16 @@ impl Conductor {
                     info!(task = %msg.task_ref, "resolver decided: defer");
                     self.handle_defer(msg).await;
                 }
-                _ => {
-                    // Other status messages are broadcast-only (already handled above)
+                // Assurance agents — pool-based guard
+                (agent, "review_approved") if agent.pool() == AgentPool::Assurance => {
+                    info!(task = %msg.task_ref, agent = %agent, "assurance approved");
+                    self.handle_assurance_approved(msg.task_ref, agent).await;
                 }
+                (agent, "review_error") if agent.pool() == AgentPool::Assurance => {
+                    warn!(task = %msg.task_ref, agent = %agent, detail = ?detail, "assurance review parse error");
+                    self.handle_assurance_error(msg.task_ref, agent).await;
+                }
+                _ => {}
             }
         }
     }
@@ -637,15 +655,30 @@ impl Conductor {
         self.route_to_agent(&resolver_msg).await;
     }
 
-    /// Review approved: run Gate 5, advance to Merged.
-    async fn handle_review_approved(&mut self, msg: &Message) {
-        let task_id = msg.task_ref;
-        let mut task = match self.load_task(&task_id).await {
-            Some(t) => t,
-            None => return,
+    /// Handle approval from an assurance agent. When all pending agents have approved,
+    /// advance through Gate 5.
+    async fn handle_assurance_approved(&mut self, task_id: TaskId, agent_id: AgentId) {
+        let all_done = if let Some(state) = self.assurance_state.get_mut(&task_id) {
+            state.pending.remove(&agent_id);
+            state.pending.is_empty()
+        } else {
+            return;
         };
 
-        self.advance_through_gate5(&mut task).await;
+        if all_done {
+            self.assurance_state.remove(&task_id);
+            if let Some(mut task) = self.load_task(&task_id).await {
+                self.advance_through_gate5(&mut task).await;
+            }
+        }
+    }
+
+    /// Handle review parse error from an assurance agent.
+    async fn handle_assurance_error(&mut self, task_id: TaskId, agent_id: AgentId) {
+        if let Some(state) = self.assurance_state.get_mut(&task_id) {
+            state.pending.remove(&agent_id);
+        }
+        self.escalate_to_arbiter_hold(task_id, &format!("{:?} review parse error", agent_id)).await;
     }
 
     /// Run Gate 5 and advance task to Approved -> Merged.
@@ -673,6 +706,7 @@ impl Conductor {
 
         // Cleanup
         self.handoff_summaries.remove(&task.id);
+        self.assurance_state.remove(&task.id);
 
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
@@ -787,10 +821,13 @@ impl Conductor {
         }
     }
 
-    /// Handle defer: log deferral, run Gate 5 to advance.
+    /// Handle defer: log deferral, clear assurance state, run Gate 5 to advance.
     async fn handle_defer(&mut self, msg: &Message) {
         let task_id = msg.task_ref;
-        info!(task = %task_id, "deferring feedback, advancing to gate 5");
+        info!(task = %task_id, "deferring feedback, clearing assurance and advancing to gate 5");
+
+        // Clear all pending assurance for this task — defer means "proceed now"
+        self.assurance_state.remove(&task_id);
 
         let mut task = match self.load_task(&task_id).await {
             Some(t) => t,
@@ -851,6 +888,7 @@ impl Conductor {
 
         // Cleanup
         self.handoff_summaries.remove(&task_id);
+        self.assurance_state.remove(&task_id);
     }
 
     async fn load_task(&self, task_id: &TaskId) -> Option<Task> {
