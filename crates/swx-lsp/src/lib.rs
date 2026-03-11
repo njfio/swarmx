@@ -62,9 +62,8 @@ impl LspBridge {
 
     /// Return (or lazily start) the server for `lang`.
     ///
-    /// The outer map lock is held only long enough to check / insert the entry;
-    /// it is released before the returned `Arc<Mutex<LspServer>>` is used by
-    /// the caller.
+    /// Uses check-then-act with re-validation after re-acquiring the lock to
+    /// prevent TOCTOU races where concurrent callers could spawn duplicate servers.
     async fn ensure_server(&self, lang: Language) -> LspResult<Arc<Mutex<server::LspServer>>> {
         let canonical = config::canonical_language(lang);
         let config = config::config_for(canonical)
@@ -74,7 +73,6 @@ impl LspBridge {
         {
             let mut map = self.servers.lock().await;
             if let Some(arc) = map.get(&canonical) {
-                // Check liveness without holding the outer lock for long.
                 let alive = {
                     let mut srv = arc.lock().await;
                     srv.is_alive()
@@ -82,7 +80,6 @@ impl LspBridge {
                 if alive {
                     return Ok(Arc::clone(arc));
                 }
-                // Dead — remove so we can restart below.
                 map.remove(&canonical);
             }
         }
@@ -91,9 +88,29 @@ impl LspBridge {
         let new_server = server::LspServer::start(&config, &self.root).await?;
         let arc = Arc::new(Mutex::new(new_server));
 
-        // Insert under the map lock.
+        // Re-acquire lock and check again — another caller may have inserted
+        // a server while we were starting ours (TOCTOU prevention).
         {
             let mut map = self.servers.lock().await;
+            if let Some(existing) = map.get(&canonical) {
+                let alive = {
+                    let mut srv = existing.lock().await;
+                    srv.is_alive()
+                };
+                if alive {
+                    // Another caller won the race — use their server, drop ours.
+                    // Shut down the server we just started in the background.
+                    // We just created `arc` and hold the only reference.
+                    let orphan = Arc::try_unwrap(arc)
+                        .unwrap_or_else(|_| unreachable!("no other refs to newly created server"))
+                        .into_inner();
+                    tokio::spawn(async move {
+                        let _ = orphan.shutdown().await;
+                    });
+                    return Ok(Arc::clone(existing));
+                }
+                // The existing one is dead too — we'll replace it below.
+            }
             map.insert(canonical, Arc::clone(&arc));
         }
 
@@ -101,7 +118,7 @@ impl LspBridge {
     }
 
     /// Map a file path to a `Language` via its extension.
-    pub fn detect_language(&self, path: &Path) -> LspResult<Language> {
+    pub fn detect_language(path: &Path) -> LspResult<Language> {
         Language::from_extension(path)
             .ok_or_else(|| LspError::UnsupportedLanguage(path.to_path_buf()))
     }
@@ -110,17 +127,18 @@ impl LspBridge {
     pub async fn go_to_definition(
         &self,
         path: &Path,
-        line: u32,
-        col: u32,
+        line: usize,
+        col: usize,
     ) -> LspResult<Vec<LspLocation>> {
-        let lang = self.detect_language(path)?;
+        let abs_path = Self::canonicalize(path)?;
+        let lang = Self::detect_language(&abs_path)?;
         let arc = self.ensure_server(lang).await?;
 
-        let uri_str = path_to_uri_string(path)?;
+        let uri_str = path_to_uri_string(&abs_path)?;
 
         let result = {
             let mut srv = arc.lock().await;
-            srv.ensure_open(path).await?;
+            srv.ensure_open(&abs_path).await?;
             srv.request(
                 "textDocument/definition",
                 serde_json::json!({
@@ -138,18 +156,19 @@ impl LspBridge {
     pub async fn find_references(
         &self,
         path: &Path,
-        line: u32,
-        col: u32,
+        line: usize,
+        col: usize,
         include_declaration: bool,
     ) -> LspResult<Vec<LspLocation>> {
-        let lang = self.detect_language(path)?;
+        let abs_path = Self::canonicalize(path)?;
+        let lang = Self::detect_language(&abs_path)?;
         let arc = self.ensure_server(lang).await?;
 
-        let uri_str = path_to_uri_string(path)?;
+        let uri_str = path_to_uri_string(&abs_path)?;
 
         let result = {
             let mut srv = arc.lock().await;
-            srv.ensure_open(path).await?;
+            srv.ensure_open(&abs_path).await?;
             srv.request(
                 "textDocument/references",
                 serde_json::json!({
@@ -170,18 +189,19 @@ impl LspBridge {
     pub async fn rename(
         &self,
         path: &Path,
-        line: u32,
-        col: u32,
+        line: usize,
+        col: usize,
         new_name: &str,
     ) -> LspResult<Vec<LspTextEdit>> {
-        let lang = self.detect_language(path)?;
+        let abs_path = Self::canonicalize(path)?;
+        let lang = Self::detect_language(&abs_path)?;
         let arc = self.ensure_server(lang).await?;
 
-        let uri_str = path_to_uri_string(path)?;
+        let uri_str = path_to_uri_string(&abs_path)?;
 
         let result = {
             let mut srv = arc.lock().await;
-            srv.ensure_open(path).await?;
+            srv.ensure_open(&abs_path).await?;
             srv.request(
                 "textDocument/rename",
                 serde_json::json!({
@@ -201,12 +221,13 @@ impl LspBridge {
     /// Ensures the file is open, waits 500 ms for the server to publish
     /// diagnostics, then returns whatever has been buffered.
     pub async fn diagnostics(&self, path: &Path) -> LspResult<Vec<LspDiagnostic>> {
-        let lang = self.detect_language(path)?;
+        let abs_path = Self::canonicalize(path)?;
+        let lang = Self::detect_language(&abs_path)?;
         let arc = self.ensure_server(lang).await?;
 
         {
             let mut srv = arc.lock().await;
-            srv.ensure_open(path).await?;
+            srv.ensure_open(&abs_path).await?;
         }
 
         // Give the server time to publish diagnostics.
@@ -214,13 +235,22 @@ impl LspBridge {
 
         let diags = {
             let srv = arc.lock().await;
-            srv.get_diagnostics(path).await
+            srv.get_diagnostics(&abs_path).await
         };
 
         Ok(diags)
     }
 
+    /// Canonicalize a path to an absolute path, resolving symlinks and relative components.
+    fn canonicalize(path: &Path) -> LspResult<PathBuf> {
+        std::fs::canonicalize(path).map_err(LspError::Io)
+    }
+
     /// Shut down all running servers gracefully.
+    ///
+    /// If sole ownership can be obtained (`Arc::try_unwrap`), calls the
+    /// consuming `shutdown()`. Otherwise, sends shutdown/exit via the
+    /// transport directly through the shared lock.
     pub async fn shutdown(&self) {
         let servers: Vec<Arc<Mutex<server::LspServer>>> = {
             let mut map = self.servers.lock().await;
@@ -228,7 +258,6 @@ impl LspBridge {
         };
 
         for arc in servers {
-            // Try to take sole ownership so we can call the consuming `shutdown`.
             match Arc::try_unwrap(arc) {
                 Ok(mutex) => {
                     let srv = mutex.into_inner();
@@ -236,9 +265,16 @@ impl LspBridge {
                         tracing::warn!("error shutting down LSP server: {e}");
                     }
                 }
-                Err(_arc) => {
-                    // Someone else still holds a reference; skip graceful shutdown.
-                    tracing::warn!("could not take ownership of LspServer for shutdown — skipping");
+                Err(shared) => {
+                    // Another reference exists (likely an in-flight request).
+                    // Send shutdown + exit through the lock rather than skipping.
+                    let srv = shared.lock().await;
+                    if let Err(e) = srv.request("shutdown", serde_json::Value::Null).await {
+                        tracing::warn!("shutdown request via shared ref: {e}");
+                    }
+                    if let Err(e) = srv.transport.notify("exit", serde_json::json!({})).await {
+                        tracing::warn!("exit notification via shared ref: {e}");
+                    }
                 }
             }
         }
@@ -374,18 +410,16 @@ mod facade_tests {
 
     #[test]
     fn test_detect_language() {
-        let bridge = LspBridge::new(PathBuf::from("/tmp"));
-
         assert_eq!(
-            bridge.detect_language(Path::new("main.rs")).unwrap(),
+            LspBridge::detect_language(Path::new("main.rs")).unwrap(),
             Language::Rust
         );
         assert_eq!(
-            bridge.detect_language(Path::new("app.ts")).unwrap(),
+            LspBridge::detect_language(Path::new("app.ts")).unwrap(),
             Language::TypeScript
         );
-        assert!(bridge.detect_language(Path::new("image.png")).is_err());
-        assert!(bridge.detect_language(Path::new("no_extension")).is_err());
+        assert!(LspBridge::detect_language(Path::new("image.png")).is_err());
+        assert!(LspBridge::detect_language(Path::new("no_extension")).is_err());
     }
 
     // --- parse_locations ---

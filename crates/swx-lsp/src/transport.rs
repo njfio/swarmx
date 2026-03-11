@@ -176,22 +176,33 @@ impl Transport {
         pending.clear();
     }
 
+    /// Read headers until the blank line, extracting Content-Length.
+    ///
+    /// Returns:
+    /// - `Ok(Some(len))` — valid Content-Length header found
+    /// - `Ok(None)` — EOF (stream closed, server exited)
+    /// - `Err(MissingContentLength)` — headers present but no Content-Length
     async fn read_content_length<R: tokio::io::AsyncBufRead + Unpin>(
         reader: &mut R,
     ) -> Result<Option<usize>, std::io::Error> {
         let mut content_length: Option<usize> = None;
+        let mut saw_any_header = false;
 
         loop {
             let mut line = String::new();
             let bytes_read = reader.read_line(&mut line).await?;
             if bytes_read == 0 {
+                // True EOF — stream closed.
                 return Ok(None);
             }
 
             let trimmed = line.trim();
             if trimmed.is_empty() {
+                // End of headers.
                 break;
             }
+
+            saw_any_header = true;
 
             if let Some(value) = trimmed.strip_prefix("Content-Length: ") {
                 if let Ok(len) = value.parse::<usize>() {
@@ -200,7 +211,20 @@ impl Transport {
             }
         }
 
-        Ok(content_length)
+        match content_length {
+            Some(len) => Ok(Some(len)),
+            None if !saw_any_header => {
+                // Blank line with no preceding headers — treat as EOF.
+                Ok(None)
+            }
+            None => {
+                // Headers present but missing Content-Length — protocol error.
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "missing Content-Length header in LSP message",
+                ))
+            }
+        }
     }
 
     /// Handle publishDiagnostics notification.
@@ -268,6 +292,26 @@ mod tests {
     #[tokio::test]
     async fn test_content_length_eof() {
         let input = b"";
+        let mut reader = BufReader::new(&input[..]);
+        let len = Transport::read_content_length(&mut reader).await.unwrap();
+        assert_eq!(len, None);
+    }
+
+    #[tokio::test]
+    async fn test_content_length_missing_header() {
+        // Headers present but no Content-Length — should be an error, not None.
+        let input = b"Content-Type: application/json\r\n\r\n";
+        let mut reader = BufReader::new(&input[..]);
+        let result = Transport::read_content_length(&mut reader).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn test_content_length_blank_line_only() {
+        // Just a blank line with no headers — treat as EOF-like.
+        let input = b"\r\n";
         let mut reader = BufReader::new(&input[..]);
         let len = Transport::read_content_length(&mut reader).await.unwrap();
         assert_eq!(len, None);
