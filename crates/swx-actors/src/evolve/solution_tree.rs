@@ -189,6 +189,12 @@ impl SolutionTreeAgent {
 
         let branch_count = messages.len() as u32;
 
+        if branch_count == 0 {
+            tracing::warn!("all branch worktrees failed, aborting tree search");
+            self.state = AgentState::Idle;
+            return Ok(vec![complete_message(task_id, None, 0, 0, None)]);
+        }
+
         self.active_search = Some(ActiveSearch {
             tree_id,
             _task_id: task_id,
@@ -432,6 +438,14 @@ impl SolutionTreeAgent {
                 }
 
                 let branch_count = messages.len() as u32;
+                if branch_count == 0 {
+                    self.active_search = None;
+                    self.node_map.clear();
+                    self.state = AgentState::Idle;
+                    return Ok(vec![complete_message(
+                        task_id, None, nodes.len() as u32, current_depth + 1, None,
+                    )]);
+                }
                 if let Some(ref mut s) = self.active_search {
                     s.current_depth = new_depth;
                     s.pending_branches = branch_count;
