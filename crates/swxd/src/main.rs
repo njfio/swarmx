@@ -38,6 +38,8 @@ use tokio::sync::{broadcast, mpsc, Mutex};
 use tonic::{transport::Server, Request, Response, Status};
 use tracing::info;
 
+mod http;
+
 pub mod pb {
     tonic::include_proto!("swx");
 }
@@ -1004,23 +1006,54 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    let start_time = Instant::now();
+
+    // Shared state for HTTP API
+    let app_state = Arc::new(http::AppState {
+        conductor_tx: conductor_tx.clone(),
+        event_tx: event_tx.clone(),
+        store: shared_store.clone(),
+        start_time,
+        gateway: gateway.clone(),
+        registered_agents: registered_agents.clone(),
+        skill_registry: skill_registry.clone(),
+    });
+
     // gRPC server
-    let addr: SocketAddr = "127.0.0.1:50051".parse()?;
+    let grpc_addr: SocketAddr = "127.0.0.1:50051".parse()?;
     let service = SwxService {
         conductor_tx,
         event_rx: event_tx,
         store: shared_store,
-        start_time: Instant::now(),
+        start_time,
         gateway,
         registered_agents,
         skill_registry,
     };
 
-    info!(addr = %addr, "gRPC server listening");
-    Server::builder()
+    info!(addr = %grpc_addr, "gRPC server listening");
+    let grpc_server = Server::builder()
         .add_service(SwarmXServer::new(service))
-        .serve(addr)
-        .await?;
+        .serve(grpc_addr);
+
+    // HTTP server
+    let http_addr: SocketAddr = std::env::var("SWX_HTTP_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:3000".into())
+        .parse()?;
+    let http_router = http::router(app_state);
+    let http_listener = tokio::net::TcpListener::bind(http_addr).await?;
+    info!(addr = %http_addr, "HTTP server listening");
+    let http_server = axum::serve(http_listener, http_router);
+
+    // Run both servers concurrently
+    tokio::select! {
+        result = grpc_server => {
+            result?;
+        }
+        result = http_server => {
+            result?;
+        }
+    }
 
     Ok(())
 }

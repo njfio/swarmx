@@ -22,6 +22,10 @@ prost = "0.13"
 tokio-stream = "0.1"
 toml = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
+axum = { version = "0.8", features = ["json"] }
+tower-http = { version = "0.6", features = ["cors"] }
+futures = "0.3"
+async-stream = "0.3"
 
 [build-dependencies]
 tonic-build = "0.12"

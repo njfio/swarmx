@@ -1,0 +1,668 @@
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Json};
+use axum::routing::{get, post};
+use axum::Router;
+use futures::stream::Stream;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, mpsc, Mutex};
+use tower_http::cors::CorsLayer;
+use swx_core::agent::AgentId;
+use swx_core::id::{ProjectId, TaskId};
+use swx_core::message::{Message, MessageKind, MessagePayload};
+use swx_core::task::{Task, TaskState};
+use swx_llm::gateway::LlmGateway;
+use swx_store::db::Store;
+
+/// Shared application state for the HTTP API.
+#[allow(dead_code)]
+pub struct AppState {
+    pub conductor_tx: mpsc::Sender<Message>,
+    pub event_tx: broadcast::Sender<Message>,
+    pub store: Arc<Mutex<Store>>,
+    pub start_time: Instant,
+    pub gateway: Arc<LlmGateway>,
+    pub registered_agents: Arc<Vec<AgentId>>,
+    pub skill_registry: Arc<swx_memory::skills::SkillRegistry>,
+}
+
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        // Tasks
+        .route("/api/tasks", get(list_tasks).post(create_task))
+        .route("/api/tasks/{id}", get(get_task))
+        .route("/api/tasks/{id}/diff", get(get_task_diff))
+        .route("/api/tasks/{id}/report", get(get_task_report))
+        .route("/api/tasks/{id}/veto", post(veto_task))
+        .route("/api/tasks/{id}/approve", post(approve_task))
+        // Agents
+        .route("/api/agents", get(list_agents))
+        .route("/api/agents/{id}/metrics", get(agent_metrics))
+        // Memory
+        .route("/api/memory/search", get(memory_search))
+        // Skills
+        .route("/api/skills", get(list_skills))
+        // Evolutions
+        .route("/api/evolutions", get(list_evolutions))
+        .route("/api/evolutions/{id}/approve", post(approve_evolution))
+        // SSE
+        .route("/api/events", get(sse_events))
+        .route("/api/events/task/{id}", get(sse_task_events))
+        // Health
+        .route("/api/health", get(health))
+        .layer(CorsLayer::permissive())
+        .with_state(state)
+}
+
+// ── JSON response types ─────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct TaskJson {
+    id: String,
+    title: String,
+    description: String,
+    state: String,
+    agent: Option<String>,
+    tokens_used: u64,
+    created_at: String,
+    updated_at: String,
+}
+
+fn task_to_json(task: &Task) -> TaskJson {
+    TaskJson {
+        id: task.id.to_string(),
+        title: task.title.clone(),
+        description: task.description.clone(),
+        state: serde_json::to_string(&task.state).unwrap_or_default(),
+        agent: task.agent.map(|a| a.to_string()),
+        tokens_used: task.tokens_used,
+        created_at: task.created_at.to_rfc3339(),
+        updated_at: task.updated_at.to_rfc3339(),
+    }
+}
+
+#[derive(Serialize)]
+struct CreateTaskResponse {
+    task_id: String,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct CreateTaskRequest {
+    description: String,
+    title: Option<String>,
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListTasksQuery {
+    state: Option<String>,
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct VetoRequest {
+    reason: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AckJson {
+    success: bool,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct AgentJson {
+    agent_id: String,
+    pool: String,
+}
+
+#[derive(Serialize)]
+struct AgentMetricsJson {
+    agent_id: String,
+    tasks_completed: u64,
+    tokens_used: u64,
+}
+
+#[derive(Deserialize)]
+struct MemorySearchQuery {
+    q: String,
+    project_id: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct EpisodeJson {
+    id: String,
+    task_id: String,
+    agent_id: String,
+    outcome: String,
+    created_at: String,
+    generalizable_lesson: String,
+}
+
+#[derive(Serialize)]
+struct SkillJson {
+    id: String,
+    name: String,
+    description: String,
+    owner: String,
+    version: u32,
+    invocation_count: u32,
+}
+
+#[derive(Deserialize)]
+struct ListEvolutionsQuery {
+    status: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct EvolutionJson {
+    id: String,
+    kind: String,
+    target: String,
+    reason: String,
+    safety_tier: String,
+    status: String,
+    pre_score: f64,
+    post_score: Option<f64>,
+    created_at: String,
+    applied_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DiffJson {
+    task_id: String,
+    diff: String,
+}
+
+#[derive(Serialize)]
+struct ReportJson {
+    task_id: String,
+    messages: Vec<MessageJson>,
+}
+
+#[derive(Serialize)]
+struct MessageJson {
+    id: String,
+    from_agent: String,
+    to_agent: String,
+    kind: String,
+    payload: String,
+    timestamp: String,
+}
+
+#[derive(Serialize)]
+struct HealthJson {
+    running: bool,
+    uptime_seconds: u64,
+    active_agents: usize,
+}
+
+// ── Error handling ──────────────────────────────────────────────────
+
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> axum::response::Response {
+        let body = serde_json::json!({ "error": self.1 });
+        (self.0, Json(body)).into_response()
+    }
+}
+
+impl ApiError {
+    fn bad_request(msg: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, msg.into())
+    }
+    fn not_found(msg: impl Into<String>) -> Self {
+        Self(StatusCode::NOT_FOUND, msg.into())
+    }
+    fn conflict(msg: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, msg.into())
+    }
+    fn internal(msg: impl Into<String>) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, msg.into())
+    }
+}
+
+// ── Handlers ────────────────────────────────────────────────────────
+
+async fn health(State(state): State<Arc<AppState>>) -> Json<HealthJson> {
+    Json(HealthJson {
+        running: true,
+        uptime_seconds: state.start_time.elapsed().as_secs(),
+        active_agents: state.registered_agents.len(),
+    })
+}
+
+async fn list_tasks(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ListTasksQuery>,
+) -> Result<Json<Vec<TaskJson>>, ApiError> {
+    let project = match params.project_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(pid) => Some(
+            ProjectId::from_string(pid)
+                .map_err(|e| ApiError::bad_request(format!("invalid project_id: {e}")))?,
+        ),
+        None => None,
+    };
+
+    let state_filter = params.state.as_deref().filter(|s| !s.is_empty());
+
+    let store = state.store.lock().await;
+    let tasks = store
+        .list_tasks(project.as_ref(), state_filter)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    Ok(Json(tasks.iter().map(task_to_json).collect()))
+}
+
+async fn get_task(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<TaskJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let store = state.store.lock().await;
+    let task = store
+        .get_task(&task_id)
+        .map_err(|_| ApiError::not_found("task not found"))?;
+
+    Ok(Json(task_to_json(&task)))
+}
+
+async fn create_task(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateTaskRequest>,
+) -> Result<(StatusCode, Json<CreateTaskResponse>), ApiError> {
+    let project_id = match req.project_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(pid) => ProjectId::from_string(pid)
+            .map_err(|e| ApiError::bad_request(format!("invalid project_id: {e}")))?,
+        None => ProjectId::new(),
+    };
+
+    let title = req
+        .title
+        .unwrap_or_else(|| req.description.chars().take(60).collect());
+
+    let task = Task::new(title, req.description.clone(), project_id);
+    let task_id = task.id;
+
+    {
+        let store = state.store.lock().await;
+        store
+            .insert_task(&task)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    }
+
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        task_id,
+        MessagePayload::TaskAssign {
+            description: req.description,
+            worktree_path: None,
+        },
+    );
+    state
+        .conductor_tx
+        .send(msg)
+        .await
+        .map_err(|_| ApiError::internal("conductor channel closed"))?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateTaskResponse {
+            task_id: task_id.to_string(),
+            state: "created".into(),
+        }),
+    ))
+}
+
+async fn get_task_diff(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<DiffJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    // Verify task exists
+    let store = state.store.lock().await;
+    let _task = store
+        .get_task(&task_id)
+        .map_err(|_| ApiError::not_found("task not found"))?;
+
+    // Diff requires git worktree — stub for now, returns empty diff
+    Ok(Json(DiffJson {
+        task_id: id,
+        diff: String::new(),
+    }))
+}
+
+async fn get_task_report(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<ReportJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let store = state.store.lock().await;
+    let _task = store
+        .get_task(&task_id)
+        .map_err(|_| ApiError::not_found("task not found"))?;
+
+    let messages = store
+        .get_messages_for_task(&task_id)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let entries: Vec<MessageJson> = messages
+        .iter()
+        .map(|m| MessageJson {
+            id: m.id.to_string(),
+            from_agent: m.from.to_string(),
+            to_agent: m.to.to_string(),
+            kind: format!("{:?}", m.kind),
+            payload: serde_json::to_string(&m.payload).unwrap_or_default(),
+            timestamp: m.timestamp.to_rfc3339(),
+        })
+        .collect();
+
+    Ok(Json(ReportJson {
+        task_id: id,
+        messages: entries,
+    }))
+}
+
+async fn veto_task(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<VetoRequest>,
+) -> Result<Json<AckJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+    let reason = req.reason.unwrap_or_else(|| "vetoed by arbiter".into());
+
+    let mut task = {
+        let store = state.store.lock().await;
+        store
+            .get_task(&task_id)
+            .map_err(|_| ApiError::not_found("task not found"))?
+    };
+
+    task.transition(TaskState::ArbiterHold {
+        reason: reason.clone(),
+    })
+    .map_err(|_| ApiError::conflict(format!("cannot veto task in state {:?}", task.state)))?;
+
+    {
+        let store = state.store.lock().await;
+        store
+            .update_task(&task)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    }
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("task {task_id} placed on arbiter hold: {reason}"),
+    }))
+}
+
+async fn approve_task(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AckJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let mut task = {
+        let store = state.store.lock().await;
+        store
+            .get_task(&task_id)
+            .map_err(|_| ApiError::not_found("task not found"))?
+    };
+
+    task.transition(TaskState::Approved)
+        .map_err(|_| ApiError::conflict(format!("cannot approve task in state {:?}", task.state)))?;
+
+    {
+        let store = state.store.lock().await;
+        store
+            .update_task(&task)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    }
+
+    // Re-dispatch to conductor for merger flow
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        task.id,
+        MessagePayload::TaskAssign {
+            description: task.description.clone(),
+            worktree_path: None,
+        },
+    );
+    let _ = state.conductor_tx.send(msg).await;
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("task {task_id} approved"),
+    }))
+}
+
+async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>> {
+    let agents = state
+        .registered_agents
+        .iter()
+        .map(|id| AgentJson {
+            agent_id: id.to_string(),
+            pool: format!("{:?}", id.pool()).to_lowercase(),
+        })
+        .collect();
+    Json(agents)
+}
+
+async fn agent_metrics(
+    State(_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AgentMetricsJson>, ApiError> {
+    // Validate agent ID
+    let _agent_id = serde_json::from_str::<AgentId>(&format!("\"{id}\""))
+        .map_err(|e| ApiError::bad_request(format!("invalid agent_id: {e}")))?;
+
+    // Metrics are not yet tracked per-agent — return stub
+    Ok(Json(AgentMetricsJson {
+        agent_id: id,
+        tasks_completed: 0,
+        tokens_used: 0,
+    }))
+}
+
+async fn memory_search(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<MemorySearchQuery>,
+) -> Result<Json<Vec<EpisodeJson>>, ApiError> {
+    let limit = params.limit.unwrap_or(20);
+    let project_id = params
+        .project_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("*");
+
+    let episodic = swx_memory::EpisodicStore::new(state.store.clone())
+        .map_err(|e| ApiError::internal(format!("episodic store error: {e}")))?;
+
+    // Use recent episodes filtered by query terms in lesson text
+    let episodes = episodic
+        .recent("*", project_id, limit * 5)
+        .await
+        .map_err(|e| ApiError::internal(format!("episode query error: {e}")))?;
+
+    let query_lower = params.q.to_lowercase();
+    let results: Vec<EpisodeJson> = episodes
+        .iter()
+        .filter(|ep| {
+            ep.generalizable_lesson
+                .as_deref()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains(&query_lower)
+                || ep.agent_id.to_lowercase().contains(&query_lower)
+                || ep.task_id.to_lowercase().contains(&query_lower)
+        })
+        .take(limit)
+        .map(|ep| {
+            let outcome = match &ep.outcome {
+                swx_memory::Outcome::Pass => "pass".to_string(),
+                swx_memory::Outcome::Fail { reason, stage } => {
+                    format!("fail:{stage}:{reason}")
+                }
+            };
+            EpisodeJson {
+                id: ep.id.clone(),
+                task_id: ep.task_id.clone(),
+                agent_id: ep.agent_id.clone(),
+                outcome,
+                created_at: ep.created_at.to_rfc3339(),
+                generalizable_lesson: ep.generalizable_lesson.clone().unwrap_or_default(),
+            }
+        })
+        .collect();
+
+    Ok(Json(results))
+}
+
+async fn list_skills(State(state): State<Arc<AppState>>) -> Json<Vec<SkillJson>> {
+    let skills: Vec<SkillJson> = state
+        .skill_registry
+        .all()
+        .into_iter()
+        .map(|s| SkillJson {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            description: s.description.clone(),
+            owner: s.owner.clone(),
+            version: s.version,
+            invocation_count: s.invocation_count,
+        })
+        .collect();
+    Json(skills)
+}
+
+async fn list_evolutions(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ListEvolutionsQuery>,
+) -> Result<Json<Vec<EvolutionJson>>, ApiError> {
+    let limit = params.limit.unwrap_or(50);
+
+    let store = state.store.lock().await;
+    let rows = match params.status.as_deref().filter(|s| !s.is_empty()) {
+        Some(status) => store.list_evolutions_by_status(status, limit),
+        None => store.list_all_evolutions(limit),
+    }
+    .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let evolutions: Vec<EvolutionJson> = rows
+        .iter()
+        .map(|r| EvolutionJson {
+            id: r.id.clone(),
+            kind: r.kind.clone(),
+            target: r.target.clone(),
+            reason: r.reason.clone(),
+            safety_tier: r.safety_tier.clone(),
+            status: r.status.clone(),
+            pre_score: r.pre_score,
+            post_score: r.post_score,
+            created_at: r.created_at.clone(),
+            applied_at: r.applied_at.clone(),
+        })
+        .collect();
+
+    Ok(Json(evolutions))
+}
+
+async fn approve_evolution(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AckJson>, ApiError> {
+    let store = state.store.lock().await;
+    let row = store
+        .get_evolution(&id)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?
+        .ok_or_else(|| ApiError::not_found(format!("evolution '{id}' not found")))?;
+
+    if row.status != "proposed" {
+        return Err(ApiError::conflict(format!(
+            "cannot approve evolution in status '{}' (must be 'proposed')",
+            row.status
+        )));
+    }
+
+    let now = chrono::Utc::now().to_rfc3339();
+    store
+        .update_evolution_status(&id, "applied", None, Some(&now))
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("evolution {id} approved and applied"),
+    }))
+}
+
+// ── SSE endpoints ───────────────────────────────────────────────────
+
+async fn sse_events(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let mut rx = state.event_tx.subscribe();
+
+    let stream = async_stream::stream! {
+        while let Ok(msg) = rx.recv().await {
+            let data = serde_json::json!({
+                "agent_id": msg.from.to_string(),
+                "state": format!("{:?}", msg.kind),
+                "task_id": msg.task_ref.to_string(),
+                "timestamp": msg.timestamp.to_rfc3339(),
+            });
+            if let Ok(json) = serde_json::to_string(&data) {
+                yield Ok(Event::default().event("agent_status").data(json));
+            }
+        }
+    };
+
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn sse_task_events(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let mut rx = state.event_tx.subscribe();
+    let task_id = id;
+
+    let stream = async_stream::stream! {
+        while let Ok(msg) = rx.recv().await {
+            if msg.task_ref.to_string() == task_id {
+                let data = serde_json::json!({
+                    "agent_id": msg.from.to_string(),
+                    "state": format!("{:?}", msg.kind),
+                    "task_id": msg.task_ref.to_string(),
+                    "timestamp": msg.timestamp.to_rfc3339(),
+                });
+                if let Ok(json) = serde_json::to_string(&data) {
+                    yield Ok(Event::default().event("task_event").data(json));
+                }
+            }
+        }
+    };
+
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}

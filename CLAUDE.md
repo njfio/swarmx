@@ -82,6 +82,18 @@ cargo run -p swx-mcp
 
 # Run with custom gRPC address
 SWX_GRPC_ADDR=http://localhost:50051 cargo run -p swx-mcp
+
+# HTTP API (served alongside gRPC on port 3000 by default)
+# Override with SWX_HTTP_ADDR=127.0.0.1:8080
+curl http://localhost:3000/api/health
+curl http://localhost:3000/api/tasks
+curl http://localhost:3000/api/agents
+curl http://localhost:3000/api/skills
+curl http://localhost:3000/api/evolutions
+curl http://localhost:3000/api/memory/search?q=keyword
+curl -X POST http://localhost:3000/api/tasks -H 'Content-Type: application/json' -d '{"description":"my task"}'
+# SSE event stream
+curl http://localhost:3000/api/events
 ```
 
 ## Architecture
@@ -99,13 +111,14 @@ SwarmX is a Rust workspace with these crates:
 - **swx-memory** — Agent memory subsystem. `EpisodicStore` for task reflections (SQLite via swx-store), `SemanticStore` for generalized patterns (LanceDB vectors), `SkillRegistry` for filesystem-based skill loading. `Consolidator` groups similar episodes into semantic patterns via embedding similarity. `MemoryStore` facade provides unified `context_for_task()` retrieval. Depends on `swx-store` for SQLite and `swx-index` for `EmbeddingProvider`.
 - **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (Store-backed message router with gate pipeline, LLM-based TaskRouter, planning pipeline, reviewer/amend cycle, reflection dispatch, memory context injection), `GateKeeper` service, `TaskRouter` (LLM classification), agent implementations (Backend, Frontend, Api, Data, Reviewer, Resolver). **Planning module**: `SpecAgent` (@spec — produces structured requirements spec), `ArchitectAgent` (@architect — produces system design with risk register), `PlannerAgent` (@planner — decomposes design into sub-tasks dispatched to execution agents). Pipeline is `SpecAgent → Gate 1 (spec structure) → ArchitectAgent → Gate 2 (architecture + no unmitigated high risks) → PlannerAgent → sub-task dispatch`. Enabled by `planning_enabled: bool` in `ConductorConfig` (default: `false`). Planning agents use read-only tools via `build_planning_tools()` (read_file, list_files, search_files). **Assurance module**: `TesterAgent` (@tester — test coverage evaluation), `SecurityAgent` (@security — security vulnerability review), `PerfAgent` (@perf — performance concern review), `DocsAgent` (@docs — documentation completeness review). Together with the existing `ReviewerAgent` (@reviewer), these form the Assurance Pool. After Gate 3 passes, the Conductor fans out `ReviewRequest` to all registered assurance agents in parallel and advances Gate 5 only when all approve. **Execution completion**: `InfraAgent` (@infra — Dockerfiles, CI/CD, IaC), `IntegratorAgent` (@integrator — third-party API integration, webhooks). Together with Backend, Frontend, Api, Data, these form the complete Execution Pool. **Specialist agents**: `RefactorAgent` (@refactor — code restructuring), `DebugAgent` (@debug — root cause analysis), `MigrateAgent` (@migrate — schema/API migrations), `A11yAgent` (@a11y — accessibility), `I18nAgent` (@i18n — internationalization). Specialist agents use the same execution pattern (AgentRunner + tools) and are always-registered. The Conductor's `routable_agents()` method includes both Execution and Specialist pools for TaskRouter classification. **Delivery module**: `MergerAgent` (@merger — performs deterministic squash-merge of task branch into target after Gate 5; responds with merge_complete, merge_conflict, or merge_error; registered alongside `ResolverAgent` in the Delivery pool). **Evolve module**: `ReflectionAgent` (post-task self-critique via Reflexion pattern, fires on Gate 3 failure, amend cycle, and terminal state), `SkillEvolver` (periodic skill improvement — analyzes episodic failure patterns, proposes delta edits to SKILL.md files, auto-applies safe changes), `ScaffoldEvolver` (periodic systemic improvement — analyzes non-skill failures across agents, proposes edits to agent prompts, tool definitions, and workflow configs in scaffolds/). `ConsolidationAgent` (periodic memory consolidation — clusters episodic memories into semantic patterns, merges duplicates, archives old episodes, exports markdown). `SolutionTreeAgent` (AIDE-pattern tree search — parallel multi-branch solution exploration via git worktrees, verification scoring, winner selection). **Tools module**: `Tool` trait, `ToolRegistry`, `AgentRunner` (multi-turn LLM tool-use loop), `Sandbox` (path-scoped security), 9 built-in tools (read_file, write_file, edit_file, list_files, search_files, run_command, git_status, git_diff, git_commit); `build_planning_tools()` constructs the read-only subset (read_file, list_files, search_files) used by planning agents.
 - **swx-mcp** — MCP server for IDE integration. Exposes SwarmX functionality as MCP tools (swx_task, swx_status, swx_intervene, swx_review, swx_memory_search, swx_veto) and resources (swx://tasks, swx://agents, swx://skills, swx://evolution, swx://memory/{project}). Connects to swxd via gRPC, serves MCP protocol over stdio using rmcp. Designed for Claude Code, Cursor, and other MCP-capable editors.
-- **swxd** — Daemon binary. Boots actor system, gRPC server (tonic), SQLite store at `~/.swx/swx.db`.
+- **swxd** — Daemon binary. Boots actor system, gRPC server (tonic, port 50051), HTTP/SSE API (axum, port 3000), SQLite store at `~/.swx/swx.db`. HTTP API serves 15 REST endpoints + 2 SSE streams for dashboard integration.
 - **swx** — CLI binary (clap). Connects to swxd via gRPC.
 
 ### Message Flow
 
 ```
-CLI (swx) / MCP (swx-mcp) → gRPC → swxd → Conductor → TaskRouter → Agent → LlmGateway → Claude API
+CLI (swx) / MCP (swx-mcp) → gRPC ─┐
+Dashboard → HTTP/SSE ─────────────┤→ swxd → Conductor → TaskRouter → Agent → LlmGateway → Claude API
                                ↑              |
                                +→ [Gate 3 pass] Assurance Pool (Reviewer, Tester, Security, Perf, Docs) → all approve → Gate 5
                                |
