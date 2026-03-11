@@ -133,6 +133,7 @@ impl Chunker {
     }
 
     /// Split an oversized symbol at inner symbol boundaries.
+    #[allow(clippy::too_many_arguments)]
     fn split_at_inner_symbols(
         &self,
         path: &Path,
@@ -199,6 +200,7 @@ impl Chunker {
     }
 
     /// Split a line range into chunks of at most `max_tokens`.
+    #[allow(clippy::too_many_arguments)]
     fn split_lines_into_chunks(
         &self,
         path: &Path,

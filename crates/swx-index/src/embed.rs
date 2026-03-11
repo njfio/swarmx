@@ -132,7 +132,7 @@ impl VoyageProvider {
             "input_type": input_type,
         });
 
-        let mut last_err = None;
+        let mut _last_err = None;
         for attempt in 0..MAX_RETRIES {
             if attempt > 0 {
                 let delay = Duration::from_secs(1 << attempt);
@@ -156,11 +156,11 @@ impl VoyageProvider {
                     }
                     let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
-                    last_err = Some(format!("HTTP {status}: {text}"));
+                    _last_err = Some(format!("HTTP {status}: {text}"));
                     warn!("Voyage API error (attempt {attempt}): HTTP {status}");
                 }
                 Err(e) => {
-                    last_err = Some(e.to_string());
+                    _last_err = Some(e.to_string());
                     warn!("Voyage API request failed (attempt {attempt}): {e}");
                 }
             }

@@ -92,7 +92,7 @@ impl<'a> SearchEngine<'a> {
 
         symbols.into_iter()
             .filter(|s| {
-                language_filter.map_or(true, |lang| s.language == lang)
+                language_filter.is_none_or(|lang| s.language == lang)
             })
             .take(top_k)
             .map(|s| SearchResult {
@@ -167,6 +167,7 @@ mod tests {
     }
 
     /// A provider that always fails — used to test keyword fallback.
+    #[allow(dead_code)]
     struct FailingProvider;
 
     #[async_trait::async_trait]
