@@ -109,6 +109,95 @@ pub fn check_gate2(summary: &str) -> Result<(), String> {
     }
 }
 
+/// A single sub-task parsed from a planner agent output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubTaskDef {
+    pub description: String,
+    pub agent_hint: Option<String>,
+    pub files: Vec<String>,
+}
+
+/// Parse sub-tasks from a planner agent summary.
+///
+/// Scans for `### N.` headers (where N is a digit) to delimit sub-tasks.
+/// Extracts `Agent:` and `Files:` lines; skips all other lines.
+/// Fallback: if no headers found and input is non-empty, returns a single
+/// `SubTaskDef` with the entire summary as `description`.
+pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
+    if summary.is_empty() {
+        return Vec::new();
+    }
+
+    // Check whether any `### N.` header exists.
+    let has_headers = summary
+        .lines()
+        .any(|l| l.trim_start().starts_with("### ") && {
+            let after = l.trim_start().trim_start_matches("### ");
+            after.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                && after.chars().nth(1) == Some('.')
+        });
+
+    if !has_headers {
+        return vec![SubTaskDef {
+            description: summary.to_string(),
+            agent_hint: None,
+            files: Vec::new(),
+        }];
+    }
+
+    let mut tasks: Vec<SubTaskDef> = Vec::new();
+    let mut current: Option<SubTaskDef> = None;
+
+    for line in summary.lines() {
+        let trimmed = line.trim_start();
+        // Detect `### N.` header
+        if trimmed.starts_with("### ") {
+            let after = trimmed.trim_start_matches("### ");
+            let is_numbered = after.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                && after.chars().nth(1) == Some('.');
+            if is_numbered {
+                // Push previous task if any
+                if let Some(prev) = current.take() {
+                    tasks.push(prev);
+                }
+                // Description is everything after "N. "
+                let description = if let Some(pos) = after.find(". ") {
+                    after[pos + 2..].trim().to_string()
+                } else {
+                    after.to_string()
+                };
+                current = Some(SubTaskDef {
+                    description,
+                    agent_hint: None,
+                    files: Vec::new(),
+                });
+                continue;
+            }
+        }
+
+        if let Some(ref mut task) = current {
+            let trimmed_line = line.trim();
+            if let Some(rest) = trimmed_line.strip_prefix("Agent:") {
+                task.agent_hint = Some(rest.trim().to_lowercase());
+            } else if let Some(rest) = trimmed_line.strip_prefix("Files:") {
+                task.files = rest
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            // Dependencies and all other lines are ignored
+        }
+    }
+
+    // Push the last in-progress task
+    if let Some(last) = current {
+        tasks.push(last);
+    }
+
+    tasks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,5 +359,73 @@ POST /api/login → { token: string }
 - [high] SQL injection: mitigation via parameterized queries
 ";
         assert_eq!(check_gate2(arch), Ok(()));
+    }
+
+    #[test]
+    fn parse_well_formed_sub_tasks() {
+        let input = "\
+### 1. Set up database schema
+Agent: @data
+Files: migrations/001_init.sql, src/schema.rs
+Dependencies: none
+
+### 2. Implement REST endpoints
+Agent: @backend
+Files: src/routes.rs, src/handlers.rs
+Dependencies: 1
+";
+        let tasks = parse_sub_tasks(input);
+        assert_eq!(tasks.len(), 2);
+
+        assert_eq!(tasks[0].description, "Set up database schema");
+        assert_eq!(tasks[0].agent_hint, Some("@data".to_string()));
+        assert_eq!(
+            tasks[0].files,
+            vec!["migrations/001_init.sql", "src/schema.rs"]
+        );
+
+        assert_eq!(tasks[1].description, "Implement REST endpoints");
+        assert_eq!(tasks[1].agent_hint, Some("@backend".to_string()));
+        assert_eq!(
+            tasks[1].files,
+            vec!["src/routes.rs", "src/handlers.rs"]
+        );
+    }
+
+    #[test]
+    fn parse_sub_tasks_fallback_no_headers() {
+        let input = "Build the login feature with OAuth2 support.";
+        let tasks = parse_sub_tasks(input);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].description, input);
+        assert_eq!(tasks[0].agent_hint, None);
+        assert!(tasks[0].files.is_empty());
+    }
+
+    #[test]
+    fn parse_sub_tasks_empty_input() {
+        let tasks = parse_sub_tasks("");
+        assert!(tasks.is_empty());
+    }
+
+    #[test]
+    fn parse_sub_tasks_missing_agent_line() {
+        let input = "\
+### 1. Write unit tests
+Files: tests/unit.rs
+Dependencies: none
+
+### 2. Write integration tests
+Agent: @tester
+Files: tests/integration.rs
+";
+        let tasks = parse_sub_tasks(input);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].description, "Write unit tests");
+        assert_eq!(tasks[0].agent_hint, None);
+        assert_eq!(tasks[0].files, vec!["tests/unit.rs"]);
+
+        assert_eq!(tasks[1].description, "Write integration tests");
+        assert_eq!(tasks[1].agent_hint, Some("@tester".to_string()));
     }
 }
