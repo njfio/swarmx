@@ -1630,6 +1630,174 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gate5_routes_to_merger() {
+        use std::time::Duration;
+
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (conductor_tx, conductor_rx) = mpsc::channel(64);
+        let (event_tx, _event_rx) = broadcast::channel(64);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel(64);
+
+        let mut conductor = Conductor::new(
+            conductor_rx, event_tx, store.clone(), gateway, ConductorConfig::default(),
+        );
+
+        // Register stub execution agent
+        conductor.register_agent(mailbox::spawn(
+            Box::new(StubAgent { id: AgentId::Backend }), outbox_tx.clone(),
+        ));
+
+        // Register stub reviewer that approves
+        struct ApproveReviewer2;
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for ApproveReviewer2 {
+            fn id(&self) -> AgentId { AgentId::Reviewer }
+            async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+                Ok(vec![Message::new(
+                    AgentId::Reviewer, AgentId::Conductor, MessageKind::Status, msg.task_ref,
+                    MessagePayload::Status { state: "review_approved".into(), detail: Some("ok".into()) },
+                )])
+            }
+            fn state(&self) -> AgentState { AgentState::Idle }
+        }
+        conductor.register_agent(mailbox::spawn(Box::new(ApproveReviewer2), outbox_tx.clone()));
+
+        // Register stub reflection
+        struct StubReflection2;
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for StubReflection2 {
+            fn id(&self) -> AgentId { AgentId::Reflection }
+            async fn handle(&mut self, _msg: Message) -> anyhow::Result<Vec<Message>> { Ok(vec![]) }
+            fn state(&self) -> AgentState { AgentState::Idle }
+        }
+        conductor.register_agent(mailbox::spawn(Box::new(StubReflection2), outbox_tx.clone()));
+
+        // Register stub resolver
+        struct DeferResolver2;
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for DeferResolver2 {
+            fn id(&self) -> AgentId { AgentId::Resolver }
+            async fn handle(&mut self, _msg: Message) -> anyhow::Result<Vec<Message>> { Ok(vec![]) }
+            fn state(&self) -> AgentState { AgentState::Idle }
+        }
+        conductor.register_agent(mailbox::spawn(Box::new(DeferResolver2), outbox_tx.clone()));
+
+        // Register stub merger that responds with merge_complete
+        struct StubMerger;
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for StubMerger {
+            fn id(&self) -> AgentId { AgentId::Merger }
+            async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+                // Verify we received a MergeRequest
+                assert!(matches!(msg.kind, MessageKind::MergeRequest));
+                Ok(vec![Message::new(
+                    AgentId::Merger, AgentId::Conductor, MessageKind::Status, msg.task_ref,
+                    MessagePayload::Status { state: "merge_complete".into(), detail: Some("abc123".into()) },
+                )])
+            }
+            fn state(&self) -> AgentState { AgentState::Idle }
+        }
+        conductor.register_agent(mailbox::spawn(Box::new(StubMerger), outbox_tx.clone()));
+
+        // Forward outbox -> conductor
+        let conductor_tx_clone = conductor_tx.clone();
+        tokio::spawn(async move {
+            while let Some(msg) = outbox_rx.recv().await {
+                let _ = conductor_tx_clone.send(msg).await;
+            }
+        });
+
+        let conductor_handle = tokio::spawn(async move { conductor.run().await; });
+
+        // Insert task in InProgress
+        let task = insert_in_progress_task(&store).await;
+        let task_id = task.id;
+
+        // Send Handoff to trigger Gate 3 → assurance → Gate 5 → MergeRequest → merge_complete → Merged
+        let handoff_msg = Message::new(
+            AgentId::Backend, AgentId::Conductor, MessageKind::Handoff, task_id,
+            MessagePayload::Handoff(Handoff {
+                summary: "done".into(),
+                artifacts: vec![Artifact {
+                    path: "src/lib.rs".into(), action: ArtifactAction::Created,
+                    checksum: Sha256("abc".into()), description: "impl".into(),
+                }],
+                limitations: vec![], next_focus: vec![], deviations: vec![],
+                verification_report: None,
+            }),
+        );
+        conductor_tx.send(handoff_msg).await.unwrap();
+
+        // Poll store for Merged state
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut reached_merged = false;
+        while std::time::Instant::now() < deadline {
+            let s = store.lock().await;
+            if let Ok(t) = s.get_task(&task_id) {
+                if matches!(t.state, TaskState::Merged) {
+                    reached_merged = true;
+                    break;
+                }
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(reached_merged, "expected task to reach Merged via @merger after Gate 5");
+
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn gate5_without_merger_falls_back() {
+        use std::time::Duration;
+
+        // Uses setup_conductor_with_agents which does NOT register a merger
+        let (conductor_handle, conductor_tx, _event_rx, store) =
+            setup_conductor_with_agents(ConductorConfig::default()).await;
+
+        let task = insert_in_progress_task(&store).await;
+        let task_id = task.id;
+
+        // Send Handoff to trigger Gate 3 → assurance → Gate 5 → direct Merged (no merger)
+        let handoff_msg = Message::new(
+            AgentId::Backend, AgentId::Conductor, MessageKind::Handoff, task_id,
+            MessagePayload::Handoff(Handoff {
+                summary: "done".into(),
+                artifacts: vec![Artifact {
+                    path: "src/lib.rs".into(), action: ArtifactAction::Created,
+                    checksum: Sha256("abc".into()), description: "impl".into(),
+                }],
+                limitations: vec![], next_focus: vec![], deviations: vec![],
+                verification_report: None,
+            }),
+        );
+        conductor_tx.send(handoff_msg).await.unwrap();
+
+        // Poll store for Merged state (should reach it via direct transition)
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut reached_merged = false;
+        while std::time::Instant::now() < deadline {
+            let s = store.lock().await;
+            if let Ok(t) = s.get_task(&task_id) {
+                if matches!(t.state, TaskState::Merged) {
+                    reached_merged = true;
+                    break;
+                }
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(reached_merged, "expected task to reach Merged via direct transition (no @merger)");
+
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
     async fn routable_agents_includes_specialist_pool() {
         // Build a conductor with both Execution and Specialist agents registered
         let store = test_store();

@@ -589,4 +589,21 @@ mod tests {
             panic!("expected BranchComplete payload");
         }
     }
+
+    #[test]
+    fn merge_request_payload_serde() {
+        let payload = MessagePayload::MergeRequest {
+            branch: "task/01JARXYZ-add-auth".into(),
+            target: "develop".into(),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"merge_request\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::MergeRequest { branch, target } = parsed {
+            assert_eq!(branch, "task/01JARXYZ-add-auth");
+            assert_eq!(target, "develop");
+        } else {
+            panic!("expected MergeRequest payload");
+        }
+    }
 }
