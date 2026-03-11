@@ -106,6 +106,26 @@ impl Store {
             .collect();
         Ok(tasks)
     }
+
+    /// List tasks in non-terminal states that need recovery after a crash.
+    /// Terminal states: Closed, Cancelled, Verified, Merged.
+    /// Returns tasks in: Created, Assigned, InProgress, InReview, Approved,
+    /// Blocked, Escalated, ArbiterHold, Amending, Reverting.
+    pub fn list_recoverable_tasks(&self) -> StoreResult<Vec<Task>> {
+        let sql = "SELECT data FROM tasks ORDER BY created_at ASC";
+
+        let mut stmt = self.conn.prepare(sql)?;
+        let tasks: Vec<Task> = stmt
+            .query_map([], |row| {
+                let data: String = row.get(0)?;
+                Ok(data)
+            })?
+            .filter_map(|r| r.ok())
+            .filter_map(|data| serde_json::from_str::<Task>(&data).ok())
+            .filter(|task| !task.state.is_terminal())
+            .collect();
+        Ok(tasks)
+    }
 }
 
 #[cfg(test)]
