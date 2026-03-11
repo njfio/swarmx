@@ -10,6 +10,11 @@ service SwarmX {
   rpc CancelTask(CancelTaskRequest) returns (TaskResponse);
   rpc GetGateStatus(GetGateStatusRequest) returns (GateStatusResponse);
   rpc AgentList(Empty) returns (AgentListResponse);
+  rpc PauseTask(PauseTaskRequest) returns (AckResponse);
+  rpc ResumeTask(ResumeTaskRequest) returns (AckResponse);
+  rpc ReassignTask(ReassignTaskRequest) returns (AckResponse);
+  rpc VetoTask(VetoTaskRequest) returns (AckResponse);
+  rpc LiftVeto(LiftVetoRequest) returns (AckResponse);
 }
 
 message Empty {}
@@ -92,4 +97,20 @@ message AgentStatusEntry {
 
 message AgentListResponse {
   repeated AgentStatusEntry agents = 1;
+}
+
+message PauseTaskRequest { string task_id = 1; }
+message ResumeTaskRequest { string task_id = 1; }
+message ReassignTaskRequest {
+  string task_id = 1;
+  string agent_id = 2;
+}
+message VetoTaskRequest {
+  string task_id = 1;
+  optional string reason = 2;
+}
+message LiftVetoRequest { string task_id = 1; }
+message AckResponse {
+  bool success = 1;
+  string message = 2;
 }
