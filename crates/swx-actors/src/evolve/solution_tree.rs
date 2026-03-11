@@ -219,6 +219,12 @@ impl SolutionTreeAgent {
             _ => return Ok(vec![]),
         };
 
+        // Validate node belongs to active search
+        if !self.node_map.contains_key(&node_id) {
+            tracing::warn!(node = %node_id, "received BranchComplete for unknown node");
+            return Ok(vec![]);
+        }
+
         let task_id = msg.task_ref;
         let now = Utc::now().to_rfc3339();
 

@@ -38,6 +38,11 @@ pub struct Conductor {
     tasks_since_consolidation: u32,
     /// Evolution config (for interval).
     evolution_config: EvolutionConfig,
+    // NOTE: Full end-to-end branch routing (Handoff -> BranchComplete conversion) requires
+    // branch-specific task IDs and a tree_search_tasks: HashMap<TaskId, String> mapping.
+    // Currently, the SolutionTreeAgent dispatches all branches under the parent task ID,
+    // and branch completions are sent as direct BranchComplete messages (tested in integration).
+    // This routing bridge will be added when branch task creation is implemented.
 }
 
 impl Conductor {
@@ -762,12 +767,34 @@ impl Conductor {
             );
 
             if winner_node_id.is_some() {
-                // Winner found — resume normal flow: task goes to InReview
+                // Winner found — resume normal flow: send to review
                 let mut task = match self.load_task(&msg.task_ref).await {
                     Some(t) => t,
                     None => return,
                 };
-                self.advance_through_gate5(&mut task).await;
+                // Transition to InReview and send to Reviewer (same as post-Gate-3 flow)
+                if let Err(e) = task.transition(TaskState::InReview) {
+                    error!(task = %msg.task_ref, error = %e, "failed to transition winner to InReview");
+                    return;
+                }
+                self.update_task_in_store(&task).await;
+
+                if self.agents.contains_key(&AgentId::Reviewer) {
+                    let review_msg = Message::new(
+                        AgentId::Conductor,
+                        AgentId::Reviewer,
+                        MessageKind::ReviewRequest,
+                        task.id,
+                        MessagePayload::ReviewRequest {
+                            description: task.description.clone(),
+                            handoff_summary: format!("Tree search winner (score: {:?})", winner_score),
+                        },
+                    );
+                    self.route_to_agent(&review_msg).await;
+                } else {
+                    // No reviewer registered: skip review, go to Gate 5
+                    self.advance_through_gate5(&mut task).await;
+                }
             } else {
                 // No winner — transition directly to ArbiterHold
                 // (don't use escalate_to_arbiter_hold which would re-trigger tree search)
