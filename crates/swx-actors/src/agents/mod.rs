@@ -1,4 +1,5 @@
 pub mod api;
+pub mod architect;
 pub mod backend;
 pub mod data;
 pub mod frontend;
