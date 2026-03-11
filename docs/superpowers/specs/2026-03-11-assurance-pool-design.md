@@ -173,48 +173,83 @@ Use 'major' for undocumented public APIs, 'minor' for missing inline comments.
 
 ### 4.1 New State
 
+Defined at the top of `conductor.rs` alongside `PlanningContext`:
+
 ```rust
+use std::collections::HashSet;  // Add to existing imports
+
 struct AssuranceState {
     pending: HashSet<AgentId>,
 }
 
-// Added to Conductor:
+// Added to Conductor struct:
 assurance_state: HashMap<TaskId, AssuranceState>,
 ```
 
 ### 4.2 Modified handle_handoff
 
-After Gate 3 passes (lines 415-432 in current code):
+Replace the existing Reviewer-specific fan-out block (the `if self.agents.contains_key(&AgentId::Reviewer)` block and its `else`) with:
 
-**Before:** Send ReviewRequest only to `AgentId::Reviewer` if registered; skip review if not.
-
-**After:**
 1. Collect all registered assurance agents: filter `self.agents` keys where `agent_id.pool() == AgentPool::Assurance`
 2. If none registered → skip review, advance Gate 5 directly (existing behavior)
-3. If some registered → create `AssuranceState { pending: assurance_agents }`, insert into `assurance_state`
-4. Send `ReviewRequest` to each registered assurance agent
+3. If some registered → create `AssuranceState { pending: assurance_agents.clone() }`, insert into `assurance_state`
+4. Send `ReviewRequest` to each registered assurance agent in a loop
+
+The `task.transition(InReview)`, `update_task_in_store`, and `handoff_summaries.insert` lines above the fan-out remain unchanged.
 
 ### 4.3 Modified handle_status
 
-**Before:** Only matches `(AgentId::Reviewer, "review_approved")`.
+**Before:** Only matches `(AgentId::Reviewer, "review_approved")` and `(AgentId::Reviewer, "review_error")`.
 
-**After:** Match `(agent, "review_approved")` where `agent.pool() == AgentPool::Assurance`. Call a new `handle_assurance_approved(task_id, agent_id)` method:
+**After:** Restructure the match to use guards. The Resolver arms (`amend`, `defer`) must remain as exact matches ABOVE the assurance guard to prevent them being caught. Delete the old `handle_review_approved` method entirely — it is replaced by `handle_assurance_approved`.
+
+```rust
+match (msg.from, state.as_str()) {
+    // Resolver arms — exact match, must come first
+    (AgentId::Resolver, "amend") => { ... }
+    (AgentId::Resolver, "defer") => { ... }
+    // Assurance arms — pool-based guard
+    (agent, "review_approved") if agent.pool() == AgentPool::Assurance => {
+        self.handle_assurance_approved(msg.task_ref, agent).await;
+    }
+    (agent, "review_error") if agent.pool() == AgentPool::Assurance => {
+        self.handle_assurance_error(msg.task_ref, agent).await;
+    }
+    _ => {}
+}
+```
+
+New `handle_assurance_approved` method (avoids borrow-checker issues by checking-then-removing rather than get_mut-then-remove):
 
 ```rust
 async fn handle_assurance_approved(&mut self, task_id: TaskId, agent_id: AgentId) {
-    if let Some(state) = self.assurance_state.get_mut(&task_id) {
+    // Check and update pending set
+    let all_done = if let Some(state) = self.assurance_state.get_mut(&task_id) {
         state.pending.remove(&agent_id);
-        if state.pending.is_empty() {
-            self.assurance_state.remove(&task_id);
-            if let Some(mut task) = self.load_task(&task_id).await {
-                self.advance_through_gate5(&mut task).await;
-            }
+        state.pending.is_empty()
+    } else {
+        return;
+    };
+
+    if all_done {
+        self.assurance_state.remove(&task_id);
+        if let Some(mut task) = self.load_task(&task_id).await {
+            self.advance_through_gate5(&mut task).await;
         }
     }
 }
 ```
 
-Also handle `"review_error"` from any assurance agent (escalate to ArbiterHold, remove from pending).
+New `handle_assurance_error` method:
+```rust
+async fn handle_assurance_error(&mut self, task_id: TaskId, agent_id: AgentId) {
+    // Remove from pending and escalate
+    if let Some(state) = self.assurance_state.get_mut(&task_id) {
+        state.pending.remove(&agent_id);
+    }
+    self.escalate_to_arbiter_hold(task_id, &format!("{:?} review parse error", agent_id)).await;
+}
+```
 
 ### 4.4 Modified handle_defer
 
@@ -233,11 +268,13 @@ async fn handle_defer(&mut self, msg: &Message) {
 }
 ```
 
-This is simpler than tracking individual deferrals — a defer means "move forward now."
+**Defer policy:** A defer is interpreted as "stop all assurance, proceed now." This means if SecurityAgent raised a blocker but TesterAgent hasn't responded yet, a defer on the security feedback drops the in-flight tester review. This is intentional — the Resolver (which uses LLM judgment) decided to proceed, and waiting for remaining agents is unnecessary. In-flight assurance agents will complete and their responses will be silently ignored (no matching `assurance_state` entry). This avoids complex per-agent defer tracking while keeping the defer semantics simple and predictable.
 
-### 4.5 Cleanup in advance_through_gate5
+### 4.5 Cleanup in advance_through_gate5 and escalate_to_arbiter_hold
 
-Add `self.assurance_state.remove(&task.id)` alongside the existing `self.handoff_summaries.remove(&task.id)` to ensure cleanup on completion.
+Add `self.assurance_state.remove(&task.id)` in TWO places:
+1. In `advance_through_gate5` alongside the existing `self.handoff_summaries.remove(&task.id)`
+2. In `escalate_to_arbiter_hold` alongside the existing `self.handoff_summaries.remove(&task.id)` — to clean up assurance state when a task is escalated (e.g., from `review_error`)
 
 ## 5. Testing Strategy
 
