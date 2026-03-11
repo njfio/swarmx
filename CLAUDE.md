@@ -51,6 +51,11 @@ cargo run -p swx -- intervene resume <task-id>
 cargo run -p swx -- intervene reassign <task-id> backend
 cargo run -p swx -- veto hold <task-id> --reason "needs review"
 cargo run -p swx -- veto lift <task-id>
+cargo run -p swx -- skill list
+cargo run -p swx -- skill list --agent tester
+cargo run -p swx -- skill show <skill-id>
+cargo run -p swx -- memory show
+cargo run -p swx -- memory show --agent backend --limit 10
 
 # JSON output (works with any command)
 cargo run -p swx -- --json task list
