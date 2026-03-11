@@ -8,6 +8,8 @@ use swx_llm::provider::{ChatEvent, ChatMessage, Role, StopReason, ToolCall};
 use tokio_stream::StreamExt;
 use tracing::{error, info, warn};
 
+use crate::streaming::{StreamEvent, StreamFanOut};
+
 use super::{AgentRunResult, ToolRegistry};
 
 /// Maximum recent tool calls to track for loop detection.
@@ -97,6 +99,7 @@ impl LoopDetector {
 pub struct AgentRunner {
     gateway: Arc<LlmGateway>,
     max_iterations: u32,
+    stream_fanout: Option<StreamFanOut>,
 }
 
 impl AgentRunner {
@@ -104,11 +107,18 @@ impl AgentRunner {
         Self {
             gateway,
             max_iterations: 50,
+            stream_fanout: None,
         }
     }
 
     pub fn with_max_iterations(mut self, max: u32) -> Self {
         self.max_iterations = max;
+        self
+    }
+
+    /// Set a stream fan-out for broadcasting live LLM events to subscribers.
+    pub fn with_stream_fanout(mut self, fanout: StreamFanOut) -> Self {
+        self.stream_fanout = Some(fanout);
         self
     }
 
@@ -144,9 +154,24 @@ impl AgentRunner {
                     while let Some(event) = stream.next().await {
                         match event {
                             ChatEvent::TextDelta(text) => {
+                                if let Some(ref fanout) = self.stream_fanout {
+                                    fanout.send(StreamEvent::TextDelta {
+                                        agent_id: agent_id.to_string(),
+                                        task_id: task_id.to_string(),
+                                        text: text.clone(),
+                                    });
+                                }
                                 turn_text.push_str(&text);
                             }
                             ChatEvent::ToolUse(tc) => {
+                                if let Some(ref fanout) = self.stream_fanout {
+                                    fanout.send(StreamEvent::ToolCall {
+                                        agent_id: agent_id.to_string(),
+                                        task_id: task_id.to_string(),
+                                        tool_name: tc.name.clone(),
+                                        tool_id: tc.id.clone(),
+                                    });
+                                }
                                 turn_tool_calls.push(tc);
                             }
                             ChatEvent::Done {
@@ -158,15 +183,38 @@ impl AgentRunner {
                                 total_input += input_tokens;
                                 total_output += output_tokens;
                                 self.gateway.record_usage(task_id, input_tokens, output_tokens).await;
+                                if let Some(ref fanout) = self.stream_fanout {
+                                    fanout.send(StreamEvent::TurnComplete {
+                                        agent_id: agent_id.to_string(),
+                                        task_id: task_id.to_string(),
+                                        input_tokens,
+                                        output_tokens,
+                                        iteration: iterations,
+                                    });
+                                }
                             }
                             ChatEvent::Error(e) => {
                                 error!(error = %e, "LLM error during agent run");
+                                if let Some(ref fanout) = self.stream_fanout {
+                                    fanout.send(StreamEvent::Error {
+                                        agent_id: agent_id.to_string(),
+                                        task_id: task_id.to_string(),
+                                        error: e.clone(),
+                                    });
+                                }
                             }
                         }
                     }
                 }
                 Err(e) => {
                     error!(error = %e, "LLM call failed");
+                    if let Some(ref fanout) = self.stream_fanout {
+                        fanout.send(StreamEvent::Error {
+                            agent_id: agent_id.to_string(),
+                            task_id: task_id.to_string(),
+                            error: e.to_string(),
+                        });
+                    }
                     return AgentRunResult {
                         summary: format!("LLM error: {}", e),
                         artifacts,
@@ -244,6 +292,15 @@ impl AgentRunner {
                 for tc in &turn_tool_calls {
                     info!(tool = %tc.name, id = %tc.id, "executing tool call");
                     let result = tools.execute(&tc.name, &tc.id, tc.input.clone()).await;
+                    if let Some(ref fanout) = self.stream_fanout {
+                        fanout.send(StreamEvent::ToolResult {
+                            agent_id: agent_id.to_string(),
+                            task_id: task_id.to_string(),
+                            tool_name: tc.name.clone(),
+                            tool_id: tc.id.clone(),
+                            is_error: result.is_error,
+                        });
+                    }
                     // Track artifacts for write/edit tools
                     if !result.is_error
                         && (tc.name == "write_file" || tc.name == "edit_file")
@@ -295,6 +352,16 @@ impl AgentRunner {
                 warn!("agent response truncated (MaxTokens)");
             }
             break;
+        }
+
+        if let Some(ref fanout) = self.stream_fanout {
+            fanout.send(StreamEvent::RunComplete {
+                agent_id: agent_id.to_string(),
+                task_id: task_id.to_string(),
+                total_iterations: iterations,
+                total_input_tokens: total_input,
+                total_output_tokens: total_output,
+            });
         }
 
         AgentRunResult {
