@@ -1,0 +1,25 @@
+[package]
+name = "swx-memory"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+swx-core = { path = "../swx-core" }
+swx-store = { path = "../swx-store" }
+swx-index = { path = "../swx-index" }
+lancedb = "0.26"
+arrow-array = "57"
+arrow-schema = "57"
+async-trait = "0.1"
+futures = "0.3"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt", "fs"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+ulid = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+tempfile = "3"
