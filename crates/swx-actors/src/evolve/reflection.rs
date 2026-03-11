@@ -90,6 +90,22 @@ impl Actor for ReflectionAgent {
         tracing::info!(task = %task_id, agent = %agent_id, "ReflectionAgent processing request");
         self.state = AgentState::Executing;
 
+        // Fetch task message history from store for the execution trace
+        let message_history = {
+            let store = self.store.lock().await;
+            match store.get_messages_for_task(&task_id) {
+                Ok(msgs) => msgs
+                    .iter()
+                    .map(|m| format!("[{}→{}] {:?}", m.from, m.to, m.kind))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to fetch message history");
+                    String::new()
+                }
+            }
+        };
+
         // Fetch recent episodes for context
         let episodes = match self.episodic.recent(&agent_id, &project_id, 5).await {
             Ok(eps) => eps,
@@ -103,7 +119,19 @@ impl Actor for ReflectionAgent {
         let outcome = decode_outcome(&outcome_str);
 
         // Build the LLM prompt
-        let prompt_text = build_reflection_prompt(&task_description, &outcome, &episodes, is_retry);
+        let tools_str: Vec<&str> = tools_used.iter().map(|s| s.as_str()).collect();
+        let skills_str: Vec<&str> = skills_invoked.iter().map(|s| s.as_str()).collect();
+        let prompt_text = build_reflection_prompt(
+            &task_description,
+            &agent_id,
+            &outcome,
+            duration_ms,
+            &tools_str,
+            &skills_str,
+            &message_history,
+            &episodes,
+            is_retry,
+        );
 
         // Call LLM using streaming pattern
         let messages = vec![
@@ -277,6 +305,8 @@ fn decode_outcome(s: &str) -> Outcome {
         return Outcome::Pass;
     }
     if let Some(rest) = s.strip_prefix("fail:") {
+        // Use rsplit_once (split on last colon) because the reason field may
+        // contain colons (e.g. "max amendment attempts (3) exceeded:escalation").
         if let Some((reason, stage)) = rest.rsplit_once(':') {
             return Outcome::Fail {
                 reason: reason.to_string(),
@@ -323,31 +353,54 @@ const MAX_HISTORY_CHARS: usize = 32_000;
 
 /// Build the user-facing prompt for a reflection request.
 ///
-/// Includes the task description, encoded outcome, and truncated history of
-/// prior episodes for the same agent/project.
+/// Includes the task description, agent metadata, execution trace (message
+/// history), encoded outcome, and truncated prior episodic history.
 fn build_reflection_prompt(
     task_description: &str,
+    agent_id: &str,
     outcome: &Outcome,
-    history: &[swx_memory::EpisodicMemory],
+    duration_ms: u64,
+    tools_used: &[&str],
+    skills_invoked: &[&str],
+    message_history: &str,
+    prior_episodes: &[swx_memory::EpisodicMemory],
     is_retry: bool,
 ) -> String {
-    let mut prompt = String::with_capacity(2048);
+    let mut prompt = String::with_capacity(4096);
 
     prompt.push_str("## Task\n");
     prompt.push_str(task_description);
+    prompt.push_str("\n\n## Agent\n");
+    prompt.push_str(agent_id);
     prompt.push_str("\n\n## Outcome\n");
     prompt.push_str(&encode_outcome(outcome));
-    prompt.push('\n');
+    prompt.push_str(&format!("\nDuration: {duration_ms}ms"));
+    let tools = if tools_used.is_empty() { "none".to_string() } else { tools_used.join(", ") };
+    let skills = if skills_invoked.is_empty() { "none".to_string() } else { skills_invoked.join(", ") };
+    prompt.push_str(&format!("\nTools: {tools}\nSkills: {skills}\n"));
 
     if is_retry {
         prompt.push_str("\n**This is a RETRY.** The agent previously failed this task. ");
         prompt.push_str("Focus on what changed and whether the retry strategy worked.\n");
     }
 
-    if !history.is_empty() {
+    // Include the execution trace (message history), truncated if needed
+    if !message_history.is_empty() {
+        prompt.push_str("\n## Execution Trace\n");
+        if message_history.len() > MAX_HISTORY_CHARS {
+            let truncated = &message_history[message_history.len() - MAX_HISTORY_CHARS..];
+            prompt.push_str("[truncated]...\n");
+            prompt.push_str(truncated);
+        } else {
+            prompt.push_str(message_history);
+        }
+        prompt.push('\n');
+    }
+
+    if !prior_episodes.is_empty() {
         prompt.push_str("\n## Prior History\n");
         let mut history_buf = String::new();
-        for ep in history {
+        for ep in prior_episodes {
             let entry = format!(
                 "- [{}] task={} outcome={} lesson={}\n",
                 ep.agent_id,
@@ -581,11 +634,18 @@ Hope that helps!"#;
 
     #[test]
     fn build_prompt_basic_pass() {
-        let prompt = build_reflection_prompt("Add auth", &Outcome::Pass, &[], false);
+        let prompt = build_reflection_prompt(
+            "Add auth", "backend", &Outcome::Pass, 5000,
+            &["read_file"], &[], "", &[], false,
+        );
         assert!(prompt.contains("## Task"));
         assert!(prompt.contains("Add auth"));
+        assert!(prompt.contains("## Agent"));
+        assert!(prompt.contains("backend"));
         assert!(prompt.contains("## Outcome"));
         assert!(prompt.contains("pass"));
+        assert!(prompt.contains("5000ms"));
+        assert!(prompt.contains("read_file"));
         assert!(!prompt.contains("RETRY"));
         assert!(!prompt.contains("## Prior History"));
     }
@@ -593,20 +653,29 @@ Hope that helps!"#;
     #[test]
     fn build_prompt_with_retry() {
         let prompt = build_reflection_prompt(
-            "Fix bug",
+            "Fix bug", "backend",
             &Outcome::Fail {
                 reason: "timeout".to_string(),
                 stage: "test".to_string(),
             },
-            &[],
-            true,
+            1000, &[], &[], "", &[], true,
         );
         assert!(prompt.contains("RETRY"));
         assert!(prompt.contains("fail:timeout:test"));
     }
 
     #[test]
-    fn build_prompt_with_history() {
+    fn build_prompt_with_message_history() {
+        let history = "[Backend→Conductor] Handoff\n[Conductor→Reviewer] ReviewRequest";
+        let prompt = build_reflection_prompt(
+            "Task", "backend", &Outcome::Pass, 0, &[], &[], history, &[], false,
+        );
+        assert!(prompt.contains("## Execution Trace"));
+        assert!(prompt.contains("Backend→Conductor"));
+    }
+
+    #[test]
+    fn build_prompt_with_prior_episodes() {
         let ep = swx_memory::EpisodicMemory {
             id: "ep-1".to_string(),
             task_id: "task-1".to_string(),
@@ -625,7 +694,9 @@ Hope that helps!"#;
             consolidated: false,
             created_at: chrono::Utc::now(),
         };
-        let prompt = build_reflection_prompt("New task", &Outcome::Pass, &[ep], false);
+        let prompt = build_reflection_prompt(
+            "New task", "backend", &Outcome::Pass, 0, &[], &[], "", &[ep], false,
+        );
         assert!(prompt.contains("## Prior History"));
         assert!(prompt.contains("backend"));
         assert!(prompt.contains("task-1"));
@@ -654,9 +725,10 @@ Hope that helps!"#;
                 created_at: chrono::Utc::now(),
             })
             .collect();
-        let prompt = build_reflection_prompt("Task X", &Outcome::Pass, &episodes, false);
+        let prompt = build_reflection_prompt(
+            "Task X", "backend", &Outcome::Pass, 0, &[], &[], "", &episodes, false,
+        );
         assert!(prompt.contains("(history truncated)"));
-        // The history section should not exceed MAX_HISTORY_CHARS by much
         let history_start = prompt.find("## Prior History").unwrap();
         let history_section = &prompt[history_start..];
         assert!(

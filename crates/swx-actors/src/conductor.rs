@@ -424,12 +424,30 @@ impl Conductor {
         // Reflection: failed attempt (reviewer feedback triggered amend)
         self.send_reflection_request(&task, "fail:reviewer_feedback:review", true).await;
 
-        // Re-send TaskAssign to original agent with feedback context
+        // Re-send TaskAssign to original agent with feedback context + memory
         if let Some(agent) = task.agent {
-            let amended_description = format!(
+            let mut amended_description = format!(
                 "[Amendment attempt {}/{}]: {}\n\nOriginal task: {}",
                 new_attempt, max, feedback_detail, task.description
             );
+
+            // Inject memory context (including reflections from failed attempts)
+            if let Some(ref memory) = self.memory {
+                let agent_str = agent.to_string();
+                let project_str = task.project.to_string();
+                match memory.context_for_task(&task.description, &agent_str, &project_str, 5, 3).await {
+                    Ok(ctx) => {
+                        let context_text = crate::evolve::reflection::format_memory_context(&ctx);
+                        if !context_text.is_empty() {
+                            amended_description = format!("{context_text}\n\n---\n\n{amended_description}");
+                        }
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "failed to fetch memory context for amend, continuing without it");
+                    }
+                }
+            }
+
             let assign_msg = Message::new(
                 AgentId::Conductor,
                 agent,
