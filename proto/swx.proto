@@ -23,6 +23,9 @@ service SwarmX {
   rpc ApproveEvolution(ApproveEvolutionRequest) returns (AckResponse);
   rpc RejectEvolution(RejectEvolutionRequest) returns (AckResponse);
   rpc RollbackEvolution(RollbackEvolutionRequest) returns (AckResponse);
+  rpc GetTaskMessages(GetTaskMessagesRequest) returns (TaskMessagesResponse);
+  rpc ApproveTaskReview(ApproveTaskReviewRequest) returns (AckResponse);
+  rpc RejectTaskReview(RejectTaskReviewRequest) returns (AckResponse);
 }
 
 message Empty {}
@@ -200,3 +203,23 @@ message EvolutionResponse {
 }
 
 message ListEvolutionsResponse { repeated EvolutionEntry evolutions = 1; }
+
+message GetTaskMessagesRequest {
+  string task_id = 1;
+  uint32 limit = 2;
+}
+message ApproveTaskReviewRequest { string task_id = 1; }
+message RejectTaskReviewRequest {
+  string task_id = 1;
+  string reason = 2;
+}
+
+message TaskMessageEntry {
+  string id = 1;
+  string from_agent = 2;
+  string to_agent = 3;
+  string kind = 4;
+  string payload = 5;
+  string timestamp = 6;
+}
+message TaskMessagesResponse { repeated TaskMessageEntry messages = 1; }

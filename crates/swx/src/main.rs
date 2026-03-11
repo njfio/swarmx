@@ -70,6 +70,11 @@ enum Commands {
         #[command(subcommand)]
         action: EvolveAction,
     },
+    /// Review task results, approve or reject
+    Review {
+        #[command(subcommand)]
+        action: ReviewAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -206,6 +211,27 @@ enum EvolveAction {
     },
 }
 
+#[derive(Subcommand)]
+enum ReviewAction {
+    /// Show task review (details + gates + messages)
+    Show {
+        /// Task ID
+        task_id: String,
+    },
+    /// Approve a task in review
+    Approve {
+        /// Task ID
+        task_id: String,
+    },
+    /// Reject a task in review with feedback
+    Reject {
+        /// Task ID
+        task_id: String,
+        /// Rejection reason
+        reason: String,
+    },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -278,6 +304,11 @@ async fn main() -> anyhow::Result<()> {
             EvolveAction::Reject { evolution_id } => commands::evolve::reject(&evolution_id, format).await?,
             EvolveAction::Rollback { evolution_id } => commands::evolve::rollback(&evolution_id, format).await?,
             EvolveAction::History { limit } => commands::evolve::history(limit, format).await?,
+        },
+        Commands::Review { action } => match action {
+            ReviewAction::Show { task_id } => commands::review::show(&task_id, format).await?,
+            ReviewAction::Approve { task_id } => commands::review::approve(&task_id, format).await?,
+            ReviewAction::Reject { task_id, reason } => commands::review::reject(&task_id, &reason, format).await?,
         },
     }
 

@@ -660,6 +660,118 @@ impl SwarmX for SwxService {
             message: format!("evolution {} rolled back", req.evolution_id),
         }))
     }
+
+    async fn get_task_messages(
+        &self,
+        request: Request<pb::GetTaskMessagesRequest>,
+    ) -> Result<Response<pb::TaskMessagesResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+        let limit = if req.limit == 0 { 50 } else { req.limit as usize };
+
+        let store = self.store.lock().await;
+        let messages = store.get_messages_for_task(&task_id)
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+
+        let entries: Vec<pb::TaskMessageEntry> = messages.iter()
+            .rev() // most recent first
+            .take(limit)
+            .map(|m| pb::TaskMessageEntry {
+                id: m.id.to_string(),
+                from_agent: m.from.to_string(),
+                to_agent: m.to.to_string(),
+                kind: format!("{:?}", m.kind),
+                payload: serde_json::to_string(&m.payload).unwrap_or_default(),
+                timestamp: m.timestamp.to_rfc3339(),
+            })
+            .collect();
+
+        Ok(Response::new(pb::TaskMessagesResponse { messages: entries }))
+    }
+
+    async fn approve_task_review(
+        &self,
+        request: Request<pb::ApproveTaskReviewRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+
+        let mut task = {
+            let store = self.store.lock().await;
+            store.get_task(&task_id)
+                .map_err(|_| Status::not_found("task not found"))?
+        };
+
+        let current_state = format!("{:?}", task.state);
+        task.transition(TaskState::Approved)
+            .map_err(|_| Status::failed_precondition(format!(
+                "cannot approve task in state {} (must be in_review)", current_state
+            )))?;
+
+        {
+            let store = self.store.lock().await;
+            store.update_task(&task)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        }
+
+        // Re-dispatch to conductor for merger flow
+        let msg = Message::new(
+            AgentId::Conductor, AgentId::Conductor,
+            MessageKind::TaskAssign, task.id,
+            MessagePayload::TaskAssign { description: task.description.clone(), worktree_path: None },
+        );
+        let _ = self.conductor_tx.send(msg).await;
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("task {} approved", task_id),
+        }))
+    }
+
+    async fn reject_task_review(
+        &self,
+        request: Request<pb::RejectTaskReviewRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+
+        let mut task = {
+            let store = self.store.lock().await;
+            store.get_task(&task_id)
+                .map_err(|_| Status::not_found("task not found"))?
+        };
+
+        let current_state = format!("{:?}", task.state);
+        task.transition(TaskState::Amending { attempt: 0 })
+            .map_err(|_| Status::failed_precondition(format!(
+                "cannot reject task in state {} (must be in_review)", current_state
+            )))?;
+
+        {
+            let store = self.store.lock().await;
+            store.update_task(&task)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        }
+
+        // Re-dispatch to conductor with feedback
+        let msg = Message::new(
+            AgentId::Conductor, AgentId::Conductor,
+            MessageKind::TaskAssign, task.id,
+            MessagePayload::TaskAssign {
+                description: format!("{}\n\n[ARBITER REJECTION]: {}", task.description, req.reason),
+                worktree_path: None,
+            },
+        );
+        let _ = self.conductor_tx.send(msg).await;
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("task {} rejected: {}", task_id, req.reason),
+        }))
+    }
 }
 
 fn task_to_proto(task: &Task) -> pb::TaskResponse {
