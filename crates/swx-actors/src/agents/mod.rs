@@ -10,6 +10,7 @@ pub mod i18n;
 pub mod infra;
 pub mod integrator;
 pub mod migrate;
+pub mod merger;
 pub mod perf;
 pub mod planner;
 pub mod refactor;
