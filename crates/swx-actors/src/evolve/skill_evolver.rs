@@ -214,6 +214,9 @@ impl Actor for SkillEvolver {
                 );
                 if let Some(new_body) = edit_result {
                     if let Some(meta) = self.skills.get(skill_id) {
+                        // Backup original before modifying
+                        let backup_path = meta.path.with_extension("md.bak");
+                        let _ = std::fs::copy(&meta.path, &backup_path);
                         if write_skill_body(&meta.path, &new_body).is_ok() {
                             status = EvolutionStatus::Applied;
                             applied += 1;
@@ -223,12 +226,8 @@ impl Actor for SkillEvolver {
                 }
             }
 
-            // Build diff
-            let diff = format!(
-                "--- {skill_id}/SKILL.md\n+++ {skill_id}/SKILL.md\n@@ edit @@\n- {}\n+ {}",
-                parsed.target_text.lines().collect::<Vec<_>>().join("\n- "),
-                parsed.new_text.lines().collect::<Vec<_>>().join("\n+ "),
-            );
+            // Store the original body for potential rollback
+            let diff = skill_body.clone();
 
             let now = Utc::now();
             let applied_at = if status == EvolutionStatus::Applied {
@@ -436,7 +435,7 @@ fn apply_skill_edit(
     target_text: &str,
     new_text: &str,
 ) -> Option<String> {
-    if target_text.is_empty() && action != "insert_after" && action != "insert_before" {
+    if target_text.is_empty() {
         return None;
     }
 

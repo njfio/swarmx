@@ -528,6 +528,13 @@ impl Conductor {
         // Reflection: terminal failure (escalated)
         self.send_reflection_request(&task, &format!("fail:{}:escalation", reason), false).await;
 
+        // Count terminal failures toward skill evolution trigger
+        self.tasks_since_evolution += 1;
+        if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
+            self.tasks_since_evolution = 0;
+            self.send_skill_evolve_request(&task).await;
+        }
+
         // Cleanup
         self.handoff_summaries.remove(&task_id);
     }
