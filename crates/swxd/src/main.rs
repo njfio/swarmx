@@ -51,6 +51,7 @@ struct SwxService {
     start_time: Instant,
     gateway: Arc<LlmGateway>,
     registered_agents: Arc<Vec<AgentId>>,
+    skill_registry: Arc<swx_memory::skills::SkillRegistry>,
 }
 
 #[tonic::async_trait]
@@ -452,6 +453,82 @@ impl SwarmX for SwxService {
             message: format!("veto lifted on task {}", task_id),
         }))
     }
+
+    async fn list_skills(
+        &self,
+        request: Request<pb::ListSkillsRequest>,
+    ) -> Result<Response<pb::ListSkillsResponse>, Status> {
+        let req = request.into_inner();
+        let skills = match req.agent_id.as_deref().filter(|s| !s.is_empty()) {
+            Some(agent) => self.skill_registry.for_agent(agent).into_iter().cloned().collect::<Vec<_>>(),
+            None => self.skill_registry.all().into_iter().cloned().collect::<Vec<_>>(),
+        };
+
+        let entries = skills.iter().map(|s| pb::SkillEntry {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            description: s.description.clone(),
+            owner: s.owner.clone(),
+            version: s.version,
+            invocation_count: s.invocation_count,
+        }).collect();
+
+        Ok(Response::new(pb::ListSkillsResponse { skills: entries }))
+    }
+
+    async fn get_skill(
+        &self,
+        request: Request<pb::GetSkillRequest>,
+    ) -> Result<Response<pb::SkillResponse>, Status> {
+        let req = request.into_inner();
+        let meta = self.skill_registry.get(&req.skill_id)
+            .ok_or_else(|| Status::not_found(format!("skill '{}' not found", req.skill_id)))?;
+
+        let body = self.skill_registry.load_body(&req.skill_id)
+            .unwrap_or_else(|_| "(body not available)".into());
+
+        Ok(Response::new(pb::SkillResponse {
+            id: meta.id.clone(),
+            name: meta.name.clone(),
+            description: meta.description.clone(),
+            owner: meta.owner.clone(),
+            body,
+            version: meta.version,
+        }))
+    }
+
+    async fn list_episodes(
+        &self,
+        request: Request<pb::ListEpisodesRequest>,
+    ) -> Result<Response<pb::ListEpisodesResponse>, Status> {
+        let req = request.into_inner();
+        let agent_id = req.agent_id.as_deref().filter(|s| !s.is_empty()).unwrap_or("*");
+        let project_id = req.project_id.as_deref().filter(|s| !s.is_empty()).unwrap_or("*");
+        let limit = if req.limit == 0 { 20 } else { req.limit as usize };
+
+        let episodic = swx_memory::EpisodicStore::new(self.store.clone())
+            .map_err(|e| Status::internal(format!("episodic store error: {}", e)))?;
+
+        let episodes = episodic.recent(agent_id, project_id, limit).await
+            .map_err(|e| Status::internal(format!("episode query error: {}", e)))?;
+
+        let entries = episodes.iter().map(|ep| {
+            let outcome = match &ep.outcome {
+                swx_memory::Outcome::Pass => "pass".to_string(),
+                swx_memory::Outcome::Fail { reason, stage } => format!("fail:{}:{}", stage, reason),
+            };
+            pb::EpisodeEntry {
+                id: ep.id.clone(),
+                task_id: ep.task_id.clone(),
+                agent_id: ep.agent_id.clone(),
+                outcome,
+                created_at: ep.created_at.to_rfc3339(),
+                generalizable_lesson: ep.generalizable_lesson.clone().unwrap_or_default(),
+            }
+        }).collect();
+
+        Ok(Response::new(pb::ListEpisodesResponse { episodes: entries }))
+    }
 }
 
 fn task_to_proto(task: &Task) -> pb::TaskResponse {
@@ -485,6 +562,24 @@ async fn main() -> anyhow::Result<()> {
     let store = Store::open(&store_path)?;
     let shared_store: SharedStore = Arc::new(Mutex::new(store));
     info!(path = %store_path.display(), "store opened");
+
+    // Load skill registry
+    use swx_memory::skills::SkillRegistry;
+    let skill_registry = match SkillRegistry::load(
+        std::path::Path::new(".agents/skills"),
+        Some(std::path::Path::new(".swx/skills")),
+    ) {
+        Ok(reg) => {
+            info!(count = reg.count(), "skills loaded");
+            Arc::new(reg)
+        }
+        Err(e) => {
+            info!(error = %e, "no skills found, using empty registry");
+            let tmp = std::env::temp_dir().join("swx-empty-skills");
+            let _ = std::fs::create_dir_all(&tmp);
+            Arc::new(SkillRegistry::load(&tmp, None).expect("failed to create empty skill registry"))
+        }
+    };
 
     // Load ConductorConfig from .swx/project.toml (or default)
     let conductor_config = match std::fs::read_to_string(".swx/project.toml") {
@@ -644,6 +739,7 @@ async fn main() -> anyhow::Result<()> {
         start_time: Instant::now(),
         gateway,
         registered_agents,
+        skill_registry,
     };
 
     info!(addr = %addr, "gRPC server listening");
