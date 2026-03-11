@@ -322,6 +322,82 @@ impl SemanticStore {
             .map_err(|e| MemoryError::StoreError(format!("count failed: {e}")))
     }
 
+    /// Delete a pattern by ID.
+    pub async fn delete(&self, id: &str) -> Result<(), MemoryError> {
+        let table = self.db.open_table(TABLE_NAME).execute().await
+            .map_err(|e| MemoryError::StoreError(format!("failed to open table: {e}")))?;
+        let escaped_id = id.replace('\'', "''");
+        table.delete(&format!("id = '{escaped_id}'")).await
+            .map_err(|e| MemoryError::StoreError(format!("failed to delete pattern: {e}")))?;
+        Ok(())
+    }
+
+    /// Retrieve all patterns including their vectors.
+    pub async fn all_patterns(&self) -> Result<Vec<SemanticPattern>, MemoryError> {
+        let table = self.db.open_table(TABLE_NAME).execute().await
+            .map_err(|e| MemoryError::StoreError(format!("failed to open table: {e}")))?;
+
+        use lancedb::query::ExecutableQuery;
+
+        let batches: Vec<RecordBatch> = table.query()
+            .execute()
+            .await
+            .map_err(|e| MemoryError::StoreError(format!("query failed: {e}")))?
+            .try_collect()
+            .await
+            .map_err(|e| MemoryError::StoreError(format!("collect failed: {e}")))?;
+
+        let mut patterns = Vec::new();
+        for batch in &batches {
+            let ids = batch.column_by_name("id").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let names = batch.column_by_name("pattern_name").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let descs = batch.column_by_name("description").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let rules = batch.column_by_name("rule").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confs = batch.column_by_name("confidence").and_then(|c| c.as_any().downcast_ref::<Float32Array>());
+            let counts = batch.column_by_name("observation_count").and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
+            let episodes_col = batch.column_by_name("source_episodes").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let projects_col = batch.column_by_name("projects").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let vectors_col = batch.column_by_name("vector").and_then(|c| c.as_any().downcast_ref::<FixedSizeListArray>());
+            let created = batch.column_by_name("created_at").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confirmed = batch.column_by_name("last_confirmed").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+
+            let (Some(ids), Some(names), Some(descs), Some(rules), Some(confs),
+                 Some(counts), Some(episodes_col), Some(projects_col), Some(vectors_col),
+                 Some(created), Some(confirmed)) =
+                (ids, names, descs, rules, confs, counts, episodes_col, projects_col, vectors_col, created, confirmed)
+            else {
+                continue;
+            };
+
+            for i in 0..batch.num_rows() {
+                let source_episodes: Vec<String> = serde_json::from_str(episodes_col.value(i)).unwrap_or_default();
+                let projects: Vec<String> = serde_json::from_str(projects_col.value(i)).unwrap_or_default();
+
+                // Extract vector from FixedSizeListArray
+                let vector_array = vectors_col.value(i);
+                let float_array = vector_array.as_any().downcast_ref::<Float32Array>()
+                    .map(|a| a.values().to_vec())
+                    .unwrap_or_default();
+
+                patterns.push(SemanticPattern {
+                    id: ids.value(i).to_string(),
+                    pattern_name: names.value(i).to_string(),
+                    description: descs.value(i).to_string(),
+                    rule: rules.value(i).to_string(),
+                    confidence: confs.value(i),
+                    observation_count: counts.value(i),
+                    source_episodes,
+                    projects,
+                    vector: float_array,
+                    created_at: created.value(i).to_string(),
+                    last_confirmed: confirmed.value(i).to_string(),
+                });
+            }
+        }
+
+        Ok(patterns)
+    }
+
     /// Drop and recreate the table.
     pub async fn reset(&self) -> Result<(), MemoryError> {
         let _ = self.db.drop_table(TABLE_NAME, &[]).await;
@@ -412,6 +488,40 @@ mod tests {
         let hits = store.search(&vec1, 1, None).await.unwrap();
         assert_eq!(hits[0].pattern.pattern_name, "updated");
         assert_eq!(hits[0].pattern.observation_count, 5);
+    }
+
+    #[tokio::test]
+    async fn test_delete_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SemanticStore::open(dir.path(), 128).await.unwrap();
+
+        let p = make_pattern("p1", "check types", random_vector(128, 1));
+        store.store(&p).await.unwrap();
+        assert_eq!(store.count().await.unwrap(), 1);
+
+        store.delete("p1").await.unwrap();
+        assert_eq!(store.count().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_all_patterns_returns_with_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SemanticStore::open(dir.path(), 128).await.unwrap();
+
+        let vec1 = random_vector(128, 42);
+        let vec2 = random_vector(128, 99);
+        let p1 = make_pattern("p1", "pattern one", vec1.clone());
+        let p2 = make_pattern("p2", "pattern two", vec2.clone());
+        store.store(&p1).await.unwrap();
+        store.store(&p2).await.unwrap();
+
+        let all = store.all_patterns().await.unwrap();
+        assert_eq!(all.len(), 2);
+
+        for p in &all {
+            assert!(!p.vector.is_empty(), "vector should not be empty");
+            assert_eq!(p.vector.len(), 128, "vector should have correct dimensions");
+        }
     }
 
     #[tokio::test]
