@@ -120,10 +120,12 @@ impl Conductor {
             && self.agents.contains_key(&AgentId::Planner)
     }
 
-    /// Returns the list of registered execution agent IDs.
-    fn execution_agents(&self) -> Vec<AgentId> {
+    /// Returns the list of registered routable agent IDs (Execution + Specialist pools).
+    fn routable_agents(&self) -> Vec<AgentId> {
         self.agents.keys()
-            .filter(|id| matches!(id.pool(), swx_core::agent::AgentPool::Execution))
+            .filter(|id| matches!(id.pool(),
+                swx_core::agent::AgentPool::Execution | swx_core::agent::AgentPool::Specialist
+            ))
             .copied()
             .collect()
     }
@@ -285,7 +287,7 @@ impl Conductor {
         }
 
         // Classify via router
-        let available = self.execution_agents();
+        let available = self.routable_agents();
         let target = if available.is_empty() {
             AgentId::Backend
         } else {
@@ -587,14 +589,14 @@ impl Conductor {
                 "infra" => AgentId::Infra,
                 "integrator" => AgentId::Integrator,
                 _ => {
-                    let available = self.execution_agents();
+                    let available = self.routable_agents();
                     if available.is_empty() { AgentId::Backend } else {
                         self.router.classify(description, &available).await
                     }
                 }
             }
         } else {
-            let available = self.execution_agents();
+            let available = self.routable_agents();
             if available.is_empty() { AgentId::Backend } else {
                 self.router.classify(description, &available).await
             }
