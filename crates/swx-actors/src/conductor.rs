@@ -359,38 +359,56 @@ impl Conductor {
             self.update_task_in_store(&task).await;
         }
 
-        // Inject memory context if available
-        let description = if let Some(ref memory) = self.memory {
-            let agent_str = target.to_string();
-            let project_str = if let Some(task) = self.load_task(&task_id).await {
-                task.project.to_string()
-            } else {
-                String::new()
-            };
-            if !project_str.is_empty() {
-                match memory
-                    .context_for_task(&description, &agent_str, &project_str, 5, 3)
-                    .await
-                {
-                    Ok(ctx) => {
-                        let context_text =
-                            crate::evolve::reflection::format_memory_context(&ctx);
-                        if !context_text.is_empty() {
-                            format!("{context_text}\n\n---\n\n{description}")
-                        } else {
-                            description
+        // Assemble context using ContextBuilder (PRD §11.4)
+        let description = {
+            use crate::context_builder::ContextBuilder;
+
+            // Default token budget (~180k tokens for Claude, leaving room for response)
+            let token_budget = 150_000;
+            let mut builder = ContextBuilder::new(token_budget)
+                .task_spec(&description);
+
+            // Inject memory context if available
+            if let Some(ref memory) = self.memory {
+                let agent_str = target.to_string();
+                let project_str = if let Some(task) = self.load_task(&task_id).await {
+                    task.project.to_string()
+                } else {
+                    String::new()
+                };
+                if !project_str.is_empty() {
+                    match memory
+                        .context_for_task(&description, &agent_str, &project_str, 5, 3)
+                        .await
+                    {
+                        Ok(ctx) => {
+                            let context_text =
+                                crate::evolve::reflection::format_memory_context(&ctx);
+                            if !context_text.is_empty() {
+                                // Split memory context into episodic and semantic if possible
+                                builder = builder.episodic_memories(&context_text);
+                            }
+                        }
+                        Err(e) => {
+                            warn!(error = %e, "failed to fetch memory context, continuing without it");
                         }
                     }
-                    Err(e) => {
-                        warn!(error = %e, "failed to fetch memory context, continuing without it");
-                        description
-                    }
                 }
-            } else {
-                description
             }
-        } else {
-            description
+
+            let built = builder.build();
+
+            if !built.excluded.is_empty() {
+                info!(
+                    task = %task_id,
+                    excluded = built.excluded.len(),
+                    tokens = built.total_estimated_tokens,
+                    "context assembled with exclusions"
+                );
+            }
+
+            // Use user_message as the enriched description
+            built.user_message
         };
 
         // Forward to the classified agent
@@ -974,10 +992,15 @@ impl Conductor {
 
         // Re-send TaskAssign to original agent with feedback context + memory
         if let Some(agent) = task.agent {
-            let mut amended_description = format!(
-                "[Amendment attempt {}/{}]: {}\n\nOriginal task: {}",
-                new_attempt, max, feedback_detail, task.description
-            );
+            use crate::context_builder::ContextBuilder;
+
+            let token_budget = 150_000;
+            let mut builder = ContextBuilder::new(token_budget)
+                .task_spec(&task.description)
+                .active_feedback(&format!(
+                    "[Amendment attempt {}/{}]: {}",
+                    new_attempt, max, feedback_detail
+                ));
 
             // Inject memory context (including reflections from failed attempts)
             if let Some(ref memory) = self.memory {
@@ -987,7 +1010,7 @@ impl Conductor {
                     Ok(ctx) => {
                         let context_text = crate::evolve::reflection::format_memory_context(&ctx);
                         if !context_text.is_empty() {
-                            amended_description = format!("{context_text}\n\n---\n\n{amended_description}");
+                            builder = builder.episodic_memories(&context_text);
                         }
                     }
                     Err(e) => {
@@ -995,6 +1018,9 @@ impl Conductor {
                     }
                 }
             }
+
+            let built = builder.build();
+            let amended_description = built.user_message;
 
             let assign_msg = Message::new(
                 AgentId::Conductor,
