@@ -233,6 +233,43 @@ impl SkillRegistry {
     pub fn count(&self) -> usize {
         self.skills.len()
     }
+
+    /// Load all reference file contents for a skill (Stage 3: Execution).
+    pub fn load_references(&self, id: &str) -> Result<Vec<(String, String)>, MemoryError> {
+        let meta = self.skills.get(id)
+            .ok_or_else(|| MemoryError::SkillError(format!("skill not found: {id}")))?;
+
+        let mut refs = Vec::new();
+        for path in &meta.references {
+            match std::fs::read_to_string(path) {
+                Ok(content) => {
+                    let name = path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    refs.push((name, content));
+                }
+                Err(e) => {
+                    warn!("failed to read reference {}: {e}", path.display());
+                }
+            }
+        }
+        Ok(refs)
+    }
+
+    /// Get script paths for a skill (Stage 3: Execution).
+    pub fn script_paths(&self, id: &str) -> Vec<PathBuf> {
+        self.skills.get(id)
+            .map(|m| m.scripts.clone())
+            .unwrap_or_default()
+    }
+
+    /// Find skills that match a given trigger string.
+    pub fn for_trigger(&self, trigger: &str) -> Vec<&SkillMeta> {
+        self.skills.values()
+            .filter(|s| s.trigger.as_deref() == Some(trigger))
+            .collect()
+    }
 }
 
 #[cfg(test)]
