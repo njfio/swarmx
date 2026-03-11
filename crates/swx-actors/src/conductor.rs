@@ -1127,9 +1127,154 @@ impl Conductor {
         }
     }
 
-    async fn handle_arbiter_command(&self, msg: &Message) {
-        if let MessagePayload::ArbiterCommand(ref cmd) = msg.payload {
-            info!(command = ?cmd, task = %msg.task_ref, "arbiter command");
+    async fn handle_arbiter_command(&mut self, msg: &Message) {
+        use swx_core::message::ArbiterCommand;
+
+        let task_id = msg.task_ref;
+        let cmd = match &msg.payload {
+            MessagePayload::ArbiterCommand(cmd) => cmd.clone(),
+            _ => return,
+        };
+
+        info!(command = ?cmd, task = %task_id, "arbiter command");
+
+        match cmd {
+            ArbiterCommand::Redirect { message } => {
+                // Mid-flight redirect: reassign task to a different agent (PRD §19.2)
+                let target: AgentId = match message.parse() {
+                    Ok(agent) => agent,
+                    Err(e) => {
+                        warn!(target = %message, error = %e, "unknown redirect target agent");
+                        return;
+                    }
+                };
+
+                // Load task and reassign
+                if let Some(mut task) = self.load_task(&task_id).await {
+                    let old_agent = task.agent;
+                    task.agent = Some(target);
+
+                    // Transition to InProgress if not already
+                    if task.state != TaskState::InProgress {
+                        if let Err(e) = task.transition(TaskState::InProgress) {
+                            warn!(task = %task_id, error = %e, "failed to transition for redirect");
+                        }
+                    }
+                    self.update_task_in_store(&task).await;
+
+                    info!(
+                        task = %task_id,
+                        from = ?old_agent,
+                        to = %target,
+                        "task redirected to new agent"
+                    );
+
+                    // Re-send task assignment to new agent
+                    let assign_msg = Message::new(
+                        AgentId::Conductor,
+                        target,
+                        MessageKind::TaskAssign,
+                        task_id,
+                        MessagePayload::TaskAssign {
+                            description: task.description.clone(),
+                            worktree_path: self.worktree_paths.get(&task_id).cloned(),
+                        },
+                    );
+                    self.route_to_agent(&assign_msg).await;
+                }
+            }
+            ArbiterCommand::Pause => {
+                if let Some(mut task) = self.load_task(&task_id).await {
+                    let reason = "paused by arbiter".to_string();
+                    if let Err(e) = task.transition(TaskState::ArbiterHold { reason: reason.clone() }) {
+                        warn!(task = %task_id, error = %e, "failed to pause task");
+                        return;
+                    }
+                    self.update_task_in_store(&task).await;
+                    info!(task = %task_id, "task paused");
+                }
+            }
+            ArbiterCommand::Resume => {
+                if let Some(mut task) = self.load_task(&task_id).await {
+                    if matches!(task.state, TaskState::ArbiterHold { .. }) {
+                        if let Err(e) = task.transition(TaskState::InProgress) {
+                            warn!(task = %task_id, error = %e, "failed to resume task");
+                            return;
+                        }
+                        self.update_task_in_store(&task).await;
+                        info!(task = %task_id, "task resumed");
+
+                        // Re-send to assigned agent
+                        if let Some(agent) = task.agent {
+                            let assign_msg = Message::new(
+                                AgentId::Conductor,
+                                agent,
+                                MessageKind::TaskAssign,
+                                task_id,
+                                MessagePayload::TaskAssign {
+                                    description: task.description.clone(),
+                                    worktree_path: self.worktree_paths.get(&task_id).cloned(),
+                                },
+                            );
+                            self.route_to_agent(&assign_msg).await;
+                        }
+                    }
+                }
+            }
+            ArbiterCommand::Veto { reason, revert: _ } => {
+                self.escalate_to_arbiter_hold(task_id, &reason).await;
+            }
+            ArbiterCommand::LiftVeto => {
+                // Same as Resume — transition out of ArbiterHold
+                if let Some(mut task) = self.load_task(&task_id).await {
+                    if matches!(task.state, TaskState::ArbiterHold { .. }) {
+                        if let Err(e) = task.transition(TaskState::InProgress) {
+                            warn!(task = %task_id, error = %e, "failed to lift veto");
+                            return;
+                        }
+                        self.update_task_in_store(&task).await;
+                        info!(task = %task_id, "veto lifted");
+
+                        if let Some(agent) = task.agent {
+                            let assign_msg = Message::new(
+                                AgentId::Conductor,
+                                agent,
+                                MessageKind::TaskAssign,
+                                task_id,
+                                MessagePayload::TaskAssign {
+                                    description: task.description.clone(),
+                                    worktree_path: self.worktree_paths.get(&task_id).cloned(),
+                                },
+                            );
+                            self.route_to_agent(&assign_msg).await;
+                        }
+                    }
+                }
+            }
+            ArbiterCommand::Approve => {
+                // Approve the task at review stage — advance to Merged
+                if let Some(mut task) = self.load_task(&task_id).await {
+                    if task.state == TaskState::InReview {
+                        if let Err(e) = task.transition(TaskState::Approved) {
+                            warn!(task = %task_id, error = %e, "failed to approve task");
+                            return;
+                        }
+                        self.update_task_in_store(&task).await;
+                        info!(task = %task_id, "task approved by arbiter");
+                    }
+                }
+            }
+            ArbiterCommand::Reject { reason } => {
+                if let Some(mut task) = self.load_task(&task_id).await {
+                    let hold_reason = format!("rejected by arbiter: {}", reason);
+                    if let Err(e) = task.transition(TaskState::ArbiterHold { reason: hold_reason }) {
+                        warn!(task = %task_id, error = %e, "failed to reject task");
+                        return;
+                    }
+                    self.update_task_in_store(&task).await;
+                    info!(task = %task_id, %reason, "task rejected by arbiter");
+                }
+            }
         }
     }
 
