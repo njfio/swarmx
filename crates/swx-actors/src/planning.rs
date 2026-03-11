@@ -89,10 +89,10 @@ pub fn check_gate2(summary: &str) -> Result<(), String> {
         errors.push(format!("Missing sections: {}", missing.join(", ")));
     }
 
-    // Check for unmitigated [high] severity risks
+    // Check for unmitigated [high] severity risks (case-insensitive)
     for line in summary.lines() {
-        if line.contains("[high]") {
-            let lower = line.to_lowercase();
+        let lower = line.to_lowercase();
+        if lower.contains("[high]") {
             if !lower.contains("mitigation") && !lower.contains("mitigated") {
                 errors.push(format!(
                     "Unmitigated high-severity risk: {}",
@@ -128,13 +128,16 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
         return Vec::new();
     }
 
-    // Check whether any `### N.` header exists.
+    // Check whether any `### N.` header exists (supports multi-digit numbers).
+    let is_numbered_header = |after: &str| -> bool {
+        let digits = after.chars().take_while(|c| c.is_ascii_digit()).count();
+        digits > 0 && after.chars().nth(digits) == Some('.')
+    };
     let has_headers = summary
         .lines()
         .any(|l| l.trim_start().starts_with("### ") && {
             let after = l.trim_start().trim_start_matches("### ");
-            after.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-                && after.chars().nth(1) == Some('.')
+            is_numbered_header(after)
         });
 
     if !has_headers {
@@ -153,8 +156,7 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
         // Detect `### N.` header
         if trimmed.starts_with("### ") {
             let after = trimmed.trim_start_matches("### ");
-            let is_numbered = after.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-                && after.chars().nth(1) == Some('.');
+            let is_numbered = is_numbered_header(after);
             if is_numbered {
                 // Push previous task if any
                 if let Some(prev) = current.take() {
@@ -406,6 +408,52 @@ Dependencies: 1
     fn parse_sub_tasks_empty_input() {
         let tasks = parse_sub_tasks("");
         assert!(tasks.is_empty());
+    }
+
+    #[test]
+    fn parse_sub_tasks_multi_digit_numbers() {
+        let input = "\
+### 9. Ninth task
+Agent: @backend
+Files: src/nine.rs
+
+### 10. Tenth task
+Agent: @frontend
+Files: src/ten.rs
+
+### 11. Eleventh task
+Files: src/eleven.rs
+";
+        let tasks = parse_sub_tasks(input);
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks[0].description, "Ninth task");
+        assert_eq!(tasks[1].description, "Tenth task");
+        assert_eq!(tasks[1].agent_hint, Some("@frontend".to_string()));
+        assert_eq!(tasks[2].description, "Eleventh task");
+    }
+
+    #[test]
+    fn gate2_fails_uppercase_high_risk() {
+        let arch = "\
+## Approach
+Use a layered architecture.
+
+## Contracts
+POST /api/login → { token: string }
+
+## File Boundaries
+- src/auth.rs owns authentication logic
+
+## Risks
+- [High] SQL injection possible
+";
+        let result = check_gate2(arch);
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("Unmitigated high-severity risk"),
+            "Expected unmitigated high risk error for [High]: {err}"
+        );
     }
 
     #[test]
