@@ -13,6 +13,7 @@ members = [
     "crates/swx-memory",
     "crates/swxd",
     "crates/swx",
+    "crates/swx-mcp",
 ]
 
 [workspace.package]
