@@ -81,7 +81,11 @@ impl Actor for ScaffoldEvolver {
             }
         };
 
-        // Filter to failure episodes where no skills were invoked (systemic failures)
+        // Filter to failure episodes where no skills were invoked (systemic failures).
+        // NOTE: The spec also mentions including multi-agent/multi-skill failures as systemic,
+        // but this initial implementation uses the simpler "no skills" filter as the primary
+        // discriminator between SkillEvolver (skill-specific) and ScaffoldEvolver (systemic).
+        // Multi-agent pattern detection happens downstream in classify_pattern().
         let failure_episodes: Vec<&EpisodicMemory> = episodes
             .iter()
             .filter(|ep| {
@@ -105,7 +109,11 @@ impl Actor for ScaffoldEvolver {
             return Ok(vec![complete_message(task_id, 0, 0)]);
         }
 
-        // 3. Classify the pattern to determine scaffold target
+        // 3. Classify the pattern to determine scaffold target.
+        // NOTE: The spec describes grouping failures by pattern type and processing each group
+        // separately. This initial implementation classifies all failures as a single group and
+        // produces at most one evolution per invocation. Successive invocations will address
+        // different pattern types over time.
         let target = classify_pattern(&failure_episodes);
         let safety_tier = classify_scaffold_safety(target);
 
@@ -208,7 +216,8 @@ impl Actor for ScaffoldEvolver {
             } else {
                 parsed.target_id.clone()
             },
-            diff: parsed.content.clone(),
+            // Store original content for potential rollback (same pattern as SkillEvolver)
+            diff: current_config.clone(),
             reason: parsed.reason,
             source_episodes: serde_json::to_string(&source_ids).unwrap_or_default(),
             safety_tier: serde_json::to_string(&safety_tier)
