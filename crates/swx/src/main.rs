@@ -55,6 +55,16 @@ enum Commands {
         #[command(subcommand)]
         action: VetoAction,
     },
+    /// Browse and inspect skills
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
+    /// Browse agent memories
+    Memory {
+        #[command(subcommand)]
+        action: MemoryAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -135,6 +145,30 @@ enum VetoAction {
     Lift { task_id: String },
 }
 
+#[derive(Subcommand)]
+enum SkillAction {
+    /// List all skills
+    List {
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Show skill details and body
+    Show { skill_id: String },
+}
+
+#[derive(Subcommand)]
+enum MemoryAction {
+    /// Show recent episodic memories
+    Show {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long, default_value = "20")]
+        limit: u32,
+    },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -186,6 +220,19 @@ async fn main() -> anyhow::Result<()> {
         Commands::Veto { action } => match action {
             VetoAction::Hold { task_id, reason } => commands::veto::hold(&task_id, reason.as_deref(), format).await?,
             VetoAction::Lift { task_id } => commands::veto::lift(&task_id, format).await?,
+        },
+        Commands::Skill { action } => match action {
+            SkillAction::List { agent } => {
+                commands::skill::list(agent.as_deref(), format).await?;
+            }
+            SkillAction::Show { skill_id } => {
+                commands::skill::show(&skill_id, format).await?;
+            }
+        },
+        Commands::Memory { action } => match action {
+            MemoryAction::Show { agent, project, limit } => {
+                commands::memory::show(agent.as_deref(), project.as_deref(), limit, format).await?;
+            }
         },
     }
 
