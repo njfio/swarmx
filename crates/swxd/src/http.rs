@@ -60,6 +60,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         // WebSocket terminal (PRD §8.2)
         .route("/ws/terminal", get(ws_terminal_all))
         .route("/ws/terminal/{agent_id}", get(ws_terminal_agent))
+        // WebSocket structured logs (PRD §15.2)
+        .route("/ws/logs", get(ws_logs))
+        // Prometheus metrics (PRD §15.2)
+        .route("/metrics", get(prometheus_metrics))
         // Health
         .route("/api/health", get(health))
         .layer(CorsLayer::permissive())
@@ -786,4 +790,123 @@ async fn handle_ws_terminal(
             }
         }
     }
+}
+
+// ── WebSocket structured logs (PRD §15.2) ───────────────────────────
+
+/// WebSocket endpoint for streaming structured logs from the event bus.
+/// Forwards all conductor messages as structured JSON log entries.
+async fn ws_logs(
+    State(state): State<Arc<AppState>>,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws_logs(socket, state))
+}
+
+async fn handle_ws_logs(
+    mut socket: WebSocket,
+    state: Arc<AppState>,
+) {
+    let mut rx = state.event_tx.subscribe();
+
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                match event {
+                    Ok(msg) => {
+                        let log_entry = serde_json::json!({
+                            "timestamp": msg.timestamp.to_rfc3339(),
+                            "from": msg.from.to_string(),
+                            "to": msg.to.to_string(),
+                            "kind": format!("{:?}", msg.kind),
+                            "task_id": msg.task_ref.to_string(),
+                            "message_id": msg.id.to_string(),
+                        });
+                        if let Ok(json) = serde_json::to_string(&log_entry) {
+                            if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        let msg = serde_json::json!({"warning": format!("lagged {n} log entries")});
+                        if let Ok(json) = serde_json::to_string(&msg) {
+                            let _ = socket.send(WsMessage::Text(json.into())).await;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(WsMessage::Close(_))) | None => break,
+                    Some(Ok(WsMessage::Ping(data))) => {
+                        let _ = socket.send(WsMessage::Pong(data)).await;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+// ── Prometheus metrics endpoint (PRD §15.2) ─────────────────────────
+
+/// Prometheus text format metrics endpoint.
+/// Exports task counts, token usage, and agent health counters.
+async fn prometheus_metrics(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let store = state.store.lock().await;
+
+    // Gather task counts by state
+    let mut by_state: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    if let Ok(tasks) = store.list_tasks(None, None) {
+        for task in &tasks {
+            *by_state.entry(format!("{:?}", task.state)).or_default() += 1;
+        }
+    }
+    let total_tasks: u64 = by_state.values().sum();
+
+    // Token usage from gateway
+    let session_tokens = state.gateway.session_tokens_used();
+
+    // Agent count
+    let agent_count = state.registered_agents.len();
+
+    // Build Prometheus text format
+    let mut out = String::new();
+
+    out.push_str("# HELP swx_tasks_total Total number of tasks.\n");
+    out.push_str("# TYPE swx_tasks_total gauge\n");
+    out.push_str(&format!("swx_tasks_total {total_tasks}\n"));
+
+    out.push_str("# HELP swx_tasks_by_state Number of tasks by state.\n");
+    out.push_str("# TYPE swx_tasks_by_state gauge\n");
+    for (state_name, count) in &by_state {
+        out.push_str(&format!("swx_tasks_by_state{{state=\"{state_name}\"}} {count}\n"));
+    }
+
+    out.push_str("# HELP swx_tokens_used_total Total tokens consumed in this session.\n");
+    out.push_str("# TYPE swx_tokens_used_total counter\n");
+    out.push_str(&format!("swx_tokens_used_total {session_tokens}\n"));
+
+    out.push_str("# HELP swx_agents_registered Number of registered agents.\n");
+    out.push_str("# TYPE swx_agents_registered gauge\n");
+    out.push_str(&format!("swx_agents_registered {agent_count}\n"));
+
+    // Cache stats
+    let cache_stats = state.gateway.cache_stats().await;
+    out.push_str("# HELP swx_cache_hits_total LLM response cache hits.\n");
+    out.push_str("# TYPE swx_cache_hits_total counter\n");
+    out.push_str(&format!("swx_cache_hits_total {}\n", cache_stats.hits));
+    out.push_str("# HELP swx_cache_misses_total LLM response cache misses.\n");
+    out.push_str("# TYPE swx_cache_misses_total counter\n");
+    out.push_str(&format!("swx_cache_misses_total {}\n", cache_stats.misses));
+
+    (
+        StatusCode::OK,
+        [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
+        out,
+    )
 }

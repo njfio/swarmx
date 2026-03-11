@@ -247,6 +247,9 @@ impl Conductor {
                     // Route to SolutionTreeAgent
                     self.route_to_agent(&msg).await;
                 }
+                MessageKind::Query => {
+                    self.handle_query(&msg).await;
+                }
                 MessageKind::Escalation => {
                     warn!(from = %msg.from, task = %msg.task_ref, "escalation received");
                 }
@@ -430,6 +433,47 @@ impl Conductor {
     }
 
     /// Handle a handoff: copy artifacts, run Gate 3, send to reviewer.
+    /// Handle inter-agent Query messages (PRD §4.3).
+    /// Routes the query to the target agent. If the target is `Conductor`,
+    /// this is a request for sub-task creation (e.g., from ownership violations).
+    async fn handle_query(&mut self, msg: &Message) {
+        let question = match &msg.payload {
+            MessagePayload::Query { question } => question.clone(),
+            _ => return,
+        };
+
+        info!(
+            from = %msg.from,
+            to = %msg.to,
+            task = %msg.task_ref,
+            "query received: {}",
+            if question.len() > 100 { &question[..100] } else { &question }
+        );
+
+        // Persist query in store
+        {
+            let store = self.store.lock().await;
+            if let Err(e) = store.insert_message(&msg) {
+                warn!(error = %e, "failed to persist query message");
+            }
+        }
+
+        // If directed at Conductor, handle as a sub-task / coordination request
+        if msg.to == AgentId::Conductor {
+            info!(
+                from = %msg.from,
+                task = %msg.task_ref,
+                "conductor handling query directly (sub-task request)"
+            );
+            // Log for now; the query is persisted and available via event bus.
+            // Full sub-task creation from queries can be added when needed.
+            return;
+        }
+
+        // Route to the target agent
+        self.route_to_agent(msg).await;
+    }
+
     async fn handle_handoff(&mut self, msg: &Message) {
         let task_id = msg.task_ref;
         info!(from = %msg.from, task = %task_id, "handoff received");
