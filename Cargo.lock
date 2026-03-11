@@ -5710,6 +5710,7 @@ name = "swxd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "prost 0.13.5",
  "protoc-bin-vendored",
  "serde",
@@ -5718,6 +5719,7 @@ dependencies = [
  "swx-core",
  "swx-git",
  "swx-llm",
+ "swx-memory",
  "swx-sandbox",
  "swx-store",
  "tokio",

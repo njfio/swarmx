@@ -65,6 +65,11 @@ enum Commands {
         #[command(subcommand)]
         action: MemoryAction,
     },
+    /// Manage swarm evolution proposals
+    Evolve {
+        #[command(subcommand)]
+        action: EvolveAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -169,6 +174,38 @@ enum MemoryAction {
     },
 }
 
+#[derive(Subcommand)]
+enum EvolveAction {
+    /// Show pending evolutions (proposed/testing)
+    Status,
+    /// Show full evolution details including diff
+    Show {
+        /// Evolution ID
+        evolution_id: String,
+    },
+    /// Approve a proposed evolution
+    Approve {
+        /// Evolution ID
+        evolution_id: String,
+    },
+    /// Reject a proposed or testing evolution
+    Reject {
+        /// Evolution ID
+        evolution_id: String,
+    },
+    /// Rollback an applied evolution
+    Rollback {
+        /// Evolution ID
+        evolution_id: String,
+    },
+    /// Show evolution history (changelog)
+    History {
+        /// Maximum entries to show
+        #[arg(long, default_value = "50")]
+        limit: u32,
+    },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -233,6 +270,14 @@ async fn main() -> anyhow::Result<()> {
             MemoryAction::Show { agent, project, limit } => {
                 commands::memory::show(agent.as_deref(), project.as_deref(), limit, format).await?;
             }
+        },
+        Commands::Evolve { action } => match action {
+            EvolveAction::Status => commands::evolve::status(format).await?,
+            EvolveAction::Show { evolution_id } => commands::evolve::show(&evolution_id, format).await?,
+            EvolveAction::Approve { evolution_id } => commands::evolve::approve(&evolution_id, format).await?,
+            EvolveAction::Reject { evolution_id } => commands::evolve::reject(&evolution_id, format).await?,
+            EvolveAction::Rollback { evolution_id } => commands::evolve::rollback(&evolution_id, format).await?,
+            EvolveAction::History { limit } => commands::evolve::history(limit, format).await?,
         },
     }
 
