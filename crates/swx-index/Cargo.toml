@@ -1,0 +1,25 @@
+[package]
+name = "swx-index"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+swx-intel = { path = "../swx-intel" }
+lancedb = "0.26"
+arrow-array = "57"
+arrow-schema = "57"
+async-trait = "0.1"
+futures = "0.3"
+reqwest = { version = "0.12", features = ["json"] }
+tiktoken-rs = "0.9"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt", "fs"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+ulid = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+tempfile = "3"
