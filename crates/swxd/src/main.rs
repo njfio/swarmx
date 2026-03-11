@@ -22,6 +22,7 @@ use swx_actors::agents::tester::TesterAgent;
 use swx_actors::agents::security::SecurityAgent;
 use swx_actors::agents::perf::PerfAgent;
 use swx_actors::agents::docs_agent::DocsAgent;
+use swx_actors::agents::merger::MergerAgent;
 use swx_actors::conductor::Conductor;
 use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
@@ -160,7 +161,7 @@ impl SwarmX for SwxService {
         Ok(Response::new(pb::DaemonStatusResponse {
             running: true,
             uptime_seconds: self.start_time.elapsed().as_secs(),
-            active_agents: 20, // All execution, specialist, planning, assurance, and delivery agents
+            active_agents: 21, // All execution, specialist, planning, assurance, and delivery agents
             active_tasks: 0,
             session_tokens: self.gateway.session_tokens_used(),
         }))
@@ -332,7 +333,11 @@ async fn main() -> anyhow::Result<()> {
     conductor.register_agent(mailbox::spawn(Box::new(perf), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(docs), outbox_tx.clone()));
 
-    info!("20 agents registered");
+    // Delivery: Merger
+    let merger = MergerAgent::new();
+    conductor.register_agent(mailbox::spawn(Box::new(merger), outbox_tx.clone()));
+
+    info!("21 agents registered");
 
     tokio::spawn(async move {
         conductor.run().await;
