@@ -7,6 +7,8 @@ edition.workspace = true
 swx-core = { path = "../swx-core" }
 swx-store = { path = "../swx-store" }
 swx-llm = { path = "../swx-llm" }
+swx-memory = { path = "../swx-memory" }
+swx-index = { path = "../swx-index" }
 swx-sandbox = { path = "../swx-sandbox" }
 swx-git = { path = "../swx-git" }
 tokio.workspace = true
@@ -15,6 +17,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
+ulid.workspace = true
 async-trait = "0.1"
 tokio-stream = "0.1"
 glob = "0.3"

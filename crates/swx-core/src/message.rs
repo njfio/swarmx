@@ -53,6 +53,8 @@ pub enum MessageKind {
     ToolRequest,
     ArbiterCommand,
     ReviewRequest,
+    ReflectionRequest,
+    ReflectionComplete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +82,25 @@ pub enum MessagePayload {
     ReviewRequest {
         description: String,
         handoff_summary: String,
+    },
+    ReflectionRequest {
+        task_description: String,
+        agent_id: String,
+        outcome: String,
+        project_id: String,
+        #[serde(default)]
+        tools_used: Vec<String>,
+        #[serde(default)]
+        skills_invoked: Vec<String>,
+        #[serde(default)]
+        duration_ms: u64,
+        #[serde(default)]
+        tokens_used: u64,
+        #[serde(default)]
+        is_retry: bool,
+    },
+    ReflectionComplete {
+        episode_id: String,
     },
 }
 
@@ -215,5 +236,69 @@ mod tests {
         } else {
             panic!("expected TaskAssign");
         }
+    }
+
+    #[test]
+    fn reflection_request_payload_serde() {
+        let payload = MessagePayload::ReflectionRequest {
+            task_description: "Add auth middleware".into(),
+            agent_id: "backend".into(),
+            outcome: "pass".into(),
+            project_id: "proj-1".into(),
+            tools_used: vec!["read_file".into(), "write_file".into()],
+            skills_invoked: vec![],
+            duration_ms: 5000,
+            tokens_used: 1200,
+            is_retry: false,
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"reflection_request\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::ReflectionRequest { task_description, is_retry, .. } = parsed {
+            assert_eq!(task_description, "Add auth middleware");
+            assert!(!is_retry);
+        } else {
+            panic!("expected ReflectionRequest payload");
+        }
+    }
+
+    #[test]
+    fn reflection_complete_payload_serde() {
+        let payload = MessagePayload::ReflectionComplete {
+            episode_id: "01ABCDEF".into(),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"reflection_complete\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::ReflectionComplete { episode_id } = parsed {
+            assert_eq!(episode_id, "01ABCDEF");
+        } else {
+            panic!("expected ReflectionComplete payload");
+        }
+    }
+
+    #[test]
+    fn reflection_request_message_roundtrip() {
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Reflection,
+            MessageKind::ReflectionRequest,
+            TaskId::new(),
+            MessagePayload::ReflectionRequest {
+                task_description: "test".into(),
+                agent_id: "backend".into(),
+                outcome: "fail:timeout:gate3".into(),
+                project_id: "proj-1".into(),
+                tools_used: vec![],
+                skills_invoked: vec![],
+                duration_ms: 0,
+                tokens_used: 0,
+                is_retry: true,
+            },
+        );
+        let json = serde_json::to_string(&msg).unwrap();
+        let parsed: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg.id, parsed.id);
+        assert!(matches!(parsed.kind, MessageKind::ReflectionRequest));
     }
 }
