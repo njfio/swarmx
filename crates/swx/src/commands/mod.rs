@@ -4,6 +4,7 @@ pub mod evolve;
 pub mod gate;
 pub mod intervene;
 pub mod memory;
+pub mod project;
 pub mod review;
 pub mod skill;
 pub mod task;

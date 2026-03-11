@@ -15,6 +15,8 @@ clap = { version = "4", features = ["derive"] }
 tonic = "0.12"
 prost = "0.13"
 tokio-stream = "0.1"
+ulid = "1"
+chrono = { version = "0.4", features = ["serde"] }
 
 [build-dependencies]
 tonic-build = "0.12"

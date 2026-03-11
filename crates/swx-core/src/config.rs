@@ -208,11 +208,35 @@ impl Default for TreeSearchConfig {
 }
 
 /// Top-level struct for parsing `.swx/project.toml`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProjectFile {
     #[serde(default)]
+    pub project: ProjectMeta,
+    #[serde(default)]
     pub conductor: ConductorConfig,
+    #[serde(default)]
+    pub repos: Vec<RepoEntry>,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProjectMeta {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub languages: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoEntry {
+    pub path: String,
+    #[serde(default = "default_remote")]
+    pub remote: String,
+    #[serde(default = "default_branch_name")]
+    pub default_branch: String,
+}
+
+fn default_remote() -> String { "origin".into() }
+fn default_branch_name() -> String { "main".into() }
 
 #[cfg(test)]
 mod tests {

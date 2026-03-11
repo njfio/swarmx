@@ -66,6 +66,12 @@ cargo run -p swx -- evolve history --limit 100
 cargo run -p swx -- review show <task-id>
 cargo run -p swx -- review approve <task-id>
 cargo run -p swx -- review reject <task-id> "needs more tests"
+cargo run -p swx -- project init
+cargo run -p swx -- project init /path/to/project
+cargo run -p swx -- project add-repo ../shared-lib
+cargo run -p swx -- project list
+cargo run -p swx -- project index
+cargo run -p swx -- project index --full
 
 # JSON output (works with any command)
 cargo run -p swx -- --json task list
