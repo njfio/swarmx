@@ -1062,6 +1062,36 @@ mod tests {
         assert_eq!(LspServer::language_id(Path::new("main.py")), "python");
         assert_eq!(LspServer::language_id(Path::new("readme.md")), "plaintext");
     }
+
+    /// Integration test: start and shutdown a real rust-analyzer.
+    /// Requires rust-analyzer on PATH. Ignored for CI.
+    #[tokio::test]
+    #[ignore]
+    async fn test_server_start_shutdown() {
+        let config = crate::config::config_for(swx_intel::Language::Rust).unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let server = LspServer::start(&config, &root).await.unwrap();
+        server.shutdown().await;
+    }
+
+    /// Integration test: verify didOpen tracking and LRU eviction.
+    /// Requires rust-analyzer on PATH. Ignored for CI.
+    #[tokio::test]
+    #[ignore]
+    async fn test_server_did_open_tracking() {
+        let config = crate::config::config_for(swx_intel::Language::Rust).unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut server = LspServer::start(&config, &root).await.unwrap();
+
+        let test_file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
+        if test_file.exists() {
+            server.ensure_open(&test_file).await.unwrap();
+            // Opening the same file again should be a no-op (LRU bump)
+            server.ensure_open(&test_file).await.unwrap();
+        }
+
+        server.shutdown().await;
+    }
 }
 ```
 
@@ -1072,7 +1102,7 @@ Add `pub(crate) mod server;` to lib.rs.
 - [ ] **Step 3: Run tests**
 
 Run: `cargo test -p swx-lsp -- --nocapture`
-Expected: All tests pass (9 + 4 + 1 = 14 tests).
+Expected: All tests pass (9 + 6 + 1 = 16 tests, plus 2 `#[ignore]` server lifecycle tests).
 
 - [ ] **Step 4: Commit**
 
@@ -1598,6 +1628,10 @@ fn main() {
                     }
                 })
             }
+            "exit" => {
+                // Exit notification — terminate the process
+                return;
+            }
             _ => {
                 // Notifications (no id) don't need a response
                 if id.is_some() {
@@ -1653,34 +1687,48 @@ Create `crates/swx-lsp/tests/integration.rs`:
 
 ```rust
 //! Integration tests using the mock LSP server.
+//!
+//! These tests spawn the mock_server binary as a subprocess and exercise
+//! the transport + server lifecycle end-to-end.
 
 use std::path::PathBuf;
 use swx_lsp::LspBridge;
 
-/// Get the path to the mock server binary.
-fn mock_server_path() -> PathBuf {
-    let mut path = PathBuf::from(env!("CARGO_BIN_EXE_mock_server"));
-    // Fallback: build it first
-    if !path.exists() {
-        panic!("mock_server binary not found at {:?}. Run `cargo build --tests -p swx-lsp` first.", path);
-    }
-    path
+#[test]
+fn test_bridge_new() {
+    let bridge = LspBridge::new(PathBuf::from("/tmp"));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        // Shutdown is safe to call even with no servers running
+        bridge.shutdown().await;
+    });
 }
 
-// Integration tests with a real server would go here with #[ignore].
-// For now, the unit tests in lib.rs cover the parsing logic,
-// and the mock_server can be used for manual testing.
+// NOTE: Full end-to-end integration tests with mock_server require
+// either making the server binary configurable in LspBridge/LspServer
+// (not in current spec scope) or using real language servers.
+// The tests below use real servers and are #[ignore] for CI.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[tokio::test]
+#[ignore]
+async fn test_go_to_definition_with_rust_analyzer() {
+    // Requires rust-analyzer on PATH
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bridge = LspBridge::new(root);
 
-    #[test]
-    fn test_bridge_new() {
-        let bridge = LspBridge::new(PathBuf::from("/tmp"));
-        // Bridge created successfully, no servers running
-        assert!(true);
+    // Point at a known file in this workspace
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
+    if path.exists() {
+        // Try go_to_definition on the first use of LspError (line varies)
+        let result = bridge.go_to_definition(&path, 0, 0).await;
+        // We just check it doesn't crash — the exact result depends on indexing
+        match result {
+            Ok(_) | Err(swx_lsp::LspError::Timeout(_)) => {} // acceptable
+            Err(e) => panic!("unexpected error: {e}"),
+        }
     }
+
+    bridge.shutdown().await;
 }
 ```
 
