@@ -51,6 +51,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/memory/search", get(memory_search))
         // Skills
         .route("/api/skills", get(list_skills))
+        // Projects (PRD §20.2)
+        .route("/api/projects", get(list_projects))
         // Evolutions
         .route("/api/evolutions", get(list_evolutions))
         .route("/api/evolutions/{id}/approve", post(approve_evolution))
@@ -579,6 +581,37 @@ async fn list_skills(State(state): State<Arc<AppState>>) -> Json<Vec<SkillJson>>
         })
         .collect();
     Json(skills)
+}
+
+// ── Projects ─────────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct ProjectJson {
+    id: String,
+    name: String,
+    root_path: String,
+    languages: Vec<String>,
+    repos: Vec<String>,
+    created_at: String,
+}
+
+async fn list_projects(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<ProjectJson>>, ApiError> {
+    let store = state.store.lock().await;
+    let projects = store.list_projects()
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let json: Vec<ProjectJson> = projects.into_iter().map(|p| ProjectJson {
+        id: p.id.to_string(),
+        name: p.name,
+        root_path: p.root_path,
+        languages: p.languages,
+        repos: p.repos,
+        created_at: p.created_at,
+    }).collect();
+
+    Ok(Json(json))
 }
 
 async fn list_evolutions(
