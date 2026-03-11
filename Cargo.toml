@@ -8,6 +8,7 @@ members = [
     "crates/swx-sandbox",
     "crates/swx-actors",
     "crates/swx-intel",
+    "crates/swx-lsp",
     "crates/swxd",
     "crates/swx",
 ]
