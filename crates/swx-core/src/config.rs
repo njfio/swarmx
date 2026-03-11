@@ -90,6 +90,10 @@ pub struct EvolutionConfig {
     pub evolution_interval: u32,
     #[serde(default = "default_scaffold_evolution_interval")]
     pub scaffold_evolution_interval: u32,
+    #[serde(default = "default_consolidation_interval")]
+    pub consolidation_interval: u32,
+    #[serde(default = "default_archive_after_days")]
+    pub archive_after_days: u32,
 }
 
 impl Default for EvolutionConfig {
@@ -100,6 +104,8 @@ impl Default for EvolutionConfig {
             rollback_threshold: default_rollback_threshold(),
             evolution_interval: default_evolution_interval(),
             scaffold_evolution_interval: default_scaffold_evolution_interval(),
+            consolidation_interval: default_consolidation_interval(),
+            archive_after_days: default_archive_after_days(),
         }
     }
 }
@@ -108,6 +114,8 @@ fn default_true() -> bool { true }
 fn default_rollback_threshold() -> f64 { 0.1 }
 fn default_evolution_interval() -> u32 { 10 }
 fn default_scaffold_evolution_interval() -> u32 { 20 }
+fn default_consolidation_interval() -> u32 { 5 }
+fn default_archive_after_days() -> u32 { 30 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexerConfig {
@@ -271,6 +279,13 @@ max_amend_attempts = 5
     fn evolution_config_scaffold_interval_default() {
         let config = EvolutionConfig::default();
         assert_eq!(config.scaffold_evolution_interval, 20);
+    }
+
+    #[test]
+    fn evolution_config_consolidation_defaults() {
+        let config = EvolutionConfig::default();
+        assert_eq!(config.consolidation_interval, 5);
+        assert_eq!(config.archive_after_days, 30);
     }
 
     #[test]
