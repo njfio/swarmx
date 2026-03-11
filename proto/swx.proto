@@ -18,6 +18,11 @@ service SwarmX {
   rpc ListSkills(ListSkillsRequest) returns (ListSkillsResponse);
   rpc GetSkill(GetSkillRequest) returns (SkillResponse);
   rpc ListEpisodes(ListEpisodesRequest) returns (ListEpisodesResponse);
+  rpc ListEvolutions(ListEvolutionsRequest) returns (ListEvolutionsResponse);
+  rpc GetEvolution(GetEvolutionRequest) returns (EvolutionResponse);
+  rpc ApproveEvolution(ApproveEvolutionRequest) returns (AckResponse);
+  rpc RejectEvolution(RejectEvolutionRequest) returns (AckResponse);
+  rpc RollbackEvolution(RollbackEvolutionRequest) returns (AckResponse);
 }
 
 message Empty {}
@@ -156,3 +161,42 @@ message EpisodeEntry {
 }
 
 message ListEpisodesResponse { repeated EpisodeEntry episodes = 1; }
+
+message ListEvolutionsRequest {
+  optional string status_filter = 1;
+  uint32 limit = 2;
+}
+message GetEvolutionRequest { string evolution_id = 1; }
+message ApproveEvolutionRequest { string evolution_id = 1; }
+message RejectEvolutionRequest { string evolution_id = 1; }
+message RollbackEvolutionRequest { string evolution_id = 1; }
+
+message EvolutionEntry {
+  string id = 1;
+  string kind = 2;
+  string target = 3;
+  string reason = 4;
+  string safety_tier = 5;
+  string status = 6;
+  double pre_score = 7;
+  optional double post_score = 8;
+  string created_at = 9;
+  optional string applied_at = 10;
+}
+
+message EvolutionResponse {
+  string id = 1;
+  string kind = 2;
+  string target = 3;
+  string diff = 4;
+  string reason = 5;
+  string source_episodes = 6;
+  string safety_tier = 7;
+  string status = 8;
+  double pre_score = 9;
+  optional double post_score = 10;
+  string created_at = 11;
+  optional string applied_at = 12;
+}
+
+message ListEvolutionsResponse { repeated EvolutionEntry evolutions = 1; }

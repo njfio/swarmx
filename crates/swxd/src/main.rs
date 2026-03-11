@@ -529,6 +529,137 @@ impl SwarmX for SwxService {
 
         Ok(Response::new(pb::ListEpisodesResponse { episodes: entries }))
     }
+
+    async fn list_evolutions(
+        &self,
+        request: Request<pb::ListEvolutionsRequest>,
+    ) -> Result<Response<pb::ListEvolutionsResponse>, Status> {
+        let req = request.into_inner();
+        let limit = if req.limit == 0 { 50 } else { req.limit as usize };
+
+        let store = self.store.lock().await;
+        let rows = match req.status_filter.as_deref().filter(|s| !s.is_empty()) {
+            Some(status) => store.list_evolutions_by_status(status, limit),
+            None => store.list_all_evolutions(limit),
+        }.map_err(|e| Status::internal(format!("store error: {}", e)))?;
+
+        let evolutions = rows.iter().map(|r| pb::EvolutionEntry {
+            id: r.id.clone(),
+            kind: r.kind.clone(),
+            target: r.target.clone(),
+            reason: r.reason.clone(),
+            safety_tier: r.safety_tier.clone(),
+            status: r.status.clone(),
+            pre_score: r.pre_score,
+            post_score: r.post_score,
+            created_at: r.created_at.clone(),
+            applied_at: r.applied_at.clone(),
+        }).collect();
+
+        Ok(Response::new(pb::ListEvolutionsResponse { evolutions }))
+    }
+
+    async fn get_evolution(
+        &self,
+        request: Request<pb::GetEvolutionRequest>,
+    ) -> Result<Response<pb::EvolutionResponse>, Status> {
+        let req = request.into_inner();
+        let store = self.store.lock().await;
+        let row = store.get_evolution(&req.evolution_id)
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?
+            .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+
+        Ok(Response::new(pb::EvolutionResponse {
+            id: row.id,
+            kind: row.kind,
+            target: row.target,
+            diff: row.diff,
+            reason: row.reason,
+            source_episodes: row.source_episodes,
+            safety_tier: row.safety_tier,
+            status: row.status,
+            pre_score: row.pre_score,
+            post_score: row.post_score,
+            created_at: row.created_at,
+            applied_at: row.applied_at,
+        }))
+    }
+
+    async fn approve_evolution(
+        &self,
+        request: Request<pb::ApproveEvolutionRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let store = self.store.lock().await;
+        let row = store.get_evolution(&req.evolution_id)
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?
+            .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+
+        if row.status != "proposed" {
+            return Err(Status::failed_precondition(format!(
+                "cannot approve evolution in status '{}' (must be 'proposed')", row.status
+            )));
+        }
+
+        let now = chrono::Utc::now().to_rfc3339();
+        store.update_evolution_status(&req.evolution_id, "applied", None, Some(&now))
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("evolution {} approved and applied", req.evolution_id),
+        }))
+    }
+
+    async fn reject_evolution(
+        &self,
+        request: Request<pb::RejectEvolutionRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let store = self.store.lock().await;
+        let row = store.get_evolution(&req.evolution_id)
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?
+            .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+
+        if row.status != "proposed" && row.status != "testing" {
+            return Err(Status::failed_precondition(format!(
+                "cannot reject evolution in status '{}' (must be 'proposed' or 'testing')", row.status
+            )));
+        }
+
+        store.update_evolution_status(&req.evolution_id, "rejected", None, None)
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("evolution {} rejected", req.evolution_id),
+        }))
+    }
+
+    async fn rollback_evolution(
+        &self,
+        request: Request<pb::RollbackEvolutionRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let store = self.store.lock().await;
+        let row = store.get_evolution(&req.evolution_id)
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?
+            .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+
+        if row.status != "applied" {
+            return Err(Status::failed_precondition(format!(
+                "cannot rollback evolution in status '{}' (must be 'applied')", row.status
+            )));
+        }
+
+        store.update_evolution_status(&req.evolution_id, "rolled_back", None, None)
+            .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("evolution {} rolled back", req.evolution_id),
+        }))
+    }
 }
 
 fn task_to_proto(task: &Task) -> pb::TaskResponse {

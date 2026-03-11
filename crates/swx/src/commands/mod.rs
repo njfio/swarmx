@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod daemon;
+pub mod evolve;
 pub mod gate;
 pub mod intervene;
 pub mod memory;

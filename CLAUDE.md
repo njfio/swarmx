@@ -56,6 +56,13 @@ cargo run -p swx -- skill list --agent tester
 cargo run -p swx -- skill show <skill-id>
 cargo run -p swx -- memory show
 cargo run -p swx -- memory show --agent backend --limit 10
+cargo run -p swx -- evolve status
+cargo run -p swx -- evolve show <evolution-id>
+cargo run -p swx -- evolve approve <evolution-id>
+cargo run -p swx -- evolve reject <evolution-id>
+cargo run -p swx -- evolve rollback <evolution-id>
+cargo run -p swx -- evolve history
+cargo run -p swx -- evolve history --limit 100
 
 # JSON output (works with any command)
 cargo run -p swx -- --json task list

@@ -124,6 +124,74 @@ impl Store {
         Ok(rows)
     }
 
+    pub fn list_evolutions_by_status(
+        &self,
+        status: &str,
+        limit: usize,
+    ) -> StoreResult<Vec<EvolutionRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, target, diff, reason, source_episodes,
+                    safety_tier, status, pre_score, post_score,
+                    created_at, applied_at
+             FROM evolutions
+             WHERE status = ?1
+             ORDER BY created_at DESC
+             LIMIT ?2"
+        )?;
+
+        let rows = stmt.query_map(params![status, limit as i64], |row| {
+            Ok(EvolutionRow {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                target: row.get(2)?,
+                diff: row.get(3)?,
+                reason: row.get(4)?,
+                source_episodes: row.get(5)?,
+                safety_tier: row.get(6)?,
+                status: row.get(7)?,
+                pre_score: row.get(8)?,
+                post_score: row.get(9)?,
+                created_at: row.get(10)?,
+                applied_at: row.get(11)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
+
+        Ok(rows)
+    }
+
+    pub fn list_all_evolutions(
+        &self,
+        limit: usize,
+    ) -> StoreResult<Vec<EvolutionRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, target, diff, reason, source_episodes,
+                    safety_tier, status, pre_score, post_score,
+                    created_at, applied_at
+             FROM evolutions
+             ORDER BY created_at DESC
+             LIMIT ?1"
+        )?;
+
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(EvolutionRow {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                target: row.get(2)?,
+                diff: row.get(3)?,
+                reason: row.get(4)?,
+                source_episodes: row.get(5)?,
+                safety_tier: row.get(6)?,
+                status: row.get(7)?,
+                pre_score: row.get(8)?,
+                post_score: row.get(9)?,
+                created_at: row.get(10)?,
+                applied_at: row.get(11)?,
+            })
+        })?.collect::<Result<Vec<_>, _>>()?;
+
+        Ok(rows)
+    }
+
     pub fn count_evolutions(&self) -> StoreResult<usize> {
         let count: i64 = self.conn.query_row(
             "SELECT count(*) FROM evolutions",
@@ -217,6 +285,57 @@ mod tests {
 
         let recent_docs = store.recent_evolutions("docs-sync", 10).unwrap();
         assert_eq!(recent_docs.len(), 1);
+    }
+
+    #[test]
+    fn test_list_evolutions_by_status() {
+        let store = Store::open_in_memory().unwrap();
+
+        let mut e1 = make_evolution("evo-1", "code-verify", "proposed");
+        e1.created_at = "2026-03-11T01:00:00Z".to_string();
+        let mut e2 = make_evolution("evo-2", "docs-sync", "applied");
+        e2.created_at = "2026-03-11T02:00:00Z".to_string();
+        let mut e3 = make_evolution("evo-3", "code-verify", "proposed");
+        e3.created_at = "2026-03-11T03:00:00Z".to_string();
+
+        store.insert_evolution(&e1).unwrap();
+        store.insert_evolution(&e2).unwrap();
+        store.insert_evolution(&e3).unwrap();
+
+        let proposed = store.list_evolutions_by_status("proposed", 10).unwrap();
+        assert_eq!(proposed.len(), 2);
+        assert_eq!(proposed[0].id, "evo-3"); // most recent first
+        assert_eq!(proposed[1].id, "evo-1");
+
+        let applied = store.list_evolutions_by_status("applied", 10).unwrap();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].id, "evo-2");
+
+        let rejected = store.list_evolutions_by_status("rejected", 10).unwrap();
+        assert_eq!(rejected.len(), 0);
+    }
+
+    #[test]
+    fn test_list_all_evolutions() {
+        let store = Store::open_in_memory().unwrap();
+
+        let mut e1 = make_evolution("evo-1", "s1", "proposed");
+        e1.created_at = "2026-03-11T01:00:00Z".to_string();
+        let mut e2 = make_evolution("evo-2", "s2", "applied");
+        e2.created_at = "2026-03-11T02:00:00Z".to_string();
+        let mut e3 = make_evolution("evo-3", "s3", "rejected");
+        e3.created_at = "2026-03-11T03:00:00Z".to_string();
+
+        store.insert_evolution(&e1).unwrap();
+        store.insert_evolution(&e2).unwrap();
+        store.insert_evolution(&e3).unwrap();
+
+        let all = store.list_all_evolutions(10).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].id, "evo-3"); // most recent first
+
+        let limited = store.list_all_evolutions(2).unwrap();
+        assert_eq!(limited.len(), 2);
     }
 
     #[test]
