@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{Path, Query, State};
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Json};
@@ -16,6 +17,7 @@ use swx_core::agent::AgentId;
 use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
+use swx_actors::streaming::StreamFanOut;
 use swx_llm::gateway::LlmGateway;
 use swx_store::db::Store;
 
@@ -29,6 +31,8 @@ pub struct AppState {
     pub gateway: Arc<LlmGateway>,
     pub registered_agents: Arc<Vec<AgentId>>,
     pub skill_registry: Arc<swx_memory::skills::SkillRegistry>,
+    /// Stream fan-out for WebSocket terminal (PRD §8.2).
+    pub stream_fanout: Option<StreamFanOut>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -53,6 +57,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         // SSE
         .route("/api/events", get(sse_events))
         .route("/api/events/task/{id}", get(sse_task_events))
+        // WebSocket terminal (PRD §8.2)
+        .route("/ws/terminal", get(ws_terminal_all))
+        .route("/ws/terminal/{agent_id}", get(ws_terminal_agent))
         // Health
         .route("/api/health", get(health))
         .layer(CorsLayer::permissive())
@@ -687,4 +694,96 @@ async fn sse_task_events(
     };
 
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+// ── WebSocket terminal endpoints ────────────────────────────────────
+
+/// WebSocket endpoint for streaming all agent events (PRD §8.2).
+/// Clients connect to `/ws/terminal` and receive all StreamEvents as JSON.
+async fn ws_terminal_all(
+    State(state): State<Arc<AppState>>,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws_terminal(socket, state, None))
+}
+
+/// WebSocket endpoint for streaming events from a specific agent.
+/// Clients connect to `/ws/terminal/{agent_id}` and receive only that agent's events.
+async fn ws_terminal_agent(
+    State(state): State<Arc<AppState>>,
+    Path(agent_id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws_terminal(socket, state, Some(agent_id)))
+}
+
+/// Handles a WebSocket connection by subscribing to StreamFanOut and forwarding events.
+async fn handle_ws_terminal(
+    mut socket: WebSocket,
+    state: Arc<AppState>,
+    agent_filter: Option<String>,
+) {
+    let fanout = match &state.stream_fanout {
+        Some(f) => f,
+        None => {
+            // No fan-out configured; close with a reason
+            let _ = socket.send(WsMessage::Text(
+                serde_json::json!({"error": "stream fan-out not configured"}).to_string().into(),
+            )).await;
+            return;
+        }
+    };
+
+    let mut rx = fanout.subscribe();
+
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                match event {
+                    Ok(stream_event) => {
+                        // Filter by agent_id if specified
+                        if let Some(ref filter) = agent_filter {
+                            let event_agent = match &stream_event {
+                                swx_actors::streaming::StreamEvent::TextDelta { agent_id, .. } => agent_id,
+                                swx_actors::streaming::StreamEvent::ToolCall { agent_id, .. } => agent_id,
+                                swx_actors::streaming::StreamEvent::ToolResult { agent_id, .. } => agent_id,
+                                swx_actors::streaming::StreamEvent::TurnComplete { agent_id, .. } => agent_id,
+                                swx_actors::streaming::StreamEvent::RunComplete { agent_id, .. } => agent_id,
+                                swx_actors::streaming::StreamEvent::Error { agent_id, .. } => agent_id,
+                            };
+                            if event_agent != filter {
+                                continue;
+                            }
+                        }
+
+                        if let Ok(json) = serde_json::to_string(&stream_event) {
+                            if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                                break; // Client disconnected
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        // Notify client about missed events
+                        let msg = serde_json::json!({"warning": format!("lagged {n} events")});
+                        if let Ok(json) = serde_json::to_string(&msg) {
+                            let _ = socket.send(WsMessage::Text(json.into())).await;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        break; // Channel closed
+                    }
+                }
+            }
+            // Handle incoming client messages (ping/pong, close)
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(WsMessage::Close(_))) | None => break,
+                    Some(Ok(WsMessage::Ping(data))) => {
+                        let _ = socket.send(WsMessage::Pong(data)).await;
+                    }
+                    _ => {} // Ignore text/binary from client
+                }
+            }
+        }
+    }
 }

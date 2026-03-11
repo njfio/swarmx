@@ -1043,6 +1043,9 @@ async fn main() -> anyhow::Result<()> {
 
     let start_time = Instant::now();
 
+    // Stream fan-out for WebSocket terminal
+    let stream_fanout = swx_actors::streaming::StreamFanOut::default();
+
     // Shared state for HTTP API
     let app_state = Arc::new(http::AppState {
         conductor_tx: conductor_tx.clone(),
@@ -1052,6 +1055,7 @@ async fn main() -> anyhow::Result<()> {
         gateway: gateway.clone(),
         registered_agents: registered_agents.clone(),
         skill_registry: skill_registry.clone(),
+        stream_fanout: Some(stream_fanout),
     });
 
     // gRPC server
