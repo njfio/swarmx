@@ -122,6 +122,23 @@ impl Store {
             CREATE INDEX IF NOT EXISTS idx_episodes_task ON episodes(task_id);
             CREATE INDEX IF NOT EXISTS idx_episodes_agent_project ON episodes(agent_id, project_id);
             CREATE INDEX IF NOT EXISTS idx_episodes_consolidated ON episodes(consolidated);
+
+            CREATE TABLE IF NOT EXISTS evolutions (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                target TEXT NOT NULL,
+                diff TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                source_episodes TEXT NOT NULL DEFAULT '[]',
+                safety_tier TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'proposed',
+                pre_score REAL NOT NULL DEFAULT 0.0,
+                post_score REAL,
+                created_at TEXT NOT NULL,
+                applied_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_evolutions_status ON evolutions(status);
+            CREATE INDEX IF NOT EXISTS idx_evolutions_target ON evolutions(target);
             "
         )?;
         Ok(())
@@ -151,6 +168,19 @@ mod tests {
         let count: i64 = store.conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='episodes'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn evolutions_table_exists() {
+        let store = Store::open_in_memory().unwrap();
+        let count: i64 = store.conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='evolutions'",
                 [],
                 |row| row.get(0),
             )
