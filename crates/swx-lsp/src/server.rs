@@ -93,7 +93,7 @@ impl LspServer {
                 "uri": root_uri_str,
                 "name": self.root_uri
                     .path_segments()
-                    .and_then(|s| s.last())
+                    .and_then(|mut s| s.next_back())
                     .unwrap_or("workspace")
             }]
         });

@@ -5,6 +5,7 @@ use swx_intel::Language;
 pub(crate) struct ServerConfig {
     pub binary: &'static str,
     pub args: &'static [&'static str],
+    #[allow(dead_code)]
     pub language: Language,
 }
 
