@@ -70,9 +70,8 @@ impl Tool for EditFileTool {
             .resolve_path(path_str)
             .map_err(|e| e.to_string())?;
 
-        if !self.sandbox.can_write(&resolved) {
-            return Err(format!("permission denied: cannot write {}", path_str));
-        }
+        // Check ownership enforcement (if configured) before the basic write check.
+        self.sandbox.check_write(path_str).map_err(|e| e.to_string())?;
 
         let content = tokio::fs::read_to_string(&resolved)
             .await

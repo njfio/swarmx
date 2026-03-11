@@ -7,3 +7,4 @@ pub mod config;
 pub mod gate;
 pub mod evolution;
 pub mod skill;
+pub mod ownership;
