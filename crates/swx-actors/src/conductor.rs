@@ -34,6 +34,8 @@ pub struct Conductor {
     tasks_since_evolution: u32,
     /// Counter for tasks since last scaffold evolution trigger.
     tasks_since_scaffold_evolution: u32,
+    /// Counter for tasks since last consolidation trigger.
+    tasks_since_consolidation: u32,
     /// Evolution config (for interval).
     evolution_config: EvolutionConfig,
 }
@@ -61,6 +63,7 @@ impl Conductor {
             memory: None,
             tasks_since_evolution: 0,
             tasks_since_scaffold_evolution: 0,
+            tasks_since_consolidation: 0,
             evolution_config: EvolutionConfig::default(),
         }
     }
@@ -155,6 +158,25 @@ impl Conductor {
                             proposed = evolutions_proposed,
                             applied = evolutions_applied,
                             "scaffold evolution complete"
+                        );
+                    }
+                }
+                MessageKind::ConsolidateRequest => {
+                    warn!("unexpected ConsolidateRequest received by conductor");
+                }
+                MessageKind::ConsolidateComplete => {
+                    if let MessagePayload::ConsolidateComplete {
+                        patterns_created,
+                        patterns_merged,
+                        episodes_archived,
+                    } = &msg.payload
+                    {
+                        info!(
+                            from = %msg.from,
+                            created = patterns_created,
+                            merged = patterns_merged,
+                            archived = episodes_archived,
+                            "consolidation complete"
                         );
                     }
                 }
@@ -434,6 +456,13 @@ impl Conductor {
             self.tasks_since_scaffold_evolution = 0;
             self.send_scaffold_evolve_request(task).await;
         }
+
+        // Check if it's time to trigger memory consolidation
+        self.tasks_since_consolidation += 1;
+        if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
+            self.tasks_since_consolidation = 0;
+            self.send_consolidate_request(task).await;
+        }
     }
 
     /// Handle amend: re-send task to execution agent with feedback.
@@ -569,6 +598,13 @@ impl Conductor {
             self.send_scaffold_evolve_request(&task).await;
         }
 
+        // Count terminal failures toward consolidation trigger
+        self.tasks_since_consolidation += 1;
+        if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
+            self.tasks_since_consolidation = 0;
+            self.send_consolidate_request(&task).await;
+        }
+
         // Cleanup
         self.handoff_summaries.remove(&task_id);
     }
@@ -642,6 +678,26 @@ impl Conductor {
             MessageKind::SkillEvolveRequest,
             task.id,
             MessagePayload::SkillEvolveRequest {
+                trigger: "periodic".into(),
+                project_id: task.project.to_string(),
+            },
+        );
+        let _ = self.event_tx.send(msg.clone());
+        self.route_to_agent(&msg).await;
+    }
+
+    /// Send a fire-and-forget ConsolidateRequest to the ConsolidationAgent (if registered).
+    async fn send_consolidate_request(&self, task: &Task) {
+        if !self.agents.contains_key(&AgentId::MemoryConsolidator) {
+            return;
+        }
+
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::MemoryConsolidator,
+            MessageKind::ConsolidateRequest,
+            task.id,
+            MessagePayload::ConsolidateRequest {
                 trigger: "periodic".into(),
                 project_id: task.project.to_string(),
             },

@@ -59,6 +59,8 @@ pub enum MessageKind {
     SkillEvolveComplete,
     ScaffoldEvolveRequest,
     ScaffoldEvolveComplete,
+    ConsolidateRequest,
+    ConsolidateComplete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +127,18 @@ pub enum MessagePayload {
         evolutions_proposed: u32,
         #[serde(default)]
         evolutions_applied: u32,
+    },
+    ConsolidateRequest {
+        trigger: String,
+        project_id: String,
+    },
+    ConsolidateComplete {
+        #[serde(default)]
+        patterns_created: u32,
+        #[serde(default)]
+        patterns_merged: u32,
+        #[serde(default)]
+        episodes_archived: u32,
     },
 }
 
@@ -428,5 +442,59 @@ mod tests {
         let parsed: Message = serde_json::from_str(&json).unwrap();
         assert_eq!(msg.id, parsed.id);
         assert!(matches!(parsed.kind, MessageKind::ScaffoldEvolveRequest));
+    }
+
+    #[test]
+    fn consolidate_request_payload_serde() {
+        let payload = MessagePayload::ConsolidateRequest {
+            trigger: "periodic".into(),
+            project_id: "proj-1".into(),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"consolidate_request\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::ConsolidateRequest { trigger, project_id } = parsed {
+            assert_eq!(trigger, "periodic");
+            assert_eq!(project_id, "proj-1");
+        } else {
+            panic!("expected ConsolidateRequest payload");
+        }
+    }
+
+    #[test]
+    fn consolidate_complete_payload_serde() {
+        let payload = MessagePayload::ConsolidateComplete {
+            patterns_created: 3,
+            patterns_merged: 1,
+            episodes_archived: 10,
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"consolidate_complete\""));
+        let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
+        if let MessagePayload::ConsolidateComplete { patterns_created, patterns_merged, episodes_archived } = parsed {
+            assert_eq!(patterns_created, 3);
+            assert_eq!(patterns_merged, 1);
+            assert_eq!(episodes_archived, 10);
+        } else {
+            panic!("expected ConsolidateComplete payload");
+        }
+    }
+
+    #[test]
+    fn consolidate_request_message_roundtrip() {
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::MemoryConsolidator,
+            MessageKind::ConsolidateRequest,
+            TaskId::new(),
+            MessagePayload::ConsolidateRequest {
+                trigger: "pattern_detected".into(),
+                project_id: "proj-3".into(),
+            },
+        );
+        let json = serde_json::to_string(&msg).unwrap();
+        let parsed: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg.id, parsed.id);
+        assert!(matches!(parsed.kind, MessageKind::ConsolidateRequest));
     }
 }
