@@ -15,6 +15,9 @@ service SwarmX {
   rpc ReassignTask(ReassignTaskRequest) returns (AckResponse);
   rpc VetoTask(VetoTaskRequest) returns (AckResponse);
   rpc LiftVeto(LiftVetoRequest) returns (AckResponse);
+  rpc ListSkills(ListSkillsRequest) returns (ListSkillsResponse);
+  rpc GetSkill(GetSkillRequest) returns (SkillResponse);
+  rpc ListEpisodes(ListEpisodesRequest) returns (ListEpisodesResponse);
 }
 
 message Empty {}
@@ -114,3 +117,42 @@ message AckResponse {
   bool success = 1;
   string message = 2;
 }
+
+message ListSkillsRequest { optional string agent_id = 1; }
+message GetSkillRequest { string skill_id = 1; }
+message ListEpisodesRequest {
+  optional string agent_id = 1;
+  optional string project_id = 2;
+  uint32 limit = 3;
+}
+
+message SkillEntry {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string owner = 4;
+  uint32 version = 5;
+  uint32 invocation_count = 6;
+}
+
+message SkillResponse {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string owner = 4;
+  string body = 5;
+  uint32 version = 6;
+}
+
+message ListSkillsResponse { repeated SkillEntry skills = 1; }
+
+message EpisodeEntry {
+  string id = 1;
+  string task_id = 2;
+  string agent_id = 3;
+  string outcome = 4;
+  string created_at = 5;
+  string generalizable_lesson = 6;
+}
+
+message ListEpisodesResponse { repeated EpisodeEntry episodes = 1; }
