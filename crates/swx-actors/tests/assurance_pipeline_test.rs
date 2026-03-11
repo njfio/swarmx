@@ -66,6 +66,74 @@ impl Actor for StubApprovalAgent {
     }
 }
 
+/// A stub assurance agent that always returns Feedback (issues found).
+struct StubFeedbackAgent {
+    id: AgentId,
+}
+
+#[async_trait::async_trait]
+impl Actor for StubFeedbackAgent {
+    fn id(&self) -> AgentId {
+        self.id
+    }
+
+    async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+        use swx_core::artifact::CodeLocation;
+        use swx_core::message::{Feedback, Severity};
+
+        Ok(vec![Message::new(
+            self.id,
+            AgentId::Conductor,
+            MessageKind::Feedback,
+            msg.task_ref,
+            MessagePayload::Feedback(Feedback {
+                severity: Severity::Major,
+                location: CodeLocation {
+                    file: "src/lib.rs".into(),
+                    line: None,
+                    column: None,
+                    function: None,
+                    symbol: None,
+                },
+                description: "test coverage gaps found".into(),
+                evidence: "missing edge case tests".into(),
+                recommendation: "add tests".into(),
+            }),
+        )])
+    }
+
+    fn state(&self) -> AgentState {
+        AgentState::Idle
+    }
+}
+
+/// A stub resolver that always defers.
+struct StubDeferResolver;
+
+#[async_trait::async_trait]
+impl Actor for StubDeferResolver {
+    fn id(&self) -> AgentId {
+        AgentId::Resolver
+    }
+
+    async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+        Ok(vec![Message::new(
+            AgentId::Resolver,
+            AgentId::Conductor,
+            MessageKind::Status,
+            msg.task_ref,
+            MessagePayload::Status {
+                state: "defer".into(),
+                detail: Some("deferring feedback".into()),
+            },
+        )])
+    }
+
+    fn state(&self) -> AgentState {
+        AgentState::Idle
+    }
+}
+
 /// A stub backend agent that sends a handoff with an artifact.
 struct StubBackendAgent;
 
@@ -437,6 +505,112 @@ async fn no_assurance_agents_skips_review() {
     assert!(
         !found_review_request,
         "expected no ReviewRequest when no assurance agents are registered"
+    );
+
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
+}
+
+/// Test 4: `defer_clears_assurance_and_advances`
+///
+/// Two assurance agents are registered (Reviewer sends Feedback, Tester is pending).
+/// Resolver responds with "defer". The Conductor should clear all pending assurance
+/// state and advance Gate 5, reaching Merged despite the feedback.
+#[tokio::test]
+async fn defer_clears_assurance_and_advances() {
+    let store = test_store();
+    let gateway = mock_gateway();
+    let config = ConductorConfig::default();
+
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway,
+        config,
+    );
+
+    // Register Backend (execution)
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubBackendAgent),
+        outbox_tx.clone(),
+    ));
+
+    // Register Reviewer as a feedback agent (sends ISSUES, not approval)
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubFeedbackAgent { id: AgentId::Reviewer }),
+        outbox_tx.clone(),
+    ));
+
+    // Register Tester as a normal approval agent (but defer should clear it before it matters)
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubApprovalAgent { id: AgentId::Tester }),
+        outbox_tx.clone(),
+    ));
+
+    // Register Resolver that always defers
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubDeferResolver),
+        outbox_tx.clone(),
+    ));
+
+    // Insert task into store
+    let (_, task_id) = insert_in_progress_task(&store).await;
+
+    // Forward outbox -> conductor inbox (CRITICAL)
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    // Send Handoff from Backend with an artifact
+    conductor_tx.send(make_backend_handoff(task_id)).await.unwrap();
+
+    // Verify task reaches Merged state (via defer path)
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut reached_merged = false;
+    while std::time::Instant::now() < deadline {
+        let s = store.lock().await;
+        if let Ok(t) = s.get_task(&task_id) {
+            if matches!(t.state, TaskState::Merged) {
+                reached_merged = true;
+                break;
+            }
+        }
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        reached_merged,
+        "expected task to reach Merged after Resolver deferred feedback"
+    );
+
+    // Verify that a Feedback message appeared on the event bus (confirming the feedback path was exercised)
+    let mut found_feedback = false;
+    loop {
+        match event_rx.try_recv() {
+            Ok(msg) => {
+                if matches!(msg.kind, MessageKind::Feedback) {
+                    found_feedback = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(
+        found_feedback,
+        "expected Feedback message on event bus before defer"
     );
 
     drop(conductor_tx);
