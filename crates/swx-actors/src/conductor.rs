@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use swx_core::agent::AgentId;
+use swx_core::agent::{AgentId, AgentPool};
 use swx_core::config::{ConductorConfig, EvolutionConfig};
 use swx_core::id::TaskId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
@@ -13,7 +13,16 @@ use tracing::{info, warn, error};
 
 use crate::actor::ActorHandle;
 use crate::gatekeeper::{GateKeeper, SharedStore};
+use crate::planning::{check_gate1, check_gate2, parse_sub_tasks};
 use crate::router::TaskRouter;
+
+/// Accumulated context for tasks in the planning phase.
+struct PlanningContext {
+    original_description: String,
+    worktree_path: Option<PathBuf>,
+    spec_output: Option<String>,
+    architecture_output: Option<String>,
+}
 
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
 pub struct Conductor {
@@ -38,6 +47,8 @@ pub struct Conductor {
     tasks_since_consolidation: u32,
     /// Evolution config (for interval).
     evolution_config: EvolutionConfig,
+    /// Tasks currently in planning phase, with accumulated context.
+    planning_state: HashMap<TaskId, PlanningContext>,
     // NOTE: Full end-to-end branch routing (Handoff -> BranchComplete conversion) requires
     // branch-specific task IDs and a tree_search_tasks: HashMap<TaskId, String> mapping.
     // Currently, the SolutionTreeAgent dispatches all branches under the parent task ID,
@@ -70,6 +81,7 @@ impl Conductor {
             tasks_since_scaffold_evolution: 0,
             tasks_since_consolidation: 0,
             evolution_config: EvolutionConfig::default(),
+            planning_state: HashMap::new(),
         }
     }
 
@@ -91,6 +103,13 @@ impl Conductor {
     /// Set worktree path for a task (used by gate checks).
     pub fn set_worktree_path(&mut self, task_id: TaskId, path: PathBuf) {
         self.worktree_paths.insert(task_id, path);
+    }
+
+    /// Check if all three planning agents (Spec, Architect, Planner) are registered.
+    fn planning_agents_registered(&self) -> bool {
+        self.agents.contains_key(&AgentId::Spec)
+            && self.agents.contains_key(&AgentId::Architect)
+            && self.agents.contains_key(&AgentId::Planner)
     }
 
     /// Returns the list of registered execution agent IDs.
@@ -228,6 +247,35 @@ impl Conductor {
             _ => return,
         };
 
+        // Planning pipeline: if enabled and all planning agents registered, route to SpecAgent
+        if self.config.planning_enabled && self.planning_agents_registered() {
+            info!(task = %task_id, "planning enabled, routing to SpecAgent");
+            let worktree_path = match &msg.payload {
+                MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
+                _ => None,
+            };
+            self.planning_state.insert(task_id, PlanningContext {
+                original_description: description.clone(),
+                worktree_path: worktree_path.clone(),
+                spec_output: None,
+                architecture_output: None,
+            });
+            let spec_msg = Message::new(
+                AgentId::Conductor,
+                AgentId::Spec,
+                MessageKind::TaskAssign,
+                task_id,
+                MessagePayload::TaskAssign {
+                    description,
+                    worktree_path,
+                },
+            );
+            self.route_to_agent(&spec_msg).await;
+            return;
+        } else if self.config.planning_enabled && !self.planning_agents_registered() {
+            warn!(task = %task_id, "planning enabled but not all planning agents registered, falling through to normal routing");
+        }
+
         // Classify via router
         let available = self.execution_agents();
         let target = if available.is_empty() {
@@ -300,6 +348,12 @@ impl Conductor {
     async fn handle_handoff(&mut self, msg: &Message) {
         let task_id = msg.task_ref;
         info!(from = %msg.from, task = %task_id, "handoff received");
+
+        // Planning pipeline: if handoff is from a planning agent, handle in planning flow
+        if msg.from.pool() == AgentPool::Planning {
+            self.handle_planning_handoff(msg).await;
+            return;
+        }
 
         // Load task from store
         let mut task = match self.load_task(&task_id).await {
@@ -376,6 +430,171 @@ impl Conductor {
             info!(task = %task.id, "no reviewer registered, skipping review");
             self.advance_through_gate5(&mut task).await;
         }
+    }
+
+    /// Handle handoff from a planning agent (Spec, Architect, or Planner).
+    async fn handle_planning_handoff(&mut self, msg: &Message) {
+        let task_id = msg.task_ref;
+        let summary = match &msg.payload {
+            MessagePayload::Handoff(h) => h.summary.clone(),
+            _ => return,
+        };
+
+        match msg.from {
+            AgentId::Spec => {
+                if let Err(reason) = check_gate1(&summary) {
+                    warn!(task = %task_id, %reason, "gate 1 failed");
+                    self.planning_state.remove(&task_id);
+                    self.escalate_to_arbiter_hold(task_id, &reason).await;
+                    return;
+                }
+                info!(task = %task_id, "gate 1 passed, routing to ArchitectAgent");
+                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
+                    ctx.spec_output = Some(summary.clone());
+                    let description = format!(
+                        "# Original Task\n{}\n\n# Specification\n{}",
+                        ctx.original_description, summary
+                    );
+                    let worktree_path = ctx.worktree_path.clone();
+                    let arch_msg = Message::new(
+                        AgentId::Conductor, AgentId::Architect,
+                        MessageKind::TaskAssign, task_id,
+                        MessagePayload::TaskAssign { description, worktree_path },
+                    );
+                    self.route_to_agent(&arch_msg).await;
+                }
+            }
+            AgentId::Architect => {
+                if let Err(reason) = check_gate2(&summary) {
+                    warn!(task = %task_id, %reason, "gate 2 failed");
+                    self.planning_state.remove(&task_id);
+                    self.escalate_to_arbiter_hold(task_id, &reason).await;
+                    return;
+                }
+                info!(task = %task_id, "gate 2 passed, routing to PlannerAgent");
+                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
+                    ctx.architecture_output = Some(summary.clone());
+                    let description = format!(
+                        "# Original Task\n{}\n\n# Specification\n{}\n\n# Architecture\n{}",
+                        ctx.original_description,
+                        ctx.spec_output.as_deref().unwrap_or(""),
+                        summary
+                    );
+                    let worktree_path = ctx.worktree_path.clone();
+                    let plan_msg = Message::new(
+                        AgentId::Conductor, AgentId::Planner,
+                        MessageKind::TaskAssign, task_id,
+                        MessagePayload::TaskAssign { description, worktree_path },
+                    );
+                    self.route_to_agent(&plan_msg).await;
+                }
+            }
+            AgentId::Planner => {
+                info!(task = %task_id, "planning complete, parsing sub-tasks");
+                let ctx = self.planning_state.remove(&task_id);
+                let sub_tasks = parse_sub_tasks(&summary);
+
+                let parent_context = if let Some(ref ctx) = ctx {
+                    format!(
+                        "# Parent Task\n{}\n\n# Specification\n{}\n\n# Architecture\n{}",
+                        ctx.original_description,
+                        ctx.spec_output.as_deref().unwrap_or(""),
+                        ctx.architecture_output.as_deref().unwrap_or("")
+                    )
+                } else {
+                    String::new()
+                };
+
+                let project_id = if let Some(parent_task) = self.load_task(&task_id).await {
+                    parent_task.project
+                } else {
+                    swx_core::id::ProjectId::new()
+                };
+
+                let worktree_path = ctx.as_ref().and_then(|c| c.worktree_path.clone());
+
+                for sub in &sub_tasks {
+                    let sub_description = if parent_context.is_empty() {
+                        sub.description.clone()
+                    } else {
+                        format!("{}\n\n---\n\n# Sub-Task\n{}", parent_context, sub.description)
+                    };
+
+                    let sub_task = swx_core::task::Task::new(
+                        sub.description.clone(),
+                        sub_description.clone(),
+                        project_id,
+                    );
+                    let sub_task_id = sub_task.id;
+                    {
+                        let store = self.store.lock().await;
+                        if let Err(e) = store.insert_task(&sub_task) {
+                            error!(error = %e, "failed to insert sub-task");
+                            continue;
+                        }
+                    }
+                    self.route_sub_task(sub_task_id, &sub_description, &worktree_path, &sub.agent_hint).await;
+                }
+                // Transition parent task to Blocked
+                if let Some(mut parent) = self.load_task(&task_id).await {
+                    let _ = parent.transition(TaskState::Blocked {
+                        reason: "waiting for sub-tasks".to_string(),
+                    });
+                    self.update_task_in_store(&parent).await;
+                }
+
+                info!(task = %task_id, count = sub_tasks.len(), "dispatched sub-tasks");
+            }
+            _ => {
+                warn!(from = %msg.from, task = %task_id, "unexpected planning handoff source");
+            }
+        }
+    }
+
+    /// Route a sub-task to an execution agent, optionally using the agent hint.
+    async fn route_sub_task(
+        &mut self,
+        task_id: TaskId,
+        description: &str,
+        worktree_path: &Option<PathBuf>,
+        agent_hint: &Option<String>,
+    ) {
+        let target = if let Some(hint) = agent_hint {
+            let normalized = hint.trim_start_matches('@');
+            match normalized {
+                "frontend" => AgentId::Frontend,
+                "backend" => AgentId::Backend,
+                "api" => AgentId::Api,
+                "data" => AgentId::Data,
+                "infra" => AgentId::Infra,
+                "integrator" => AgentId::Integrator,
+                _ => {
+                    let available = self.execution_agents();
+                    if available.is_empty() { AgentId::Backend } else {
+                        self.router.classify(description, &available).await
+                    }
+                }
+            }
+        } else {
+            let available = self.execution_agents();
+            if available.is_empty() { AgentId::Backend } else {
+                self.router.classify(description, &available).await
+            }
+        };
+        info!(task = %task_id, agent = %target, "sub-task routed");
+        if let Some(mut task) = self.load_task(&task_id).await {
+            task.agent = Some(target);
+            self.update_task_in_store(&task).await;
+        }
+        let routed_msg = Message::new(
+            AgentId::Conductor, target,
+            MessageKind::TaskAssign, task_id,
+            MessagePayload::TaskAssign {
+                description: description.to_string(),
+                worktree_path: worktree_path.clone(),
+            },
+        );
+        self.route_to_agent(&routed_msg).await;
     }
 
     /// Handle Status messages — dispatch based on sender and state.
