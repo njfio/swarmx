@@ -59,6 +59,33 @@ pub async fn diff_stat(repo: &Path) -> GitResult<String> {
     git(repo, &["diff", "--stat"]).await
 }
 
+/// Get the unified diff of a branch against its merge-base with the default branch.
+/// Returns the full `git diff` output as a string.
+pub async fn diff_branch(repo: &Path, branch: &str) -> GitResult<String> {
+    // Determine the default branch (main or master)
+    let default_branch = match git(repo, &["rev-parse", "--verify", "main"]).await {
+        Ok(_) => "main",
+        Err(_) => "master",
+    };
+
+    // Find merge-base between default branch and the task branch
+    let merge_base = git(repo, &["merge-base", default_branch, branch]).await?;
+
+    // Get the full diff from merge-base to branch tip
+    git(repo, &["diff", &merge_base, branch]).await
+}
+
+/// Get the diff stat of a branch against its merge-base.
+pub async fn diff_branch_stat(repo: &Path, branch: &str) -> GitResult<String> {
+    let default_branch = match git(repo, &["rev-parse", "--verify", "main"]).await {
+        Ok(_) => "main",
+        Err(_) => "master",
+    };
+
+    let merge_base = git(repo, &["merge-base", default_branch, branch]).await?;
+    git(repo, &["diff", "--stat", &merge_base, branch]).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +128,45 @@ mod tests {
         create_branch(&path, "task/test-123").await.unwrap();
         let branch = current_branch(&path).await.unwrap();
         assert_eq!(branch, "task/test-123");
+    }
+
+    #[tokio::test]
+    async fn diff_branch_shows_changes() {
+        let (_dir, path) = temp_repo().await;
+
+        // Create a feature branch and make changes
+        create_branch(&path, "task/diff-test").await.unwrap();
+        fs::write(path.join("new_file.txt"), "hello world\n").unwrap();
+        git(&path, &["add", "."]).await.unwrap();
+        git(&path, &["commit", "-m", "add new file"]).await.unwrap();
+
+        // Get the diff of this branch against the default branch
+        let diff = diff_branch(&path, "task/diff-test").await.unwrap();
+        assert!(diff.contains("new_file.txt"), "diff should mention the new file");
+        assert!(diff.contains("hello world"), "diff should contain the new content");
+    }
+
+    #[tokio::test]
+    async fn diff_branch_stat_shows_summary() {
+        let (_dir, path) = temp_repo().await;
+
+        create_branch(&path, "task/stat-test").await.unwrap();
+        fs::write(path.join("stats.txt"), "data\n").unwrap();
+        git(&path, &["add", "."]).await.unwrap();
+        git(&path, &["commit", "-m", "add stats"]).await.unwrap();
+
+        let stat = diff_branch_stat(&path, "task/stat-test").await.unwrap();
+        assert!(stat.contains("stats.txt"), "stat should mention the changed file");
+    }
+
+    #[tokio::test]
+    async fn diff_branch_empty_when_no_changes() {
+        let (_dir, path) = temp_repo().await;
+
+        // Create a branch with no changes
+        create_branch(&path, "task/empty-diff").await.unwrap();
+
+        let diff = diff_branch(&path, "task/empty-diff").await.unwrap();
+        assert!(diff.is_empty(), "diff should be empty when no changes");
     }
 }

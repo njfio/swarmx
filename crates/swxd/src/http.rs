@@ -44,6 +44,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tasks/{id}/report", get(get_task_report))
         .route("/api/tasks/{id}/veto", post(veto_task))
         .route("/api/tasks/{id}/approve", post(approve_task))
+        // Task Graph DAG (PRD §8.2)
+        .route("/api/tasks/graph", get(task_graph))
         // Agents
         .route("/api/agents", get(list_agents))
         .route("/api/agents/{id}/metrics", get(agent_metrics))
@@ -197,7 +199,10 @@ struct EvolutionJson {
 #[derive(Serialize)]
 struct DiffJson {
     task_id: String,
+    branch: Option<String>,
     diff: String,
+    stat: String,
+    files_changed: usize,
 }
 
 #[derive(Serialize)]
@@ -214,6 +219,29 @@ struct MessageJson {
     kind: String,
     payload: String,
     timestamp: String,
+}
+
+// ── Task Graph types (PRD §8.2) ─────────────────────────────────────
+
+#[derive(Serialize)]
+struct TaskGraphJson {
+    nodes: Vec<TaskGraphNode>,
+    edges: Vec<TaskGraphEdge>,
+}
+
+#[derive(Serialize)]
+struct TaskGraphNode {
+    id: String,
+    title: String,
+    state: String,
+    agent: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TaskGraphEdge {
+    from: String,
+    to: String,
+    kind: String, // "depends_on" or "blocks"
 }
 
 #[derive(Serialize)]
@@ -352,16 +380,53 @@ async fn get_task_diff(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    // Verify task exists
-    let store = state.store.lock().await;
-    let _task = store
-        .get_task(&task_id)
-        .map_err(|_| ApiError::not_found("task not found"))?;
+    // Get task and its branch info
+    let task = {
+        let store = state.store.lock().await;
+        store
+            .get_task(&task_id)
+            .map_err(|_| ApiError::not_found("task not found"))?
+    };
 
-    // Diff requires git worktree — stub for now, returns empty diff
+    let branch = match &task.branch {
+        Some(b) => b.clone(),
+        None => {
+            // No branch assigned — return empty diff
+            return Ok(Json(DiffJson {
+                task_id: id,
+                branch: None,
+                diff: String::new(),
+                stat: String::new(),
+                files_changed: 0,
+            }));
+        }
+    };
+
+    // Determine repository root (current working directory or project root)
+    let repo_root = std::env::current_dir()
+        .map_err(|e| ApiError::internal(format!("cannot determine cwd: {e}")))?;
+
+    // Compute diff against default branch
+    let diff = swx_git::ops::diff_branch(&repo_root, &branch)
+        .await
+        .unwrap_or_default();
+
+    let stat = swx_git::ops::diff_branch_stat(&repo_root, &branch)
+        .await
+        .unwrap_or_default();
+
+    // Count files changed from the stat output (each file line ends with | ...)
+    let files_changed = stat
+        .lines()
+        .filter(|line| line.contains('|'))
+        .count();
+
     Ok(Json(DiffJson {
         task_id: id,
-        diff: String::new(),
+        branch: Some(branch),
+        diff,
+        stat,
+        files_changed,
     }))
 }
 
@@ -474,6 +539,57 @@ async fn approve_task(
         success: true,
         message: format!("task {task_id} approved"),
     }))
+}
+
+// ── Task Graph DAG (PRD §8.2) ────────────────────────────────────────
+
+async fn task_graph(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ListTasksQuery>,
+) -> Result<Json<TaskGraphJson>, ApiError> {
+    let project = match params.project_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(pid) => Some(
+            ProjectId::from_string(pid)
+                .map_err(|e| ApiError::bad_request(format!("invalid project_id: {e}")))?,
+        ),
+        None => None,
+    };
+
+    let store = state.store.lock().await;
+    let tasks = store
+        .list_tasks(project.as_ref(), None)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let nodes: Vec<TaskGraphNode> = tasks
+        .iter()
+        .map(|t| TaskGraphNode {
+            id: t.id.to_string(),
+            title: t.title.clone(),
+            state: format!("{:?}", t.state),
+            agent: t.agent.map(|a| a.to_string()),
+        })
+        .collect();
+
+    let mut edges = Vec::new();
+    for task in &tasks {
+        let from_id = task.id.to_string();
+        for dep in &task.depends_on {
+            edges.push(TaskGraphEdge {
+                from: dep.to_string(),
+                to: from_id.clone(),
+                kind: "depends_on".to_string(),
+            });
+        }
+        for blocked in &task.blocks {
+            edges.push(TaskGraphEdge {
+                from: from_id.clone(),
+                to: blocked.to_string(),
+                kind: "blocks".to_string(),
+            });
+        }
+    }
+
+    Ok(Json(TaskGraphJson { nodes, edges }))
 }
 
 async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>> {
