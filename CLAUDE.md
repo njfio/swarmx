@@ -38,8 +38,18 @@ ANTHROPIC_API_KEY=sk-ant-... cargo run -p swxd
 # Use the CLI
 cargo run -p swx -- daemon status
 cargo run -p swx -- task create "description"
+cargo run -p swx -- task list
+cargo run -p swx -- task list --state in_progress
+cargo run -p swx -- task show <task-id>
+cargo run -p swx -- task cancel <task-id>
 cargo run -p swx -- watch <task-id>
 cargo run -p swx -- gate status <task-id>
+cargo run -p swx -- agent list
+cargo run -p swx -- agent show backend
+
+# JSON output (works with any command)
+cargo run -p swx -- --json task list
+cargo run -p swx -- --json agent list
 ```
 
 ## Architecture
