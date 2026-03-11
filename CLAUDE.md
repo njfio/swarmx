@@ -63,6 +63,9 @@ cargo run -p swx -- evolve reject <evolution-id>
 cargo run -p swx -- evolve rollback <evolution-id>
 cargo run -p swx -- evolve history
 cargo run -p swx -- evolve history --limit 100
+cargo run -p swx -- review show <task-id>
+cargo run -p swx -- review approve <task-id>
+cargo run -p swx -- review reject <task-id> "needs more tests"
 
 # JSON output (works with any command)
 cargo run -p swx -- --json task list
