@@ -7,3 +7,4 @@ pub mod planner;
 pub mod resolver;
 pub mod reviewer;
 pub mod spec;
+pub mod tester;
