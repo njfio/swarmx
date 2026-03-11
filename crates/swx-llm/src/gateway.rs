@@ -3,14 +3,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
+use crate::cache::{CacheConfig, CacheStats, ResponseCache};
 use crate::provider::*;
 use crate::resilience::{CircuitBreaker, RateLimiter, RetryConfig, with_retry};
 use swx_core::agent::AgentId;
 
 /// Central LLM access point. Routes agents to providers, tracks tokens, enforces budgets.
-/// Includes retry, circuit breaker, and rate limiting per PRD §11.2/11.3.
+/// Includes retry, circuit breaker, rate limiting, and response cache per PRD §11.2/11.3.
 pub struct LlmGateway {
     providers: HashMap<String, Arc<dyn LlmProvider>>,
     model_routing: HashMap<String, String>, // agent_name -> model_id
@@ -21,6 +22,7 @@ pub struct LlmGateway {
     retry_config: RetryConfig,
     circuit_breaker: Arc<CircuitBreaker>,
     rate_limiter: Arc<RateLimiter>,
+    cache: Arc<ResponseCache>,
 }
 
 impl LlmGateway {
@@ -37,7 +39,23 @@ impl LlmGateway {
             circuit_breaker: Arc::new(CircuitBreaker::new(3, Duration::from_secs(30))),
             // Rate limiter: max 10 concurrent requests, min 100ms between requests
             rate_limiter: Arc::new(RateLimiter::new(10, Duration::from_millis(100))),
+            cache: Arc::new(ResponseCache::new(CacheConfig::default())),
         }
+    }
+
+    /// Set custom cache configuration.
+    pub fn set_cache_config(&mut self, config: CacheConfig) {
+        self.cache = Arc::new(ResponseCache::new(config));
+    }
+
+    /// Get cache statistics.
+    pub async fn cache_stats(&self) -> CacheStats {
+        self.cache.stats().await
+    }
+
+    /// Clear the response cache.
+    pub async fn clear_cache(&self) {
+        self.cache.clear().await;
     }
 
     /// Set custom retry configuration.
@@ -104,6 +122,12 @@ impl LlmGateway {
             ..Default::default()
         };
 
+        // Check response cache
+        if let Some(cached_stream) = self.cache.get(messages, tools, &model_config).await {
+            debug!(agent = %agent, task = %task_id, "LLM cache hit");
+            return Ok(cached_stream);
+        }
+
         // Find provider (for now, always use first available)
         let provider = self.providers.values().next()
             .ok_or_else(|| anyhow::anyhow!("no LLM provider configured"))?
@@ -141,8 +165,25 @@ impl LlmGateway {
             Err(_) => cb.record_failure().await,
         }
 
-        // Token tracking is handled by the caller via record_usage() after stream completes.
-        stream
+        // Wrap stream to collect events for caching
+        let stream = stream?;
+        let cache = self.cache.clone();
+        let cache_msgs = messages.to_vec();
+        let cache_tools = tools.to_vec();
+        let cache_model_config = model_config.clone();
+
+        let wrapped = async_stream::stream! {
+            let mut collected = Vec::new();
+            tokio::pin!(stream);
+            while let Some(event) = tokio_stream::StreamExt::next(&mut stream).await {
+                collected.push(event.clone());
+                yield event;
+            }
+            // Store in cache after stream is fully consumed
+            cache.put(&cache_msgs, &cache_tools, &cache_model_config, collected).await;
+        };
+
+        Ok(Box::pin(wrapped))
     }
 
     pub async fn record_usage(&self, task_id: &str, input_tokens: u64, output_tokens: u64) {
