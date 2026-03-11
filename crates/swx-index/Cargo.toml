@@ -6,8 +6,8 @@ edition = "2021"
 [dependencies]
 swx-intel = { path = "../swx-intel" }
 lancedb = "0.26"
-arrow-array = "54"
-arrow-schema = "54"
+arrow-array = "57"
+arrow-schema = "57"
 async-trait = "0.1"
 futures = "0.3"
 reqwest = { version = "0.12", features = ["json"] }
