@@ -164,6 +164,8 @@ pub struct ConductorConfig {
     pub max_amend_attempts: u8,
     #[serde(default)]
     pub tree_search: TreeSearchConfig,
+    #[serde(default)]
+    pub planning_enabled: bool,
 }
 
 fn default_max_amend_attempts() -> u8 { 3 }
@@ -173,6 +175,7 @@ impl Default for ConductorConfig {
         Self {
             max_amend_attempts: default_max_amend_attempts(),
             tree_search: TreeSearchConfig::default(),
+            planning_enabled: false,
         }
     }
 }
@@ -343,5 +346,18 @@ rollback_threshold = 0.2
         assert_eq!(config.branching_factor, 2);
         assert_eq!(config.max_concurrent, 4);
         assert!(!config.enabled);
+    }
+
+    #[test]
+    fn conductor_config_planning_disabled_by_default() {
+        let config = ConductorConfig::default();
+        assert!(!config.planning_enabled);
+    }
+
+    #[test]
+    fn conductor_config_planning_from_toml() {
+        let toml_str = "[conductor]\nplanning_enabled = true";
+        let project: ProjectFile = toml::from_str(toml_str).unwrap();
+        assert!(project.conductor.planning_enabled);
     }
 }

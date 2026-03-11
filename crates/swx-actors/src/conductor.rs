@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use swx_core::agent::AgentId;
+use swx_core::agent::{AgentId, AgentPool};
 use swx_core::config::{ConductorConfig, EvolutionConfig};
 use swx_core::id::TaskId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
@@ -13,7 +13,21 @@ use tracing::{info, warn, error};
 
 use crate::actor::ActorHandle;
 use crate::gatekeeper::{GateKeeper, SharedStore};
+use crate::planning::{check_gate1, check_gate2, parse_sub_tasks};
 use crate::router::TaskRouter;
+
+/// Accumulated context for tasks in the planning phase.
+struct PlanningContext {
+    original_description: String,
+    worktree_path: Option<PathBuf>,
+    spec_output: Option<String>,
+    architecture_output: Option<String>,
+}
+
+/// Tracks which assurance agents have pending reviews for a task.
+struct AssuranceState {
+    pending: HashSet<AgentId>,
+}
 
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
 pub struct Conductor {
@@ -38,6 +52,10 @@ pub struct Conductor {
     tasks_since_consolidation: u32,
     /// Evolution config (for interval).
     evolution_config: EvolutionConfig,
+    /// Tasks currently in planning phase, with accumulated context.
+    planning_state: HashMap<TaskId, PlanningContext>,
+    /// Tasks currently in assurance phase, tracking pending agent responses.
+    assurance_state: HashMap<TaskId, AssuranceState>,
     // NOTE: Full end-to-end branch routing (Handoff -> BranchComplete conversion) requires
     // branch-specific task IDs and a tree_search_tasks: HashMap<TaskId, String> mapping.
     // Currently, the SolutionTreeAgent dispatches all branches under the parent task ID,
@@ -70,6 +88,8 @@ impl Conductor {
             tasks_since_scaffold_evolution: 0,
             tasks_since_consolidation: 0,
             evolution_config: EvolutionConfig::default(),
+            planning_state: HashMap::new(),
+            assurance_state: HashMap::new(),
         }
     }
 
@@ -91,6 +111,13 @@ impl Conductor {
     /// Set worktree path for a task (used by gate checks).
     pub fn set_worktree_path(&mut self, task_id: TaskId, path: PathBuf) {
         self.worktree_paths.insert(task_id, path);
+    }
+
+    /// Check if all three planning agents (Spec, Architect, Planner) are registered.
+    fn planning_agents_registered(&self) -> bool {
+        self.agents.contains_key(&AgentId::Spec)
+            && self.agents.contains_key(&AgentId::Architect)
+            && self.agents.contains_key(&AgentId::Planner)
     }
 
     /// Returns the list of registered execution agent IDs.
@@ -228,6 +255,35 @@ impl Conductor {
             _ => return,
         };
 
+        // Planning pipeline: if enabled and all planning agents registered, route to SpecAgent
+        if self.config.planning_enabled && self.planning_agents_registered() {
+            info!(task = %task_id, "planning enabled, routing to SpecAgent");
+            let worktree_path = match &msg.payload {
+                MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
+                _ => None,
+            };
+            self.planning_state.insert(task_id, PlanningContext {
+                original_description: description.clone(),
+                worktree_path: worktree_path.clone(),
+                spec_output: None,
+                architecture_output: None,
+            });
+            let spec_msg = Message::new(
+                AgentId::Conductor,
+                AgentId::Spec,
+                MessageKind::TaskAssign,
+                task_id,
+                MessagePayload::TaskAssign {
+                    description,
+                    worktree_path,
+                },
+            );
+            self.route_to_agent(&spec_msg).await;
+            return;
+        } else if self.config.planning_enabled && !self.planning_agents_registered() {
+            warn!(task = %task_id, "planning enabled but not all planning agents registered, falling through to normal routing");
+        }
+
         // Classify via router
         let available = self.execution_agents();
         let target = if available.is_empty() {
@@ -301,6 +357,12 @@ impl Conductor {
         let task_id = msg.task_ref;
         info!(from = %msg.from, task = %task_id, "handoff received");
 
+        // Planning pipeline: if handoff is from a planning agent, handle in planning flow
+        if msg.from.pool() == AgentPool::Planning {
+            self.handle_planning_handoff(msg).await;
+            return;
+        }
+
         // Load task from store
         let mut task = match self.load_task(&task_id).await {
             Some(t) => t,
@@ -358,38 +420,206 @@ impl Conductor {
             self.handoff_summaries.insert(task.id, h.summary.clone());
         }
 
-        // Send ReviewRequest to @reviewer
-        if self.agents.contains_key(&AgentId::Reviewer) {
-            let review_msg = Message::new(
-                AgentId::Conductor,
-                AgentId::Reviewer,
-                MessageKind::ReviewRequest,
-                task.id,
-                MessagePayload::ReviewRequest {
-                    description: task.description.clone(),
-                    handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
-                },
-            );
-            self.route_to_agent(&review_msg).await;
-        } else {
-            // No reviewer registered: skip review, go straight to Gate 5
-            info!(task = %task.id, "no reviewer registered, skipping review");
+        // Fan-out ReviewRequest to all registered assurance agents
+        let assurance_agents: HashSet<AgentId> = self.agents.keys()
+            .filter(|id| id.pool() == AgentPool::Assurance)
+            .copied()
+            .collect();
+
+        if assurance_agents.is_empty() {
+            info!(task = %task.id, "no assurance agents registered, skipping review");
             self.advance_through_gate5(&mut task).await;
+        } else {
+            info!(task = %task.id, count = assurance_agents.len(), "dispatching to assurance agents");
+            self.assurance_state.insert(task.id, AssuranceState {
+                pending: assurance_agents.clone(),
+            });
+            for agent_id in &assurance_agents {
+                let review_msg = Message::new(
+                    AgentId::Conductor,
+                    *agent_id,
+                    MessageKind::ReviewRequest,
+                    task.id,
+                    MessagePayload::ReviewRequest {
+                        description: task.description.clone(),
+                        handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
+                    },
+                );
+                self.route_to_agent(&review_msg).await;
+            }
         }
+    }
+
+    /// Handle handoff from a planning agent (Spec, Architect, or Planner).
+    async fn handle_planning_handoff(&mut self, msg: &Message) {
+        let task_id = msg.task_ref;
+        let summary = match &msg.payload {
+            MessagePayload::Handoff(h) => h.summary.clone(),
+            _ => return,
+        };
+
+        match msg.from {
+            AgentId::Spec => {
+                if let Err(reason) = check_gate1(&summary) {
+                    warn!(task = %task_id, %reason, "gate 1 failed");
+                    self.planning_state.remove(&task_id);
+                    self.escalate_to_arbiter_hold(task_id, &reason).await;
+                    return;
+                }
+                info!(task = %task_id, "gate 1 passed, routing to ArchitectAgent");
+                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
+                    ctx.spec_output = Some(summary.clone());
+                    let description = format!(
+                        "# Original Task\n{}\n\n# Specification\n{}",
+                        ctx.original_description, summary
+                    );
+                    let worktree_path = ctx.worktree_path.clone();
+                    let arch_msg = Message::new(
+                        AgentId::Conductor, AgentId::Architect,
+                        MessageKind::TaskAssign, task_id,
+                        MessagePayload::TaskAssign { description, worktree_path },
+                    );
+                    self.route_to_agent(&arch_msg).await;
+                }
+            }
+            AgentId::Architect => {
+                if let Err(reason) = check_gate2(&summary) {
+                    warn!(task = %task_id, %reason, "gate 2 failed");
+                    self.planning_state.remove(&task_id);
+                    self.escalate_to_arbiter_hold(task_id, &reason).await;
+                    return;
+                }
+                info!(task = %task_id, "gate 2 passed, routing to PlannerAgent");
+                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
+                    ctx.architecture_output = Some(summary.clone());
+                    let description = format!(
+                        "# Original Task\n{}\n\n# Specification\n{}\n\n# Architecture\n{}",
+                        ctx.original_description,
+                        ctx.spec_output.as_deref().unwrap_or(""),
+                        summary
+                    );
+                    let worktree_path = ctx.worktree_path.clone();
+                    let plan_msg = Message::new(
+                        AgentId::Conductor, AgentId::Planner,
+                        MessageKind::TaskAssign, task_id,
+                        MessagePayload::TaskAssign { description, worktree_path },
+                    );
+                    self.route_to_agent(&plan_msg).await;
+                }
+            }
+            AgentId::Planner => {
+                info!(task = %task_id, "planning complete, parsing sub-tasks");
+                let ctx = self.planning_state.remove(&task_id);
+                let sub_tasks = parse_sub_tasks(&summary);
+
+                let parent_context = if let Some(ref ctx) = ctx {
+                    format!(
+                        "# Parent Task\n{}\n\n# Specification\n{}\n\n# Architecture\n{}",
+                        ctx.original_description,
+                        ctx.spec_output.as_deref().unwrap_or(""),
+                        ctx.architecture_output.as_deref().unwrap_or("")
+                    )
+                } else {
+                    String::new()
+                };
+
+                let project_id = if let Some(parent_task) = self.load_task(&task_id).await {
+                    parent_task.project
+                } else {
+                    swx_core::id::ProjectId::new()
+                };
+
+                let worktree_path = ctx.as_ref().and_then(|c| c.worktree_path.clone());
+
+                for sub in &sub_tasks {
+                    let sub_description = if parent_context.is_empty() {
+                        sub.description.clone()
+                    } else {
+                        format!("{}\n\n---\n\n# Sub-Task\n{}", parent_context, sub.description)
+                    };
+
+                    let sub_task = swx_core::task::Task::new(
+                        sub.description.clone(),
+                        sub_description.clone(),
+                        project_id,
+                    );
+                    let sub_task_id = sub_task.id;
+                    {
+                        let store = self.store.lock().await;
+                        if let Err(e) = store.insert_task(&sub_task) {
+                            error!(error = %e, "failed to insert sub-task");
+                            continue;
+                        }
+                    }
+                    self.route_sub_task(sub_task_id, &sub_description, &worktree_path, &sub.agent_hint).await;
+                }
+                // Transition parent task to Blocked
+                if let Some(mut parent) = self.load_task(&task_id).await {
+                    let _ = parent.transition(TaskState::Blocked {
+                        reason: "waiting for sub-tasks".to_string(),
+                    });
+                    self.update_task_in_store(&parent).await;
+                }
+
+                info!(task = %task_id, count = sub_tasks.len(), "dispatched sub-tasks");
+            }
+            _ => {
+                warn!(from = %msg.from, task = %task_id, "unexpected planning handoff source");
+            }
+        }
+    }
+
+    /// Route a sub-task to an execution agent, optionally using the agent hint.
+    async fn route_sub_task(
+        &mut self,
+        task_id: TaskId,
+        description: &str,
+        worktree_path: &Option<PathBuf>,
+        agent_hint: &Option<String>,
+    ) {
+        let target = if let Some(hint) = agent_hint {
+            let normalized = hint.trim_start_matches('@');
+            match normalized {
+                "frontend" => AgentId::Frontend,
+                "backend" => AgentId::Backend,
+                "api" => AgentId::Api,
+                "data" => AgentId::Data,
+                "infra" => AgentId::Infra,
+                "integrator" => AgentId::Integrator,
+                _ => {
+                    let available = self.execution_agents();
+                    if available.is_empty() { AgentId::Backend } else {
+                        self.router.classify(description, &available).await
+                    }
+                }
+            }
+        } else {
+            let available = self.execution_agents();
+            if available.is_empty() { AgentId::Backend } else {
+                self.router.classify(description, &available).await
+            }
+        };
+        info!(task = %task_id, agent = %target, "sub-task routed");
+        if let Some(mut task) = self.load_task(&task_id).await {
+            task.agent = Some(target);
+            self.update_task_in_store(&task).await;
+        }
+        let routed_msg = Message::new(
+            AgentId::Conductor, target,
+            MessageKind::TaskAssign, task_id,
+            MessagePayload::TaskAssign {
+                description: description.to_string(),
+                worktree_path: worktree_path.clone(),
+            },
+        );
+        self.route_to_agent(&routed_msg).await;
     }
 
     /// Handle Status messages — dispatch based on sender and state.
     async fn handle_status(&mut self, msg: &Message) {
         if let MessagePayload::Status { ref state, ref detail } = msg.payload {
             match (msg.from, state.as_str()) {
-                (AgentId::Reviewer, "review_approved") => {
-                    info!(task = %msg.task_ref, "review approved");
-                    self.handle_review_approved(msg).await;
-                }
-                (AgentId::Reviewer, "review_error") => {
-                    warn!(task = %msg.task_ref, detail = ?detail, "review parse error, escalating");
-                    self.escalate_to_arbiter_hold(msg.task_ref, "review parse error").await;
-                }
+                // Resolver arms — exact match, must come before assurance guard
                 (AgentId::Resolver, "amend") => {
                     info!(task = %msg.task_ref, "resolver decided: amend");
                     self.handle_amend(msg).await;
@@ -398,9 +628,16 @@ impl Conductor {
                     info!(task = %msg.task_ref, "resolver decided: defer");
                     self.handle_defer(msg).await;
                 }
-                _ => {
-                    // Other status messages are broadcast-only (already handled above)
+                // Assurance agents — pool-based guard
+                (agent, "review_approved") if agent.pool() == AgentPool::Assurance => {
+                    info!(task = %msg.task_ref, agent = %agent, "assurance approved");
+                    self.handle_assurance_approved(msg.task_ref, agent).await;
                 }
+                (agent, "review_error") if agent.pool() == AgentPool::Assurance => {
+                    warn!(task = %msg.task_ref, agent = %agent, detail = ?detail, "assurance review parse error");
+                    self.handle_assurance_error(msg.task_ref, agent).await;
+                }
+                _ => {}
             }
         }
     }
@@ -418,15 +655,30 @@ impl Conductor {
         self.route_to_agent(&resolver_msg).await;
     }
 
-    /// Review approved: run Gate 5, advance to Merged.
-    async fn handle_review_approved(&mut self, msg: &Message) {
-        let task_id = msg.task_ref;
-        let mut task = match self.load_task(&task_id).await {
-            Some(t) => t,
-            None => return,
+    /// Handle approval from an assurance agent. When all pending agents have approved,
+    /// advance through Gate 5.
+    async fn handle_assurance_approved(&mut self, task_id: TaskId, agent_id: AgentId) {
+        let all_done = if let Some(state) = self.assurance_state.get_mut(&task_id) {
+            state.pending.remove(&agent_id);
+            state.pending.is_empty()
+        } else {
+            return;
         };
 
-        self.advance_through_gate5(&mut task).await;
+        if all_done {
+            self.assurance_state.remove(&task_id);
+            if let Some(mut task) = self.load_task(&task_id).await {
+                self.advance_through_gate5(&mut task).await;
+            }
+        }
+    }
+
+    /// Handle review parse error from an assurance agent.
+    async fn handle_assurance_error(&mut self, task_id: TaskId, agent_id: AgentId) {
+        if let Some(state) = self.assurance_state.get_mut(&task_id) {
+            state.pending.remove(&agent_id);
+        }
+        self.escalate_to_arbiter_hold(task_id, &format!("{:?} review parse error", agent_id)).await;
     }
 
     /// Run Gate 5 and advance task to Approved -> Merged.
@@ -454,6 +706,7 @@ impl Conductor {
 
         // Cleanup
         self.handoff_summaries.remove(&task.id);
+        self.assurance_state.remove(&task.id);
 
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
@@ -568,10 +821,13 @@ impl Conductor {
         }
     }
 
-    /// Handle defer: log deferral, run Gate 5 to advance.
+    /// Handle defer: log deferral, clear assurance state, run Gate 5 to advance.
     async fn handle_defer(&mut self, msg: &Message) {
         let task_id = msg.task_ref;
-        info!(task = %task_id, "deferring feedback, advancing to gate 5");
+        info!(task = %task_id, "deferring feedback, clearing assurance and advancing to gate 5");
+
+        // Clear all pending assurance for this task — defer means "proceed now"
+        self.assurance_state.remove(&task_id);
 
         let mut task = match self.load_task(&task_id).await {
             Some(t) => t,
@@ -632,6 +888,7 @@ impl Conductor {
 
         // Cleanup
         self.handoff_summaries.remove(&task_id);
+        self.assurance_state.remove(&task_id);
     }
 
     async fn load_task(&self, task_id: &TaskId) -> Option<Task> {
