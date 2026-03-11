@@ -158,6 +158,17 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS idx_tree_nodes_tree_id ON tree_nodes(tree_id);
             CREATE INDEX IF NOT EXISTS idx_tree_nodes_task_id ON tree_nodes(task_id);
+
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_path TEXT NOT NULL,
+                languages TEXT NOT NULL DEFAULT '[]',
+                repos TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_root ON projects(root_path);
             "
         )?;
         Ok(())
