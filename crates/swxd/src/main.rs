@@ -265,6 +265,193 @@ impl SwarmX for SwxService {
             .collect();
         Ok(Response::new(pb::AgentListResponse { agents }))
     }
+
+    async fn pause_task(
+        &self,
+        request: Request<pb::PauseTaskRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+
+        let mut task = {
+            let store = self.store.lock().await;
+            store.get_task(&task_id)
+                .map_err(|_| Status::not_found("task not found"))?
+        };
+
+        let current_state = format!("{:?}", task.state);
+        task.transition(TaskState::Blocked { reason: "paused by user".into() })
+            .map_err(|_| Status::failed_precondition(format!(
+                "cannot pause task in state {}", current_state
+            )))?;
+
+        {
+            let store = self.store.lock().await;
+            store.update_task(&task)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        }
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("task {} paused", task_id),
+        }))
+    }
+
+    async fn resume_task(
+        &self,
+        request: Request<pb::ResumeTaskRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+
+        let mut task = {
+            let store = self.store.lock().await;
+            store.get_task(&task_id)
+                .map_err(|_| Status::not_found("task not found"))?
+        };
+
+        let current_state = format!("{:?}", task.state);
+        task.transition(TaskState::Assigned)
+            .map_err(|_| Status::failed_precondition(format!(
+                "cannot resume task in state {}", current_state
+            )))?;
+
+        {
+            let store = self.store.lock().await;
+            store.update_task(&task)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        }
+
+        let msg = Message::new(
+            AgentId::Conductor, AgentId::Conductor,
+            MessageKind::TaskAssign, task.id,
+            MessagePayload::TaskAssign { description: task.description.clone(), worktree_path: None },
+        );
+        let _ = self.conductor_tx.send(msg).await;
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("task {} resumed", task_id),
+        }))
+    }
+
+    async fn reassign_task(
+        &self,
+        request: Request<pb::ReassignTaskRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+        let agent_id = serde_json::from_str::<AgentId>(&format!("\"{}\"", req.agent_id))
+            .map_err(|e| Status::invalid_argument(format!("invalid agent_id: {}", e)))?;
+
+        let mut task = {
+            let store = self.store.lock().await;
+            store.get_task(&task_id)
+                .map_err(|_| Status::not_found("task not found"))?
+        };
+
+        if !matches!(task.state, TaskState::Assigned) {
+            let current_state = format!("{:?}", task.state);
+            task.transition(TaskState::Assigned)
+                .map_err(|_| Status::failed_precondition(format!(
+                    "cannot reassign task in state {}", current_state
+                )))?;
+        }
+        task.agent = Some(agent_id);
+
+        {
+            let store = self.store.lock().await;
+            store.update_task(&task)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        }
+
+        let msg = Message::new(
+            AgentId::Conductor, AgentId::Conductor,
+            MessageKind::TaskAssign, task.id,
+            MessagePayload::TaskAssign { description: task.description.clone(), worktree_path: None },
+        );
+        let _ = self.conductor_tx.send(msg).await;
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("task {} reassigned to {}", task_id, agent_id),
+        }))
+    }
+
+    async fn veto_task(
+        &self,
+        request: Request<pb::VetoTaskRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+        let reason = req.reason.unwrap_or_else(|| "vetoed by arbiter".into());
+
+        let mut task = {
+            let store = self.store.lock().await;
+            store.get_task(&task_id)
+                .map_err(|_| Status::not_found("task not found"))?
+        };
+
+        let current_state = format!("{:?}", task.state);
+        task.transition(TaskState::ArbiterHold { reason: reason.clone() })
+            .map_err(|_| Status::failed_precondition(format!(
+                "cannot veto task in state {}", current_state
+            )))?;
+
+        {
+            let store = self.store.lock().await;
+            store.update_task(&task)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        }
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("task {} placed on arbiter hold: {}", task_id, reason),
+        }))
+    }
+
+    async fn lift_veto(
+        &self,
+        request: Request<pb::LiftVetoRequest>,
+    ) -> Result<Response<pb::AckResponse>, Status> {
+        let req = request.into_inner();
+        let task_id = TaskId::from_string(&req.task_id)
+            .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
+
+        let mut task = {
+            let store = self.store.lock().await;
+            store.get_task(&task_id)
+                .map_err(|_| Status::not_found("task not found"))?
+        };
+
+        let current_state = format!("{:?}", task.state);
+        task.transition(TaskState::InProgress)
+            .map_err(|_| Status::failed_precondition(format!(
+                "cannot lift veto on task in state {}", current_state
+            )))?;
+
+        {
+            let store = self.store.lock().await;
+            store.update_task(&task)
+                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        }
+
+        let msg = Message::new(
+            AgentId::Conductor, AgentId::Conductor,
+            MessageKind::TaskAssign, task.id,
+            MessagePayload::TaskAssign { description: task.description.clone(), worktree_path: None },
+        );
+        let _ = self.conductor_tx.send(msg).await;
+
+        Ok(Response::new(pb::AckResponse {
+            success: true,
+            message: format!("veto lifted on task {}", task_id),
+        }))
+    }
 }
 
 fn task_to_proto(task: &Task) -> pb::TaskResponse {
