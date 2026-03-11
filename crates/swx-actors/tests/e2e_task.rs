@@ -236,7 +236,7 @@ async fn task_pipeline_with_gates() {
     while std::time::Instant::now() < deadline {
         let s = store.lock().await;
         if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, swx_core::task::TaskState::Merged) {
+            if matches!(t.state, swx_core::task::TaskState::Closed | swx_core::task::TaskState::Verified | swx_core::task::TaskState::Merged) {
                 reached_merged = true;
                 break;
             }
@@ -372,7 +372,7 @@ async fn multi_agent_pipeline() {
     while std::time::Instant::now() < deadline {
         let s = store.lock().await;
         if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, swx_core::task::TaskState::Merged) {
+            if matches!(t.state, swx_core::task::TaskState::Closed | swx_core::task::TaskState::Verified | swx_core::task::TaskState::Merged) {
                 reached_merged = true;
                 break;
             }

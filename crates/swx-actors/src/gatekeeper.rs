@@ -151,6 +151,85 @@ impl GateKeeper {
         result
     }
 
+    /// Check Gate 6: Post-Merge Verified.
+    ///
+    /// Conditions:
+    /// - Task is in Merged state
+    /// - Gate 5 passed for this task
+    /// - Verification stack passes on the target branch (if configured)
+    ///
+    /// On pass: task transitions to Verified → Closed.
+    /// On fail: task transitions to Reverting (Conductor initiates revert).
+    pub async fn check_gate6(
+        &self,
+        task: &Task,
+        target_worktree: &Path,
+    ) -> GateResult {
+        info!(task = %task.id, "checking gate 6: post-merge verified");
+
+        // Must be in Merged state
+        if !matches!(task.state, TaskState::Merged) {
+            let result = GateResult::new(
+                GateId::Gate6PostMerge,
+                task.id,
+                GateStatus::Failed,
+                format!("task state is {:?}, expected Merged", task.state),
+            );
+            self.record(&result).await;
+            return result;
+        }
+
+        // Gate 5 must have passed
+        let gate5_passed = {
+            let store = self.store.lock().await;
+            store
+                .get_latest_gate_result(&task.id, GateId::Gate5MergeReady)
+                .ok()
+                .flatten()
+                .map(|r| r.passed())
+                .unwrap_or(false)
+        };
+
+        if !gate5_passed {
+            let result = GateResult::new(
+                GateId::Gate6PostMerge,
+                task.id,
+                GateStatus::Failed,
+                "gate 5 has not passed".into(),
+            );
+            self.record(&result).await;
+            return result;
+        }
+
+        // Run verification on the target branch
+        let config = verification::load_config(target_worktree);
+        let (status, output) = match config {
+            Some(cfg) => {
+                info!(task = %task.id, "running post-merge verification on target branch");
+                let vr = verification::run_verification(target_worktree, &cfg).await;
+                (vr.status, vr.output)
+            }
+            None => {
+                warn!(task = %task.id, "no verification config for post-merge check, skipping");
+                (GateStatus::Skipped, "no .swx/verification.toml found".into())
+            }
+        };
+
+        let gate_status = match status {
+            GateStatus::Passed | GateStatus::Skipped => GateStatus::Passed,
+            GateStatus::Failed => GateStatus::Failed,
+        };
+
+        let result = GateResult::new(
+            GateId::Gate6PostMerge,
+            task.id,
+            gate_status,
+            output,
+        );
+        self.record(&result).await;
+        result
+    }
+
     /// Evaluate which mandatory triggers fire for a set of changed files.
     ///
     /// Returns the triggers that fired and the default skill IDs that
@@ -542,5 +621,139 @@ mod tests {
         assert!(result.success);
         assert!(result.body_loaded);
         assert!(result.scripts_run.is_empty());
+    }
+
+    #[tokio::test]
+    async fn gate6_passes_with_verification() {
+        let store = test_store();
+        let mut task = insert_test_task(&store).await;
+        let gk = GateKeeper::new(store.clone());
+
+        // Insert passing gate5 result
+        let g5 = GateResult::new(
+            GateId::Gate5MergeReady,
+            task.id,
+            GateStatus::Passed,
+            "ok".into(),
+        );
+        {
+            let s = store.lock().await;
+            s.insert_gate_result(&g5).unwrap();
+        }
+
+        // Transition to Merged
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        let _ = task.transition(TaskState::Approved);
+        let _ = task.transition(TaskState::Merged);
+
+        // Create worktree with passing verification
+        let dir = tempfile::tempdir().unwrap();
+        let swx_dir = dir.path().join(".swx");
+        fs::create_dir_all(&swx_dir).unwrap();
+        fs::write(
+            swx_dir.join("verification.toml"),
+            "[verification]\ncommands = [\"echo ok\"]\n",
+        ).unwrap();
+
+        let result = gk.check_gate6(&task, dir.path()).await;
+        assert!(result.passed());
+    }
+
+    #[tokio::test]
+    async fn gate6_fails_verification() {
+        let store = test_store();
+        let mut task = insert_test_task(&store).await;
+        let gk = GateKeeper::new(store.clone());
+
+        // Insert passing gate5
+        let g5 = GateResult::new(
+            GateId::Gate5MergeReady,
+            task.id,
+            GateStatus::Passed,
+            "ok".into(),
+        );
+        {
+            let s = store.lock().await;
+            s.insert_gate_result(&g5).unwrap();
+        }
+
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        let _ = task.transition(TaskState::Approved);
+        let _ = task.transition(TaskState::Merged);
+
+        // Failing verification
+        let dir = tempfile::tempdir().unwrap();
+        let swx_dir = dir.path().join(".swx");
+        fs::create_dir_all(&swx_dir).unwrap();
+        fs::write(
+            swx_dir.join("verification.toml"),
+            "[verification]\ncommands = [\"false\"]\n",
+        ).unwrap();
+
+        let result = gk.check_gate6(&task, dir.path()).await;
+        assert!(!result.passed());
+    }
+
+    #[tokio::test]
+    async fn gate6_fails_not_merged() {
+        let store = test_store();
+        let task = insert_test_task(&store).await;
+        let gk = GateKeeper::new(store);
+
+        let dir = tempfile::tempdir().unwrap();
+        let result = gk.check_gate6(&task, dir.path()).await;
+        assert!(!result.passed());
+        assert!(result.output.contains("expected Merged"));
+    }
+
+    #[tokio::test]
+    async fn gate6_fails_without_gate5() {
+        let store = test_store();
+        let mut task = insert_test_task(&store).await;
+        let gk = GateKeeper::new(store);
+
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        let _ = task.transition(TaskState::Approved);
+        let _ = task.transition(TaskState::Merged);
+
+        let dir = tempfile::tempdir().unwrap();
+        let result = gk.check_gate6(&task, dir.path()).await;
+        assert!(!result.passed());
+        assert!(result.output.contains("gate 5 has not passed"));
+    }
+
+    #[tokio::test]
+    async fn gate6_skips_without_config() {
+        let store = test_store();
+        let mut task = insert_test_task(&store).await;
+        let gk = GateKeeper::new(store.clone());
+
+        let g5 = GateResult::new(
+            GateId::Gate5MergeReady,
+            task.id,
+            GateStatus::Passed,
+            "ok".into(),
+        );
+        {
+            let s = store.lock().await;
+            s.insert_gate_result(&g5).unwrap();
+        }
+
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        let _ = task.transition(TaskState::Approved);
+        let _ = task.transition(TaskState::Merged);
+
+        // No verification config → skipped → passes
+        let dir = tempfile::tempdir().unwrap();
+        let result = gk.check_gate6(&task, dir.path()).await;
+        assert!(result.passed());
     }
 }

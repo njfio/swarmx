@@ -67,6 +67,8 @@ pub enum MessageKind {
     MergeRequest,
     SkillInvokeRequest,
     SkillInvokeComplete,
+    PostMergeVerifyRequest,
+    PostMergeVerifyComplete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +190,15 @@ pub enum MessagePayload {
         output: String,
         #[serde(default)]
         script_outputs: Vec<String>,
+    },
+    PostMergeVerifyRequest {
+        branch: String,
+        merge_commit: String,
+    },
+    PostMergeVerifyComplete {
+        #[serde(default)]
+        passed: bool,
+        output: String,
     },
 }
 
