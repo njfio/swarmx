@@ -46,6 +46,11 @@ cargo run -p swx -- watch <task-id>
 cargo run -p swx -- gate status <task-id>
 cargo run -p swx -- agent list
 cargo run -p swx -- agent show backend
+cargo run -p swx -- intervene pause <task-id>
+cargo run -p swx -- intervene resume <task-id>
+cargo run -p swx -- intervene reassign <task-id> backend
+cargo run -p swx -- veto hold <task-id> --reason "needs review"
+cargo run -p swx -- veto lift <task-id>
 
 # JSON output (works with any command)
 cargo run -p swx -- --json task list
