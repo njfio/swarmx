@@ -8,6 +8,7 @@ use crate::id::TaskId;
 pub enum GateId {
     Gate3Implementation,
     Gate5MergeReady,
+    Gate6PostMerge,
 }
 
 impl GateId {
@@ -15,6 +16,7 @@ impl GateId {
         match self {
             GateId::Gate3Implementation => "gate3_implementation",
             GateId::Gate5MergeReady => "gate5_merge_ready",
+            GateId::Gate6PostMerge => "gate6_post_merge",
         }
     }
 }
@@ -101,5 +103,6 @@ mod tests {
     fn gate_id_display() {
         assert_eq!(GateId::Gate3Implementation.to_string(), "gate3_implementation");
         assert_eq!(GateId::Gate5MergeReady.to_string(), "gate5_merge_ready");
+        assert_eq!(GateId::Gate6PostMerge.to_string(), "gate6_post_merge");
     }
 }

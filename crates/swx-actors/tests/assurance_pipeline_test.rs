@@ -308,7 +308,7 @@ async fn parallel_assurance_all_approve() {
     while std::time::Instant::now() < deadline {
         let s = store.lock().await;
         if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, TaskState::Merged) {
+            if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                 reached_merged = true;
                 break;
             }
@@ -408,7 +408,7 @@ async fn single_reviewer_backward_compatible() {
     while std::time::Instant::now() < deadline {
         let s = store.lock().await;
         if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, TaskState::Merged) {
+            if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                 reached_merged = true;
                 break;
             }
@@ -475,7 +475,7 @@ async fn no_assurance_agents_skips_review() {
     while std::time::Instant::now() < deadline {
         let s = store.lock().await;
         if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, TaskState::Merged) {
+            if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                 reached_merged = true;
                 break;
             }
@@ -582,7 +582,7 @@ async fn defer_clears_assurance_and_advances() {
     while std::time::Instant::now() < deadline {
         let s = store.lock().await;
         if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, TaskState::Merged) {
+            if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                 reached_merged = true;
                 break;
             }

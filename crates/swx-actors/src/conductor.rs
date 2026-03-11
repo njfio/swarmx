@@ -230,6 +230,22 @@ impl Conductor {
                 MessageKind::ArbiterCommand => {
                     self.handle_arbiter_command(&msg).await;
                 }
+                MessageKind::PostMergeVerifyRequest => {
+                    // Outbound only (Conductor -> Resolver)
+                    warn!("unexpected PostMergeVerifyRequest received by conductor");
+                }
+                MessageKind::PostMergeVerifyComplete => {
+                    if let MessagePayload::PostMergeVerifyComplete { passed, ref output } = msg.payload {
+                        info!(
+                            task = %msg.task_ref,
+                            passed = passed,
+                            "post-merge verification complete from @resolver"
+                        );
+                        if !passed {
+                            warn!(task = %msg.task_ref, output = %output, "resolver reports post-merge verification failure");
+                        }
+                    }
+                }
                 _ => {
                     self.route_to_agent(&msg).await;
                 }
@@ -741,12 +757,75 @@ impl Conductor {
         self.post_merge_actions(task).await;
     }
 
-    /// Cleanup + reflection + evolution logic after a task reaches Merged.
+    /// Post-merge verification and cleanup after a task reaches Merged.
+    /// Runs Gate 6 (post-merge verification), then reflection + evolution.
     /// Called from both the direct-merge path and the merge-complete handler.
     async fn post_merge_actions(&mut self, task: &Task) {
-        // Cleanup
+        // Cleanup intermediate state
         self.handoff_summaries.remove(&task.id);
         self.assurance_state.remove(&task.id);
+
+        // Gate 6: Post-Merge Verification
+        // Run verification on target branch if worktree path is available.
+        let worktree_path = self.worktree_paths.get(&task.id).cloned();
+        if let Some(ref wt) = worktree_path {
+            let gate6_result = self.gatekeeper.check_gate6(task, wt).await;
+            if gate6_result.passed() {
+                info!(task = %task.id, "gate 6 passed: post-merge verified");
+                // Send post-merge verify request to @resolver for final verification
+                if let Some(resolver) = self.agents.get(&AgentId::Resolver) {
+                    let msg = Message::new(
+                        AgentId::Conductor,
+                        AgentId::Resolver,
+                        MessageKind::PostMergeVerifyRequest,
+                        task.id,
+                        MessagePayload::PostMergeVerifyRequest {
+                            branch: "develop".into(),
+                            merge_commit: String::new(),
+                        },
+                    );
+                    let _ = resolver.send(msg).await;
+                }
+                // Transition to Verified
+                let mut task_mut = task.clone();
+                if let Err(e) = task_mut.transition(TaskState::Verified) {
+                    error!(task = %task.id, error = %e, "failed to transition to Verified");
+                } else {
+                    self.update_task_in_store(&task_mut).await;
+                    // Verified → Closed
+                    let mut closed_task = task_mut.clone();
+                    if let Err(e) = closed_task.transition(TaskState::Closed) {
+                        error!(task = %task.id, error = %e, "failed to transition to Closed");
+                    } else {
+                        self.update_task_in_store(&closed_task).await;
+                        info!(task = %task.id, "task closed after gate 6 verification");
+                    }
+                }
+            } else {
+                warn!(task = %task.id, output = %gate6_result.output, "gate 6 failed: initiating revert");
+                let mut task_mut = task.clone();
+                if let Err(e) = task_mut.transition(TaskState::Reverting) {
+                    error!(task = %task.id, error = %e, "failed to transition to Reverting");
+                } else {
+                    self.update_task_in_store(&task_mut).await;
+                }
+            }
+        } else {
+            // No worktree path: skip Gate 6, proceed to Verified → Closed
+            info!(task = %task.id, "no worktree path for gate 6, skipping verification");
+            let mut task_mut = task.clone();
+            if let Err(e) = task_mut.transition(TaskState::Verified) {
+                error!(task = %task.id, error = %e, "failed to transition to Verified (no worktree)");
+            } else {
+                self.update_task_in_store(&task_mut).await;
+                let mut closed_task = task_mut.clone();
+                if let Err(e) = closed_task.transition(TaskState::Closed) {
+                    error!(task = %task.id, error = %e, "failed to transition to Closed (no worktree)");
+                } else {
+                    self.update_task_in_store(&closed_task).await;
+                }
+            }
+        }
 
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
@@ -1430,14 +1509,14 @@ mod tests {
         );
         conductor_tx.send(handoff_msg).await.unwrap();
 
-        // Poll store for Merged state
+        // Poll store for Closed state (Gate 6 skips when no worktree → Merged → Verified → Closed)
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut reached_merged = false;
+        let mut reached_terminal = false;
         while std::time::Instant::now() < deadline {
             let s = store.lock().await;
             if let Ok(t) = s.get_task(&task_id) {
-                if matches!(t.state, TaskState::Merged) {
-                    reached_merged = true;
+                if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
+                    reached_terminal = true;
                     break;
                 }
             }
@@ -1445,7 +1524,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        assert!(reached_merged, "expected task to reach Merged after review approval");
+        assert!(reached_terminal, "expected task to reach Merged/Verified/Closed after review approval");
 
         drop(conductor_tx);
         let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
@@ -1729,14 +1808,14 @@ mod tests {
         );
         conductor_tx.send(handoff_msg).await.unwrap();
 
-        // Poll store for Merged state
+        // Poll store for terminal state (Gate 6 → Verified → Closed)
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut reached_merged = false;
+        let mut reached_terminal = false;
         while std::time::Instant::now() < deadline {
             let s = store.lock().await;
             if let Ok(t) = s.get_task(&task_id) {
-                if matches!(t.state, TaskState::Merged) {
-                    reached_merged = true;
+                if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
+                    reached_terminal = true;
                     break;
                 }
             }
@@ -1744,7 +1823,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        assert!(reached_merged, "expected task to reach Merged via @merger after Gate 5");
+        assert!(reached_terminal, "expected task to reach Merged/Verified/Closed via @merger after Gate 5");
 
         drop(conductor_tx);
         let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
@@ -1776,14 +1855,14 @@ mod tests {
         );
         conductor_tx.send(handoff_msg).await.unwrap();
 
-        // Poll store for Merged state (should reach it via direct transition)
+        // Poll store for terminal state (Gate 6 → Verified → Closed via direct transition)
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut reached_merged = false;
+        let mut reached_terminal = false;
         while std::time::Instant::now() < deadline {
             let s = store.lock().await;
             if let Ok(t) = s.get_task(&task_id) {
-                if matches!(t.state, TaskState::Merged) {
-                    reached_merged = true;
+                if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
+                    reached_terminal = true;
                     break;
                 }
             }
@@ -1791,7 +1870,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        assert!(reached_merged, "expected task to reach Merged via direct transition (no @merger)");
+        assert!(reached_terminal, "expected task to reach Merged/Verified/Closed via direct transition (no @merger)");
 
         drop(conductor_tx);
         let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
