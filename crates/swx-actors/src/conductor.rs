@@ -28,6 +28,8 @@ pub struct Conductor {
     worktree_paths: HashMap<TaskId, PathBuf>,
     /// Map of task_id -> handoff summary for reviewer context.
     handoff_summaries: HashMap<TaskId, String>,
+    /// Optional memory store for injecting context into task descriptions.
+    memory: Option<swx_memory::MemoryStore>,
 }
 
 impl Conductor {
@@ -50,7 +52,13 @@ impl Conductor {
             config,
             worktree_paths: HashMap::new(),
             handoff_summaries: HashMap::new(),
+            memory: None,
         }
+    }
+
+    /// Set the memory store for injecting context into task descriptions.
+    pub fn set_memory_store(&mut self, memory: swx_memory::MemoryStore) {
+        self.memory = Some(memory);
     }
 
     pub fn register_agent(&mut self, handle: ActorHandle) {
@@ -151,13 +159,54 @@ impl Conductor {
             self.update_task_in_store(&task).await;
         }
 
+        // Inject memory context if available
+        let description = if let Some(ref memory) = self.memory {
+            let agent_str = target.to_string();
+            let project_str = if let Some(task) = self.load_task(&task_id).await {
+                task.project.to_string()
+            } else {
+                String::new()
+            };
+            if !project_str.is_empty() {
+                match memory
+                    .context_for_task(&description, &agent_str, &project_str, 5, 3)
+                    .await
+                {
+                    Ok(ctx) => {
+                        let context_text =
+                            crate::evolve::reflection::format_memory_context(&ctx);
+                        if !context_text.is_empty() {
+                            format!("{context_text}\n\n---\n\n{description}")
+                        } else {
+                            description
+                        }
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "failed to fetch memory context, continuing without it");
+                        description
+                    }
+                }
+            } else {
+                description
+            }
+        } else {
+            description
+        };
+
         // Forward to the classified agent
+        let worktree_path = match &msg.payload {
+            MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
+            _ => None,
+        };
         let routed_msg = Message::new(
             AgentId::Conductor,
             target,
             MessageKind::TaskAssign,
             task_id,
-            msg.payload.clone(),
+            MessagePayload::TaskAssign {
+                description,
+                worktree_path,
+            },
         );
         self.route_to_agent(&routed_msg).await;
     }

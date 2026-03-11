@@ -367,6 +367,47 @@ fn build_reflection_prompt(
     prompt
 }
 
+/// Format a `MemoryContext` as a markdown addendum for task descriptions.
+/// Returns empty string if no episodes or patterns.
+pub fn format_memory_context(context: &swx_memory::MemoryContext) -> String {
+    let mut parts = Vec::new();
+
+    if !context.episodes.is_empty() {
+        let mut section = String::from("## Relevant Past Experience\n\n### Recent Episodes\n");
+        for ep in &context.episodes {
+            let lesson = ep
+                .generalizable_lesson
+                .as_deref()
+                .unwrap_or("(no lesson recorded)");
+            let outcome_str = match &ep.outcome {
+                swx_memory::Outcome::Pass => "passed",
+                swx_memory::Outcome::Fail { .. } => "failed",
+            };
+            section.push_str(&format!(
+                "- [{}] {} ({}). Lesson: {}\n",
+                ep.task_id,
+                ep.what_worked.first().map(|s| s.as_str()).unwrap_or(""),
+                outcome_str,
+                lesson,
+            ));
+        }
+        parts.push(section);
+    }
+
+    if !context.patterns.is_empty() {
+        let mut section = String::from("### Known Patterns\n");
+        for hit in &context.patterns {
+            section.push_str(&format!(
+                "- \"{}\" (confidence: {:.2}): {}\n",
+                hit.pattern.pattern_name, hit.pattern.confidence, hit.pattern.description,
+            ));
+        }
+        parts.push(section);
+    }
+
+    parts.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,5 +671,50 @@ Hope that helps!"#;
         assert!(!REFLECTION_SYSTEM_PROMPT.is_empty());
         assert!(REFLECTION_SYSTEM_PROMPT.contains("Reflection Agent"));
         assert!(REFLECTION_SYSTEM_PROMPT.contains("what_worked"));
+    }
+
+    // -----------------------------------------------------------------------
+    // format_memory_context tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn format_memory_context_with_episodes() {
+        let ctx = swx_memory::MemoryContext {
+            episodes: vec![swx_memory::EpisodicMemory {
+                id: "ep-1".into(),
+                task_id: "task-1".into(),
+                agent_id: "backend".into(),
+                project_id: "proj-1".into(),
+                outcome: Outcome::Pass,
+                what_worked: vec!["clean code".into()],
+                what_failed: vec![],
+                root_cause: None,
+                strategy_for_next: None,
+                generalizable_lesson: Some("always lint first".into()),
+                tools_used: vec![],
+                skills_invoked: vec![],
+                tokens_used: 0,
+                duration_ms: 0,
+                consolidated: false,
+                created_at: chrono::Utc::now(),
+            }],
+            patterns: vec![],
+            skills: vec![],
+        };
+        let formatted = format_memory_context(&ctx);
+        assert!(formatted.contains("Recent Episodes"));
+        assert!(formatted.contains("task-1"));
+        assert!(formatted.contains("always lint first"));
+    }
+
+    #[test]
+    fn format_memory_context_empty() {
+        let ctx = swx_memory::MemoryContext {
+            episodes: vec![],
+            patterns: vec![],
+            skills: vec![],
+        };
+        let formatted = format_memory_context(&ctx);
+        assert!(formatted.is_empty());
     }
 }
