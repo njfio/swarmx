@@ -1,6 +1,7 @@
 pub mod types;
 pub(crate) mod config;
 pub(crate) mod transport;
+pub(crate) mod server;
 
 use std::path::PathBuf;
 
