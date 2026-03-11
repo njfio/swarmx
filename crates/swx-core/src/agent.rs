@@ -75,6 +75,45 @@ impl fmt::Display for AgentId {
     }
 }
 
+impl std::str::FromStr for AgentId {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        // Strip optional @ prefix
+        let name = s.strip_prefix('@').unwrap_or(s);
+        match name.to_lowercase().as_str() {
+            "conductor" => Ok(AgentId::Conductor),
+            "spec" => Ok(AgentId::Spec),
+            "architect" => Ok(AgentId::Architect),
+            "planner" => Ok(AgentId::Planner),
+            "frontend" => Ok(AgentId::Frontend),
+            "backend" => Ok(AgentId::Backend),
+            "api" => Ok(AgentId::Api),
+            "data" => Ok(AgentId::Data),
+            "infra" => Ok(AgentId::Infra),
+            "integrator" => Ok(AgentId::Integrator),
+            "refactor" => Ok(AgentId::Refactor),
+            "debug" => Ok(AgentId::Debug),
+            "migrate" => Ok(AgentId::Migrate),
+            "a11y" => Ok(AgentId::A11y),
+            "i18n" => Ok(AgentId::I18n),
+            "tester" => Ok(AgentId::Tester),
+            "reviewer" => Ok(AgentId::Reviewer),
+            "security" => Ok(AgentId::Security),
+            "perf" => Ok(AgentId::Perf),
+            "docs" => Ok(AgentId::Docs),
+            "merger" => Ok(AgentId::Merger),
+            "resolver" => Ok(AgentId::Resolver),
+            "reflection" => Ok(AgentId::Reflection),
+            "skill_evolver" => Ok(AgentId::SkillEvolver),
+            "scaffold_evolver" => Ok(AgentId::ScaffoldEvolver),
+            "memory_consolidator" => Ok(AgentId::MemoryConsolidator),
+            "solution_tree" => Ok(AgentId::SolutionTree),
+            _ => Err(format!("unknown agent: {}", name)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {
@@ -143,5 +182,14 @@ mod tests {
         assert_eq!(AgentId::Merger.pool(), AgentPool::Delivery);
         assert_eq!(AgentId::Reflection.pool(), AgentPool::Evolve);
         assert_eq!(AgentId::Refactor.pool(), AgentPool::Specialist);
+    }
+
+    #[test]
+    fn agent_id_from_str() {
+        assert_eq!("backend".parse::<AgentId>().unwrap(), AgentId::Backend);
+        assert_eq!("@frontend".parse::<AgentId>().unwrap(), AgentId::Frontend);
+        assert_eq!("Backend".parse::<AgentId>().unwrap(), AgentId::Backend);
+        assert_eq!("skill_evolver".parse::<AgentId>().unwrap(), AgentId::SkillEvolver);
+        assert!("nonexistent".parse::<AgentId>().is_err());
     }
 }
