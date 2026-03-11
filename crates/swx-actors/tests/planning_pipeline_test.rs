@@ -1,0 +1,539 @@
+//! Integration tests for the planning pipeline in the Conductor.
+//!
+//! Tests verify:
+//! 1. Full planning pipeline flow: Spec -> Architect -> Planner -> Backend
+//! 2. Planning disabled skips pipeline and routes directly
+//! 3. Gate 1 failure escalates to ArbiterHold
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use swx_actors::actor::Actor;
+use swx_actors::conductor::Conductor;
+use swx_actors::gatekeeper::SharedStore;
+use swx_actors::mailbox;
+use swx_core::agent::{AgentId, AgentState};
+use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
+use swx_core::config::ConductorConfig;
+use swx_core::id::ProjectId;
+use swx_core::message::{Handoff, Message, MessageKind, MessagePayload};
+use swx_core::task::{Task, TaskState};
+use swx_llm::gateway::LlmGateway;
+use swx_llm::mock::{MockProvider, MockResponse};
+use tokio::sync::{broadcast, mpsc};
+
+fn test_store() -> SharedStore {
+    Arc::new(tokio::sync::Mutex::new(
+        swx_store::db::Store::open_in_memory().unwrap(),
+    ))
+}
+
+fn mock_gateway() -> Arc<LlmGateway> {
+    let mut gw = LlmGateway::new("mock".into(), None);
+    let mock = Arc::new(
+        MockProvider::new(vec![MockResponse::text("backend")]).with_cycling(true),
+    );
+    gw.add_provider("mock", mock);
+    Arc::new(gw)
+}
+
+/// Valid spec output that passes Gate 1.
+fn valid_spec() -> String {
+    "\
+## Scope
+Build the login feature.
+
+## Acceptance Criteria
+1. User can log in with valid credentials
+2. Invalid credentials show error message
+
+## Edge Cases
+Empty password field.
+
+## Non-Functional Requirements
+Response under 200ms."
+        .to_string()
+}
+
+/// Valid architecture output that passes Gate 2.
+fn valid_architecture() -> String {
+    "\
+## Approach
+Use a layered architecture with separation of concerns.
+
+## Contracts
+POST /api/login -> { token: string }
+
+## File Boundaries
+- src/auth.rs owns authentication logic
+- src/routes.rs owns HTTP handlers
+
+## Risks
+- [low] Minor performance overhead from middleware"
+        .to_string()
+}
+
+/// Planner output with sub-tasks.
+fn valid_plan() -> String {
+    "\
+### 1. Implement authentication logic
+Agent: backend
+Files: src/auth.rs
+
+### 2. Implement HTTP handlers
+Agent: backend
+Files: src/routes.rs"
+        .to_string()
+}
+
+/// Invalid spec output that fails Gate 1 (missing required sections).
+fn invalid_spec() -> String {
+    "This is just some text without any required headers.".to_string()
+}
+
+/// A stub planning agent that returns a fixed handoff summary.
+struct StubPlanningAgent {
+    id: AgentId,
+    summary: String,
+}
+
+#[async_trait::async_trait]
+impl Actor for StubPlanningAgent {
+    fn id(&self) -> AgentId {
+        self.id
+    }
+
+    async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+        Ok(vec![Message::new(
+            self.id,
+            AgentId::Conductor,
+            MessageKind::Handoff,
+            msg.task_ref,
+            MessagePayload::Handoff(Handoff {
+                summary: self.summary.clone(),
+                artifacts: vec![],
+                limitations: vec![],
+                next_focus: vec![],
+                deviations: vec![],
+                verification_report: None,
+            }),
+        )])
+    }
+
+    fn state(&self) -> AgentState {
+        AgentState::Idle
+    }
+}
+
+/// A stub execution agent that returns a handoff with an artifact.
+struct StubBackendAgent;
+
+#[async_trait::async_trait]
+impl Actor for StubBackendAgent {
+    fn id(&self) -> AgentId {
+        AgentId::Backend
+    }
+
+    async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+        Ok(vec![Message::new(
+            AgentId::Backend,
+            AgentId::Conductor,
+            MessageKind::Handoff,
+            msg.task_ref,
+            MessagePayload::Handoff(Handoff {
+                summary: "done".into(),
+                artifacts: vec![Artifact {
+                    path: "src/lib.rs".into(),
+                    action: ArtifactAction::Created,
+                    checksum: Sha256("abc".into()),
+                    description: "impl".into(),
+                }],
+                limitations: vec![],
+                next_focus: vec![],
+                deviations: vec![],
+                verification_report: None,
+            }),
+        )])
+    }
+
+    fn state(&self) -> AgentState {
+        AgentState::Idle
+    }
+}
+
+/// Test 1: Full planning pipeline flow.
+///
+/// With planning_enabled=true and all planning agents registered:
+/// TaskAssign -> Spec -> Gate1 -> Architect -> Gate2 -> Planner -> sub-tasks -> Backend
+///
+/// We verify Spec Handoff, Architect Handoff, Planner Handoff, and Backend Handoff
+/// events appear on the event bus.
+#[tokio::test]
+async fn full_planning_pipeline_flow() {
+    let store = test_store();
+    let gateway = mock_gateway();
+    let config = ConductorConfig {
+        planning_enabled: true,
+        ..Default::default()
+    };
+
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway,
+        config,
+    );
+
+    // Register planning agents with their fixed responses
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Spec,
+            summary: valid_spec(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Architect,
+            summary: valid_architecture(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Planner,
+            summary: valid_plan(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubBackendAgent),
+        outbox_tx.clone(),
+    ));
+
+    // Insert task into store
+    let mut task = Task::new(
+        "Build login feature".into(),
+        "Build a login feature with OAuth2".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(TaskState::Assigned);
+    let _ = task.transition(TaskState::InProgress);
+    let task_id = task.id;
+    {
+        let s = store.lock().await;
+        s.insert_task(&task).unwrap();
+    }
+
+    // Forward outbox -> conductor inbox
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    // Send TaskAssign to conductor
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        task_id,
+        MessagePayload::TaskAssign {
+            description: "Build a login feature with OAuth2".into(),
+            worktree_path: None,
+        },
+    );
+    conductor_tx.send(msg).await.unwrap();
+
+    // Collect Handoff events from the event bus
+    let mut spec_handoff = false;
+    let mut architect_handoff = false;
+    let mut planner_handoff = false;
+    let mut backend_handoff = false;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+    loop {
+        tokio::select! {
+            event = event_rx.recv() => {
+                if let Ok(msg) = event {
+                    if matches!(msg.kind, MessageKind::Handoff) {
+                        match msg.from {
+                            AgentId::Spec => spec_handoff = true,
+                            AgentId::Architect => architect_handoff = true,
+                            AgentId::Planner => planner_handoff = true,
+                            AgentId::Backend => backend_handoff = true,
+                            _ => {}
+                        }
+                    }
+                    // Once we've seen all four handoffs, we can stop
+                    if spec_handoff && architect_handoff && planner_handoff && backend_handoff {
+                        break;
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                break;
+            }
+        }
+    }
+
+    assert!(spec_handoff, "expected Spec handoff on event bus");
+    assert!(architect_handoff, "expected Architect handoff on event bus");
+    assert!(planner_handoff, "expected Planner handoff on event bus");
+    assert!(backend_handoff, "expected Backend handoff on event bus");
+
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
+}
+
+/// Test 2: Planning disabled skips the pipeline.
+///
+/// With planning_enabled=false, even with planning agents registered,
+/// tasks should route directly to execution agents (Backend).
+#[tokio::test]
+async fn planning_disabled_skips_pipeline() {
+    let store = test_store();
+    let gateway = mock_gateway();
+    let config = ConductorConfig {
+        planning_enabled: false,
+        ..Default::default()
+    };
+
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway,
+        config,
+    );
+
+    // Register all agents (planning + execution)
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Spec,
+            summary: valid_spec(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Architect,
+            summary: valid_architecture(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Planner,
+            summary: valid_plan(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubBackendAgent),
+        outbox_tx.clone(),
+    ));
+
+    // Insert task into store
+    let mut task = Task::new(
+        "Build login feature".into(),
+        "Build a login feature".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(TaskState::Assigned);
+    let _ = task.transition(TaskState::InProgress);
+    let task_id = task.id;
+    {
+        let s = store.lock().await;
+        s.insert_task(&task).unwrap();
+    }
+
+    // Forward outbox -> conductor inbox
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    // Send TaskAssign
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        task_id,
+        MessagePayload::TaskAssign {
+            description: "Build a login feature".into(),
+            worktree_path: None,
+        },
+    );
+    conductor_tx.send(msg).await.unwrap();
+
+    // We should see a Backend Handoff but NOT a Spec Handoff
+    let mut spec_handoff = false;
+    let mut backend_handoff = false;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+    loop {
+        tokio::select! {
+            event = event_rx.recv() => {
+                if let Ok(msg) = event {
+                    if matches!(msg.kind, MessageKind::Handoff) {
+                        match msg.from {
+                            AgentId::Spec => spec_handoff = true,
+                            AgentId::Backend => backend_handoff = true,
+                            _ => {}
+                        }
+                    }
+                    if backend_handoff {
+                        break;
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                break;
+            }
+        }
+    }
+
+    assert!(backend_handoff, "expected Backend handoff on event bus (direct routing)");
+    assert!(!spec_handoff, "did NOT expect Spec handoff when planning is disabled");
+
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
+}
+
+/// Test 3: Gate 1 failure escalates to ArbiterHold.
+///
+/// When the Spec agent returns an invalid spec (missing required sections),
+/// the conductor should fail Gate 1 and escalate to ArbiterHold.
+#[tokio::test]
+async fn gate1_failure_escalates() {
+    let store = test_store();
+    let gateway = mock_gateway();
+    let config = ConductorConfig {
+        planning_enabled: true,
+        ..Default::default()
+    };
+
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, _event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway,
+        config,
+    );
+
+    // Register planning agents — Spec returns invalid output
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Spec,
+            summary: invalid_spec(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Architect,
+            summary: valid_architecture(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Planner,
+            summary: valid_plan(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubBackendAgent),
+        outbox_tx.clone(),
+    ));
+
+    // Insert task into store
+    let mut task = Task::new(
+        "Build login feature".into(),
+        "Build a login feature".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(TaskState::Assigned);
+    let _ = task.transition(TaskState::InProgress);
+    let task_id = task.id;
+    {
+        let s = store.lock().await;
+        s.insert_task(&task).unwrap();
+    }
+
+    // Forward outbox -> conductor inbox
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    // Send TaskAssign
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        task_id,
+        MessagePayload::TaskAssign {
+            description: "Build a login feature".into(),
+            worktree_path: None,
+        },
+    );
+    conductor_tx.send(msg).await.unwrap();
+
+    // Poll store for ArbiterHold state
+    let mut reached_hold = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let s = store.lock().await;
+        if let Ok(t) = s.get_task(&task_id) {
+            if matches!(t.state, TaskState::ArbiterHold { .. }) {
+                reached_hold = true;
+                break;
+            }
+        }
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        reached_hold,
+        "expected task to reach ArbiterHold after Gate 1 failure"
+    );
+
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
+}
