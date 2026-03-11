@@ -79,6 +79,7 @@ impl Consolidator {
             let mut unique_lessons: Vec<&str> = group_episodes.iter()
                 .filter_map(|e| e.generalizable_lesson.as_deref())
                 .collect();
+            unique_lessons.sort();
             unique_lessons.dedup();
             let description = unique_lessons.join("; ");
 

@@ -9,8 +9,8 @@ pub struct EpisodicStore {
 }
 
 impl EpisodicStore {
-    pub fn new(store: SharedStore) -> Self {
-        Self { store }
+    pub fn new(store: SharedStore) -> Result<Self, MemoryError> {
+        Ok(Self { store })
     }
 
     /// Record a new episodic memory (reflection).
@@ -102,7 +102,10 @@ fn from_row(row: &EpisodeRow) -> Result<EpisodicMemory, MemoryError> {
         consolidated: row.consolidated,
         created_at: DateTime::parse_from_rfc3339(&row.created_at)
             .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(|_| Utc::now()),
+            .unwrap_or_else(|e| {
+                tracing::warn!("invalid created_at '{}' for episode '{}': {e}", row.created_at, row.id);
+                Utc::now()
+            }),
     })
 }
 
@@ -142,7 +145,7 @@ mod tests {
     #[tokio::test]
     async fn test_record_and_get() {
         let store = test_store();
-        let ep_store = EpisodicStore::new(store);
+        let ep_store = EpisodicStore::new(store).unwrap();
 
         let memory = make_memory("ep-1", Some("always validate"));
         ep_store.record(&memory).await.unwrap();
@@ -156,7 +159,7 @@ mod tests {
     #[tokio::test]
     async fn test_record_with_fail_outcome() {
         let store = test_store();
-        let ep_store = EpisodicStore::new(store);
+        let ep_store = EpisodicStore::new(store).unwrap();
 
         let mut memory = make_memory("ep-fail", None);
         memory.outcome = Outcome::Fail {
@@ -178,7 +181,7 @@ mod tests {
     #[tokio::test]
     async fn test_count() {
         let store = test_store();
-        let ep_store = EpisodicStore::new(store);
+        let ep_store = EpisodicStore::new(store).unwrap();
 
         assert_eq!(ep_store.count().await.unwrap(), 0);
         ep_store.record(&make_memory("ep-1", None)).await.unwrap();

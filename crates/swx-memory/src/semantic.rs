@@ -46,7 +46,9 @@ pub struct SemanticStore {
 impl SemanticStore {
     /// Open (or create) the LanceDB semantic_patterns table.
     pub async fn open(db_path: &Path, dimensions: usize) -> Result<Self, MemoryError> {
-        let db = lancedb::connect(db_path.to_str().unwrap_or("memory_vectors"))
+        let path_str = db_path.to_str()
+            .ok_or_else(|| MemoryError::StoreError("non-UTF8 database path".into()))?;
+        let db = lancedb::connect(path_str)
             .execute()
             .await
             .map_err(|e| MemoryError::StoreError(format!("failed to open LanceDB: {e}")))?;
@@ -163,6 +165,71 @@ impl SemanticStore {
             .map_err(|e| MemoryError::StoreError(format!("failed to delete old pattern: {e}")))?;
 
         self.store(pattern).await
+    }
+
+    /// Get a pattern by ID.
+    pub async fn get(&self, id: &str) -> Result<Option<SemanticPattern>, MemoryError> {
+        let table = self.db
+            .open_table(TABLE_NAME)
+            .execute()
+            .await
+            .map_err(|e| MemoryError::StoreError(format!("failed to open table: {e}")))?;
+
+        use lancedb::query::{ExecutableQuery, QueryBase};
+
+        let escaped_id = id.replace('\'', "''");
+        let batches: Vec<RecordBatch> = table
+            .query()
+            .only_if(format!("id = '{escaped_id}'"))
+            .limit(1)
+            .execute()
+            .await
+            .map_err(|e| MemoryError::StoreError(format!("get query failed: {e}")))?
+            .try_collect()
+            .await
+            .map_err(|e| MemoryError::StoreError(format!("get collect failed: {e}")))?;
+
+        for batch in &batches {
+            if batch.num_rows() == 0 {
+                continue;
+            }
+            let ids = batch.column_by_name("id").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let names = batch.column_by_name("pattern_name").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let descs = batch.column_by_name("description").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let rules = batch.column_by_name("rule").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confs = batch.column_by_name("confidence").and_then(|c| c.as_any().downcast_ref::<Float32Array>());
+            let counts = batch.column_by_name("observation_count").and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
+            let episodes_col = batch.column_by_name("source_episodes").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let projects_col = batch.column_by_name("projects").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let created = batch.column_by_name("created_at").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confirmed = batch.column_by_name("last_confirmed").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+
+            let (Some(ids), Some(names), Some(descs), Some(rules), Some(confs),
+                 Some(counts), Some(episodes_col), Some(projects_col), Some(created), Some(confirmed)) =
+                (ids, names, descs, rules, confs, counts, episodes_col, projects_col, created, confirmed)
+            else {
+                continue;
+            };
+
+            let source_episodes: Vec<String> = serde_json::from_str(episodes_col.value(0)).unwrap_or_default();
+            let projects: Vec<String> = serde_json::from_str(projects_col.value(0)).unwrap_or_default();
+
+            return Ok(Some(SemanticPattern {
+                id: ids.value(0).to_string(),
+                pattern_name: names.value(0).to_string(),
+                description: descs.value(0).to_string(),
+                rule: rules.value(0).to_string(),
+                confidence: confs.value(0),
+                observation_count: counts.value(0),
+                source_episodes,
+                projects,
+                vector: Vec::new(), // Don't return full vector by default
+                created_at: created.value(0).to_string(),
+                last_confirmed: confirmed.value(0).to_string(),
+            }));
+        }
+
+        Ok(None)
     }
 
     /// Vector similarity search for patterns.

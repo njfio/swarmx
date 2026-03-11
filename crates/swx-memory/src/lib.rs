@@ -95,7 +95,7 @@ impl MemoryStore {
         global_skills_path: &Path,
         project_skills_path: Option<&Path>,
     ) -> Result<Self, MemoryError> {
-        let episodic = EpisodicStore::new(store);
+        let episodic = EpisodicStore::new(store)?;
         let semantic = SemanticStore::open(db_path, embedder.dimensions()).await?;
         let skills = SkillRegistry::load(global_skills_path, project_skills_path)?;
         let consolidator = Consolidator::new(embedder);
@@ -117,7 +117,8 @@ impl MemoryStore {
         let query_vec = self.consolidator.embedder()
             .embed_query(task_description)
             .await?;
-        let patterns = self.semantic.search(&query_vec, pattern_limit, None).await?;
+        let filter = format!("projects LIKE '%\"{project_id}\"%'");
+        let patterns = self.semantic.search(&query_vec, pattern_limit, Some(&filter)).await?;
 
         let skills = self.skills.for_agent(agent_id)
             .into_iter()
