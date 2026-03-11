@@ -45,6 +45,16 @@ enum Commands {
         #[command(subcommand)]
         action: AgentAction,
     },
+    /// Intervene in a running task
+    Intervene {
+        #[command(subcommand)]
+        action: InterveneAction,
+    },
+    /// Veto or lift veto on a task
+    Veto {
+        #[command(subcommand)]
+        action: VetoAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -98,6 +108,33 @@ enum AgentAction {
     },
 }
 
+#[derive(Subcommand)]
+enum InterveneAction {
+    /// Pause a running task
+    Pause { task_id: String },
+    /// Resume a paused task
+    Resume { task_id: String },
+    /// Reassign task to a different agent
+    Reassign {
+        task_id: String,
+        /// Agent ID (e.g., backend, frontend)
+        agent_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum VetoAction {
+    /// Halt a task (ArbiterHold)
+    Hold {
+        task_id: String,
+        /// Reason for veto
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Lift a veto
+    Lift { task_id: String },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -140,6 +177,15 @@ async fn main() -> anyhow::Result<()> {
             AgentAction::Show { agent_id } => {
                 commands::agent::show(&agent_id, format).await?;
             }
+        },
+        Commands::Intervene { action } => match action {
+            InterveneAction::Pause { task_id } => commands::intervene::pause(&task_id, format).await?,
+            InterveneAction::Resume { task_id } => commands::intervene::resume(&task_id, format).await?,
+            InterveneAction::Reassign { task_id, agent_id } => commands::intervene::reassign(&task_id, &agent_id, format).await?,
+        },
+        Commands::Veto { action } => match action {
+            VetoAction::Hold { task_id, reason } => commands::veto::hold(&task_id, reason.as_deref(), format).await?,
+            VetoAction::Lift { task_id } => commands::veto::lift(&task_id, format).await?,
         },
     }
 
