@@ -9,3 +9,4 @@ pub mod tools;
 pub mod planning;
 pub mod context_builder;
 pub mod recovery;
+pub mod supervisor;
