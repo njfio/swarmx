@@ -98,6 +98,121 @@ fn parse_reflection(text: &str) -> ParsedReflection {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Outcome encoding / decoding
+// ---------------------------------------------------------------------------
+
+use swx_memory::Outcome;
+
+/// Encode an `Outcome` into a compact string representation for message
+/// payloads and prompt injection.
+///
+/// - `Outcome::Pass` -> `"pass"`
+/// - `Outcome::Fail { reason, stage }` -> `"fail:{reason}:{stage}"`
+fn encode_outcome(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Pass => "pass".to_string(),
+        Outcome::Fail { reason, stage } => format!("fail:{reason}:{stage}"),
+    }
+}
+
+/// Decode a string produced by `encode_outcome` back into an `Outcome`.
+/// Unknown strings are treated as `Fail` with stage `"unknown"`.
+fn decode_outcome(s: &str) -> Outcome {
+    if s == "pass" {
+        return Outcome::Pass;
+    }
+    if let Some(rest) = s.strip_prefix("fail:") {
+        if let Some((reason, stage)) = rest.rsplit_once(':') {
+            return Outcome::Fail {
+                reason: reason.to_string(),
+                stage: stage.to_string(),
+            };
+        }
+    }
+    // Fallback: treat the whole string as the reason
+    Outcome::Fail {
+        reason: s.to_string(),
+        stage: "unknown".to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Prompt construction
+// ---------------------------------------------------------------------------
+
+const REFLECTION_SYSTEM_PROMPT: &str = "\
+You are the Reflection Agent in a multi-agent software engineering swarm. \
+Your role is to analyze completed task outcomes and extract actionable lessons.
+
+Given a task description, its outcome (pass/fail), and prior history, produce a JSON object:
+
+```json
+{
+  \"what_worked\": [\"list of things that went well\"],
+  \"what_failed\": [\"list of things that went wrong\"],
+  \"root_cause\": \"root cause if failure, null if pass\",
+  \"strategy_for_next_attempt\": \"what to try differently next time, null if not applicable\",
+  \"generalizable_lesson\": \"a lesson other agents can learn from, null if none\"
+}
+```
+
+Rules:
+- Be specific and actionable. Avoid vague statements.
+- For passing tasks, focus on what_worked and generalizable_lesson.
+- For failing tasks, root_cause and strategy_for_next_attempt are critical.
+- Keep each list item to one sentence.
+- Output ONLY the JSON object, no additional text.";
+
+/// Maximum characters of history context to inject into the prompt.
+const MAX_HISTORY_CHARS: usize = 32_000;
+
+/// Build the user-facing prompt for a reflection request.
+///
+/// Includes the task description, encoded outcome, and truncated history of
+/// prior episodes for the same agent/project.
+fn build_reflection_prompt(
+    task_description: &str,
+    outcome: &Outcome,
+    history: &[swx_memory::EpisodicMemory],
+    is_retry: bool,
+) -> String {
+    let mut prompt = String::with_capacity(2048);
+
+    prompt.push_str("## Task\n");
+    prompt.push_str(task_description);
+    prompt.push_str("\n\n## Outcome\n");
+    prompt.push_str(&encode_outcome(outcome));
+    prompt.push('\n');
+
+    if is_retry {
+        prompt.push_str("\n**This is a RETRY.** The agent previously failed this task. ");
+        prompt.push_str("Focus on what changed and whether the retry strategy worked.\n");
+    }
+
+    if !history.is_empty() {
+        prompt.push_str("\n## Prior History\n");
+        let mut history_buf = String::new();
+        for ep in history {
+            let entry = format!(
+                "- [{}] task={} outcome={} lesson={}\n",
+                ep.agent_id,
+                ep.task_id,
+                encode_outcome(&ep.outcome),
+                ep.generalizable_lesson.as_deref().unwrap_or("none"),
+            );
+            if history_buf.len() + entry.len() > MAX_HISTORY_CHARS {
+                history_buf.push_str("... (history truncated)\n");
+                break;
+            }
+            history_buf.push_str(&entry);
+        }
+        prompt.push_str(&history_buf);
+    }
+
+    prompt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +316,165 @@ Hope that helps!"#;
         let input = "```json\n{\"a\": 1}\n```\n\n```\n{\"b\": 2}\n```";
         let extracted = extract_json(input);
         assert_eq!(extracted, r#"{"a": 1}"#);
+    }
+
+    // -----------------------------------------------------------------------
+    // Outcome encoding / decoding tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn encode_outcome_pass() {
+        assert_eq!(encode_outcome(&Outcome::Pass), "pass");
+    }
+
+    #[test]
+    fn encode_outcome_fail() {
+        let o = Outcome::Fail {
+            reason: "timeout".to_string(),
+            stage: "gate3".to_string(),
+        };
+        assert_eq!(encode_outcome(&o), "fail:timeout:gate3");
+    }
+
+    #[test]
+    fn decode_outcome_pass() {
+        assert!(matches!(decode_outcome("pass"), Outcome::Pass));
+    }
+
+    #[test]
+    fn decode_outcome_fail() {
+        match decode_outcome("fail:type error:compilation") {
+            Outcome::Fail { reason, stage } => {
+                assert_eq!(reason, "type error");
+                assert_eq!(stage, "compilation");
+            }
+            _ => panic!("expected Fail"),
+        }
+    }
+
+    #[test]
+    fn decode_outcome_roundtrip() {
+        let original = Outcome::Fail {
+            reason: "missing dep".to_string(),
+            stage: "build".to_string(),
+        };
+        let encoded = encode_outcome(&original);
+        let decoded = decode_outcome(&encoded);
+        match decoded {
+            Outcome::Fail { reason, stage } => {
+                assert_eq!(reason, "missing dep");
+                assert_eq!(stage, "build");
+            }
+            _ => panic!("expected Fail"),
+        }
+    }
+
+    #[test]
+    fn decode_outcome_unknown_string() {
+        match decode_outcome("something unexpected") {
+            Outcome::Fail { reason, stage } => {
+                assert_eq!(reason, "something unexpected");
+                assert_eq!(stage, "unknown");
+            }
+            _ => panic!("expected Fail"),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Prompt construction tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn build_prompt_basic_pass() {
+        let prompt = build_reflection_prompt("Add auth", &Outcome::Pass, &[], false);
+        assert!(prompt.contains("## Task"));
+        assert!(prompt.contains("Add auth"));
+        assert!(prompt.contains("## Outcome"));
+        assert!(prompt.contains("pass"));
+        assert!(!prompt.contains("RETRY"));
+        assert!(!prompt.contains("## Prior History"));
+    }
+
+    #[test]
+    fn build_prompt_with_retry() {
+        let prompt = build_reflection_prompt(
+            "Fix bug",
+            &Outcome::Fail {
+                reason: "timeout".to_string(),
+                stage: "test".to_string(),
+            },
+            &[],
+            true,
+        );
+        assert!(prompt.contains("RETRY"));
+        assert!(prompt.contains("fail:timeout:test"));
+    }
+
+    #[test]
+    fn build_prompt_with_history() {
+        let ep = swx_memory::EpisodicMemory {
+            id: "ep-1".to_string(),
+            task_id: "task-1".to_string(),
+            agent_id: "backend".to_string(),
+            project_id: "proj-1".to_string(),
+            outcome: Outcome::Pass,
+            what_worked: vec!["tests".to_string()],
+            what_failed: vec![],
+            root_cause: None,
+            strategy_for_next: None,
+            generalizable_lesson: Some("validate inputs".to_string()),
+            tools_used: vec![],
+            skills_invoked: vec![],
+            tokens_used: 500,
+            duration_ms: 3000,
+            consolidated: false,
+            created_at: chrono::Utc::now(),
+        };
+        let prompt = build_reflection_prompt("New task", &Outcome::Pass, &[ep], false);
+        assert!(prompt.contains("## Prior History"));
+        assert!(prompt.contains("backend"));
+        assert!(prompt.contains("task-1"));
+        assert!(prompt.contains("validate inputs"));
+    }
+
+    #[test]
+    fn build_prompt_truncates_long_history() {
+        let episodes: Vec<swx_memory::EpisodicMemory> = (0..5000)
+            .map(|i| swx_memory::EpisodicMemory {
+                id: format!("ep-{i}"),
+                task_id: format!("task-{i}"),
+                agent_id: "backend".to_string(),
+                project_id: "proj-1".to_string(),
+                outcome: Outcome::Pass,
+                what_worked: vec![],
+                what_failed: vec![],
+                root_cause: None,
+                strategy_for_next: None,
+                generalizable_lesson: Some(format!("lesson number {i} with some extra text")),
+                tools_used: vec![],
+                skills_invoked: vec![],
+                tokens_used: 100,
+                duration_ms: 1000,
+                consolidated: false,
+                created_at: chrono::Utc::now(),
+            })
+            .collect();
+        let prompt = build_reflection_prompt("Task X", &Outcome::Pass, &episodes, false);
+        assert!(prompt.contains("(history truncated)"));
+        // The history section should not exceed MAX_HISTORY_CHARS by much
+        let history_start = prompt.find("## Prior History").unwrap();
+        let history_section = &prompt[history_start..];
+        assert!(
+            history_section.len() < MAX_HISTORY_CHARS + 500,
+            "history section too long: {} chars",
+            history_section.len()
+        );
+    }
+
+    #[test]
+    fn system_prompt_is_nonempty() {
+        assert!(!REFLECTION_SYSTEM_PROMPT.is_empty());
+        assert!(REFLECTION_SYSTEM_PROMPT.contains("Reflection Agent"));
+        assert!(REFLECTION_SYSTEM_PROMPT.contains("what_worked"));
     }
 }
