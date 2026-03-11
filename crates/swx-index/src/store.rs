@@ -140,7 +140,10 @@ impl VectorStore {
         .map_err(|e| IndexError::StoreError(format!("failed to create RecordBatch: {e}")))
     }
 
-    /// Insert or update chunks in the table.
+    /// Insert chunks into the table.
+    ///
+    /// **Note:** This appends rows. For incremental re-indexing, callers must call
+    /// `delete_by_file()` first to avoid duplicate chunks. See `IndexPipeline::index_file`.
     pub async fn insert(&self, chunks: &[StoredChunk]) -> Result<(), IndexError> {
         if chunks.is_empty() {
             return Ok(());
@@ -174,7 +177,8 @@ impl VectorStore {
             .await
             .map_err(|e| IndexError::StoreError(format!("failed to open table: {e}")))?;
 
-        let predicate = format!("file = '{}'", file.display());
+        let escaped = file.display().to_string().replace('\'', "''");
+        let predicate = format!("file = '{escaped}'");
         table
             .delete(&predicate)
             .await

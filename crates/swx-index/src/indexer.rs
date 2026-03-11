@@ -95,12 +95,9 @@ impl IndexPipeline {
 
         for file in &files {
             match self.chunk_and_prepare(file).await {
-                Ok(stored) => {
+                Ok((stored, tokens)) => {
                     stats.files_indexed += 1;
-                    stats.total_tokens += stored.iter().map(|c| {
-                        // Token count approximate from content length.
-                        c.content.len() / 4
-                    }).sum::<usize>();
+                    stats.total_tokens += tokens;
                     pending_chunks.extend(stored);
                 }
                 Err(e) => {
@@ -144,7 +141,7 @@ impl IndexPipeline {
         self.intel.parse_file(path)?;
 
         // Chunk, embed, store.
-        let mut stored = self.chunk_and_prepare(path).await?;
+        let (mut stored, _tokens) = self.chunk_and_prepare(path).await?;
         if !stored.is_empty() {
             self.embed_and_store(&mut stored).await?;
         }
@@ -213,11 +210,13 @@ impl IndexPipeline {
     }
 
     /// Chunk a file into StoredChunks (without vectors yet).
-    async fn chunk_and_prepare(&self, path: &Path) -> Result<Vec<StoredChunk>, IndexError> {
+    /// Returns (stored_chunks, total_token_count).
+    async fn chunk_and_prepare(&self, path: &Path) -> Result<(Vec<StoredChunk>, usize), IndexError> {
         let symbols = self.intel.symbols(path).unwrap_or_default();
         let source = tokio::fs::read_to_string(path).await?;
         let chunks = self.chunker.chunk_file(path, &symbols, &source);
 
+        let total_tokens: usize = chunks.iter().map(|c| c.token_count).sum();
         let now = chrono::Utc::now().to_rfc3339();
         let stored: Vec<StoredChunk> = chunks.into_iter().map(|c| {
             StoredChunk {
@@ -234,7 +233,7 @@ impl IndexPipeline {
             }
         }).collect();
 
-        Ok(stored)
+        Ok((stored, total_tokens))
     }
 
     /// Embed a batch of StoredChunks and store them.

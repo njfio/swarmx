@@ -173,7 +173,7 @@ mod tests {
     #[async_trait::async_trait]
     impl crate::embed::EmbeddingProvider for FailingProvider {
         async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, crate::embed::EmbedError> {
-            Err(crate::embed::EmbedError::ApiUnavailable)
+            Err(crate::embed::EmbedError::ApiUnavailable("mock failure".into()))
         }
         fn dimensions(&self) -> usize { 128 }
         fn model_name(&self) -> &str { "failing" }

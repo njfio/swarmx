@@ -11,8 +11,8 @@ pub enum EmbedError {
     #[error("API request failed: {0}")]
     RequestFailed(String),
 
-    #[error("API unavailable after retries")]
-    ApiUnavailable,
+    #[error("API unavailable after retries: {0}")]
+    ApiUnavailable(String),
 
     #[error("invalid response: {0}")]
     InvalidResponse(String),
@@ -166,7 +166,9 @@ impl VoyageProvider {
             }
         }
 
-        Err(EmbedError::ApiUnavailable)
+        Err(EmbedError::ApiUnavailable(
+            _last_err.unwrap_or_else(|| "unknown error".into()),
+        ))
     }
 
     fn parse_response(
