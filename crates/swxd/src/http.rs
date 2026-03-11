@@ -126,7 +126,12 @@ struct AgentJson {
 struct AgentMetricsJson {
     agent_id: String,
     tasks_completed: u64,
+    tasks_in_progress: u64,
+    tasks_failed: u64,
+    total_tasks: u64,
     tokens_used: u64,
+    avg_tokens_per_task: u64,
+    success_rate: f64,
 }
 
 #[derive(Deserialize)]
@@ -471,18 +476,26 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>>
 }
 
 async fn agent_metrics(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AgentMetricsJson>, ApiError> {
-    // Validate agent ID
-    let _agent_id = serde_json::from_str::<AgentId>(&format!("\"{id}\""))
+    let agent_id = serde_json::from_str::<AgentId>(&format!("\"{id}\""))
         .map_err(|e| ApiError::bad_request(format!("invalid agent_id: {e}")))?;
 
-    // Metrics are not yet tracked per-agent — return stub
+    let store = state.store.lock().await;
+    let metrics = store
+        .get_agent_metrics(&agent_id)
+        .map_err(|e| ApiError::internal(format!("metrics query error: {e}")))?;
+
     Ok(Json(AgentMetricsJson {
         agent_id: id,
-        tasks_completed: 0,
-        tokens_used: 0,
+        tasks_completed: metrics.tasks_completed,
+        tasks_in_progress: metrics.tasks_in_progress,
+        tasks_failed: metrics.tasks_failed,
+        total_tasks: metrics.total_tasks,
+        tokens_used: metrics.tokens_used,
+        avg_tokens_per_task: metrics.avg_tokens_per_task,
+        success_rate: metrics.success_rate,
     }))
 }
 
