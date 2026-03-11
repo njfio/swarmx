@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use swx_core::agent::AgentId;
@@ -8,6 +9,90 @@ use tokio_stream::StreamExt;
 use tracing::{error, info, warn};
 
 use super::{AgentRunResult, ToolRegistry};
+
+/// Maximum recent tool calls to track for loop detection.
+const LOOP_HISTORY_SIZE: usize = 10;
+/// Number of identical calls that triggers a loop correction.
+const LOOP_THRESHOLD: usize = 3;
+/// Maximum correction attempts before auto-stop.
+const MAX_CORRECTIONS: u32 = 3;
+
+/// Tracks a tool call signature for loop detection.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ToolCallSignature {
+    name: String,
+    /// Canonical JSON string of parameters for comparison.
+    params_hash: String,
+}
+
+impl ToolCallSignature {
+    fn from_tool_call(tc: &ToolCall) -> Self {
+        // Use canonical (sorted) JSON string for deterministic comparison
+        let params_hash = canonical_json(&tc.input);
+        Self {
+            name: tc.name.clone(),
+            params_hash,
+        }
+    }
+}
+
+/// Produce a canonical JSON string for comparison (sorted keys).
+fn canonical_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut pairs: Vec<_> = map.iter().collect();
+            pairs.sort_by_key(|(k, _)| (*k).clone());
+            let parts: Vec<String> = pairs
+                .into_iter()
+                .map(|(k, v)| format!("\"{}\":{}", k, canonical_json(v)))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        serde_json::Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().map(canonical_json).collect();
+            format!("[{}]", parts.join(","))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Detects infinite loops by tracking recent tool calls.
+struct LoopDetector {
+    history: VecDeque<ToolCallSignature>,
+    corrections: u32,
+}
+
+impl LoopDetector {
+    fn new() -> Self {
+        Self {
+            history: VecDeque::with_capacity(LOOP_HISTORY_SIZE + 1),
+            corrections: 0,
+        }
+    }
+
+    /// Record a tool call and return true if a loop is detected.
+    fn record(&mut self, sig: ToolCallSignature) -> bool {
+        self.history.push_back(sig.clone());
+        if self.history.len() > LOOP_HISTORY_SIZE {
+            self.history.pop_front();
+        }
+
+        // Count occurrences of this signature in history
+        let count = self.history.iter().filter(|s| **s == sig).count();
+        count >= LOOP_THRESHOLD
+    }
+
+    /// Record a correction attempt. Returns true if max corrections exceeded.
+    fn record_correction(&mut self) -> bool {
+        self.corrections += 1;
+        self.corrections > MAX_CORRECTIONS
+    }
+
+    /// Get the number of corrections so far.
+    fn correction_count(&self) -> u32 {
+        self.corrections
+    }
+}
 
 pub struct AgentRunner {
     gateway: Arc<LlmGateway>,
@@ -45,6 +130,7 @@ impl AgentRunner {
         let mut total_output = 0u64;
         let mut last_text = String::new();
         let mut artifacts = Vec::new();
+        let mut loop_detector = LoopDetector::new();
 
         loop {
             iterations += 1;
@@ -96,6 +182,64 @@ impl AgentRunner {
             }
 
             if stop_reason == StopReason::ToolUse && !turn_tool_calls.is_empty() {
+                // Check for loop detection before executing tools
+                let mut loop_detected = false;
+                for tc in &turn_tool_calls {
+                    let sig = ToolCallSignature::from_tool_call(tc);
+                    if loop_detector.record(sig) {
+                        loop_detected = true;
+                    }
+                }
+
+                if loop_detected {
+                    if loop_detector.record_correction() {
+                        warn!(
+                            corrections = loop_detector.correction_count(),
+                            "loop detection: max corrections exceeded, stopping agent"
+                        );
+                        last_text = "Agent stopped: repeated tool call loop detected after multiple correction attempts.".into();
+                        break;
+                    }
+
+                    warn!(
+                        corrections = loop_detector.correction_count(),
+                        "loop detection: injecting correction prompt"
+                    );
+
+                    // Append assistant message with tool calls (but don't execute them)
+                    messages.push(ChatMessage {
+                        role: Role::Assistant,
+                        content: turn_text,
+                        tool_calls: turn_tool_calls,
+                        tool_results: vec![],
+                    });
+                    // Inject correction prompt instead of tool results
+                    messages.push(ChatMessage {
+                        role: Role::User,
+                        content: format!(
+                            "LOOP DETECTED: You have made the same tool call {} or more times. \
+                             This is correction attempt {} of {}. \
+                             You MUST try a different approach or conclude your work. \
+                             Do not repeat the same tool call.",
+                            LOOP_THRESHOLD,
+                            loop_detector.correction_count(),
+                            MAX_CORRECTIONS,
+                        ),
+                        tool_calls: vec![],
+                        tool_results: vec![],
+                    });
+
+                    if iterations >= self.max_iterations {
+                        warn!(
+                            iterations,
+                            max = self.max_iterations,
+                            "agent runner hit max iterations"
+                        );
+                        break;
+                    }
+                    continue;
+                }
+
                 let mut tool_results = Vec::new();
                 for tc in &turn_tool_calls {
                     info!(tool = %tc.name, id = %tc.id, "executing tool call");
@@ -333,5 +477,127 @@ mod tests {
             .await;
 
         assert_eq!(result.iterations, 3); // stopped at max
+    }
+
+    #[test]
+    fn canonical_json_sorts_keys() {
+        let val = serde_json::json!({"z": 1, "a": 2, "m": 3});
+        let result = canonical_json(&val);
+        assert_eq!(result, r#"{"a":2,"m":3,"z":1}"#);
+    }
+
+    #[test]
+    fn canonical_json_nested_objects() {
+        let val = serde_json::json!({"b": {"z": 1, "a": 2}, "a": 3});
+        let result = canonical_json(&val);
+        assert_eq!(result, r#"{"a":3,"b":{"a":2,"z":1}}"#);
+    }
+
+    #[test]
+    fn loop_detector_no_loop_with_varied_calls() {
+        let mut detector = LoopDetector::new();
+        for i in 0..10 {
+            let sig = ToolCallSignature {
+                name: format!("tool_{}", i),
+                params_hash: "{}".into(),
+            };
+            assert!(!detector.record(sig));
+        }
+    }
+
+    #[test]
+    fn loop_detector_triggers_on_threshold() {
+        let mut detector = LoopDetector::new();
+        let sig = ToolCallSignature {
+            name: "read_file".into(),
+            params_hash: r#"{"path":"foo.txt"}"#.into(),
+        };
+        assert!(!detector.record(sig.clone())); // 1st
+        assert!(!detector.record(sig.clone())); // 2nd
+        assert!(detector.record(sig)); // 3rd — triggers
+    }
+
+    #[test]
+    fn loop_detector_different_params_no_loop() {
+        let mut detector = LoopDetector::new();
+        for i in 0..5 {
+            let sig = ToolCallSignature {
+                name: "read_file".into(),
+                params_hash: format!(r#"{{"path":"file{}.txt"}}"#, i),
+            };
+            assert!(!detector.record(sig));
+        }
+    }
+
+    #[test]
+    fn loop_detector_correction_limit() {
+        let mut detector = LoopDetector::new();
+        assert!(!detector.record_correction()); // 1
+        assert!(!detector.record_correction()); // 2
+        assert!(!detector.record_correction()); // 3
+        assert!(detector.record_correction()); // 4 — exceeds MAX_CORRECTIONS (3)
+    }
+
+    #[tokio::test]
+    async fn loop_detection_stops_repeated_calls() {
+        // Mock that always returns the same tool call (cycling)
+        let mut gw = LlmGateway::new("mock".into(), None);
+        let mock = Arc::new(
+            MockProvider::new(vec![MockResponse::text("calling tool...").with_tool_call(
+                "echo",
+                serde_json::json!({"text": "same"}),
+            )])
+            .with_cycling(true),
+        );
+        gw.add_provider("mock", mock);
+        let gateway = Arc::new(gw);
+
+        let runner = AgentRunner::new(gateway).with_max_iterations(50);
+
+        struct EchoTool;
+        #[async_trait::async_trait]
+        impl crate::tools::Tool for EchoTool {
+            fn name(&self) -> &str {
+                "echo"
+            }
+            fn description(&self) -> &str {
+                "echo"
+            }
+            fn parameters_schema(&self) -> serde_json::Value {
+                serde_json::json!({})
+            }
+            async fn execute(&self, params: serde_json::Value) -> Result<String, String> {
+                Ok(params["text"].as_str().unwrap_or("").to_string())
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(EchoTool));
+
+        let result = runner
+            .run(
+                &AgentId::Backend,
+                "task-1",
+                "You are a backend agent.",
+                "Do something.",
+                &registry,
+            )
+            .await;
+
+        // Should stop well before max_iterations (50) due to loop detection
+        // 3 calls to trigger loop + up to 3 corrections (each needing 3 more calls) + final stop
+        // But since cycling always gives same call, it should be:
+        // iter 1,2: normal (calls 1,2), iter 3: loop detected (correction 1),
+        // iter 4,5: normal (history reset matters - but history retains), iter 5: loop (correction 2),
+        // Actually: iter 3 triggers loop (3 identical in history), correction 1 injected
+        // iter 4: LLM gives same call again, that's call 4 in history (still 3+ identical), loop again, correction 2
+        // iter 5: same, correction 3
+        // iter 6: same, correction 4 > MAX_CORRECTIONS, break
+        assert!(result.iterations < 50, "should stop before max iterations");
+        assert!(
+            result.summary.contains("loop detected"),
+            "summary should mention loop: {}",
+            result.summary
+        );
     }
 }
