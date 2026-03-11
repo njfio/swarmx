@@ -55,7 +55,7 @@ SwarmX is a Rust workspace with these crates:
 - **swx-lsp** — LSP bridge for cross-file code intelligence. `LspBridge` facade spawns and manages language servers (rust-analyzer, typescript-language-server, pyright) lazily. Provides `go_to_definition`, `find_references`, `rename` (read-only), and `diagnostics`. Custom JSON-RPC transport over stdin/stdout. Depends on `swx-intel` for `Language` enum only.
 - **swx-index** — Semantic code search via embeddings. Tree-sitter-aware chunking via `swx-intel`, embedding via Voyage Code 3 API (`EmbeddingProvider` trait with `VoyageProvider` and `MockProvider`), vector storage in LanceDB. `RepoIndex` facade provides `index_full`, `index_file`, `search` (with keyword fallback). Depends on `swx-intel` for symbol extraction.
 - **swx-memory** — Agent memory subsystem. `EpisodicStore` for task reflections (SQLite via swx-store), `SemanticStore` for generalized patterns (LanceDB vectors), `SkillRegistry` for filesystem-based skill loading. `Consolidator` groups similar episodes into semantic patterns via embedding similarity. `MemoryStore` facade provides unified `context_for_task()` retrieval. Depends on `swx-store` for SQLite and `swx-index` for `EmbeddingProvider`.
-- **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (Store-backed message router with gate pipeline, LLM-based TaskRouter, reviewer/amend cycle), `GateKeeper` service, `TaskRouter` (LLM classification), agent implementations (Backend, Frontend, Api, Data, Reviewer, Resolver). **Tools module**: `Tool` trait, `ToolRegistry`, `AgentRunner` (multi-turn LLM tool-use loop), `Sandbox` (path-scoped security), 9 built-in tools (read_file, write_file, edit_file, list_files, search_files, run_command, git_status, git_diff, git_commit).
+- **swx-actors** — Actor framework. `Actor` trait, mailbox spawn, `Conductor` (Store-backed message router with gate pipeline, LLM-based TaskRouter, reviewer/amend cycle, reflection dispatch, memory context injection), `GateKeeper` service, `TaskRouter` (LLM classification), agent implementations (Backend, Frontend, Api, Data, Reviewer, Resolver). **Evolve module**: `ReflectionAgent` (post-task self-critique via Reflexion pattern, fires on Gate 3 failure, amend cycle, and terminal state). **Tools module**: `Tool` trait, `ToolRegistry`, `AgentRunner` (multi-turn LLM tool-use loop), `Sandbox` (path-scoped security), 9 built-in tools (read_file, write_file, edit_file, list_files, search_files, run_command, git_status, git_diff, git_commit).
 - **swxd** — Daemon binary. Boots actor system, gRPC server (tonic), SQLite store at `~/.swx/swx.db`.
 - **swx** — CLI binary (clap). Connects to swxd via gRPC.
 
@@ -69,8 +69,10 @@ CLI (swx) → gRPC → swxd → Conductor → TaskRouter → Agent → LlmGatewa
                                +←-------+ (Status/Feedback)
                                |
                                +→ Resolver (Feedback)
-                                     |
+                               |     |
                                +←----+ (amend/defer)
+                               |
+                               +→ ReflectionAgent (fire-and-forget on completion/failure)
 ```
 
 ### Key Design Patterns
