@@ -1092,7 +1092,7 @@ mod tests {
 
         // Set max_amend_attempts = 0 so the very first amend attempt immediately escalates.
         // current_attempt (0) >= max (0) => true => ArbiterHold.
-        let config = ConductorConfig { max_amend_attempts: 0 };
+        let config = ConductorConfig { max_amend_attempts: 0, ..Default::default() };
         let (conductor_handle, conductor_tx, _event_rx, store) =
             setup_conductor_with_agents(config).await;
 
