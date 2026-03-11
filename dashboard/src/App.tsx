@@ -6,9 +6,12 @@ import { AgentView } from './views/AgentView';
 import { Timeline } from './views/Timeline';
 import { SkillsView } from './views/SkillsView';
 import { EvolutionView } from './views/EvolutionView';
+import { DiffViewer } from './views/DiffViewer';
+import { TaskGraphView } from './views/TaskGraphView';
+import { MemoryBrowser } from './views/MemoryBrowser';
 import { connectSSE } from './stores/events';
 
-type Tab = 'timeline' | 'agents' | 'skills' | 'evolutions';
+type Tab = 'timeline' | 'agents' | 'skills' | 'evolutions' | 'diff' | 'graph' | 'memory';
 
 function App() {
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
@@ -21,6 +24,9 @@ function App() {
   const tabs: { id: Tab; label: string }[] = [
     { id: 'timeline', label: 'Timeline' },
     { id: 'agents', label: 'Agents' },
+    { id: 'graph', label: 'Graph' },
+    { id: 'diff', label: 'Diff' },
+    { id: 'memory', label: 'Memory' },
     { id: 'skills', label: 'Skills' },
     { id: 'evolutions', label: 'Evolutions' },
   ];
@@ -54,6 +60,9 @@ function App() {
             <div className="flex-1 overflow-y-auto">
               {activeTab === 'timeline' && <Timeline />}
               {activeTab === 'agents' && <AgentView />}
+              {activeTab === 'graph' && <TaskGraphView />}
+              {activeTab === 'diff' && <DiffViewer />}
+              {activeTab === 'memory' && <MemoryBrowser />}
               {activeTab === 'skills' && <SkillsView />}
               {activeTab === 'evolutions' && <EvolutionView />}
             </div>
