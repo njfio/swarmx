@@ -32,6 +32,8 @@ pub struct Conductor {
     memory: Option<swx_memory::MemoryStore>,
     /// Counter for tasks since last skill evolution trigger.
     tasks_since_evolution: u32,
+    /// Counter for tasks since last scaffold evolution trigger.
+    tasks_since_scaffold_evolution: u32,
     /// Evolution config (for interval).
     evolution_config: EvolutionConfig,
 }
@@ -58,6 +60,7 @@ impl Conductor {
             handoff_summaries: HashMap::new(),
             memory: None,
             tasks_since_evolution: 0,
+            tasks_since_scaffold_evolution: 0,
             evolution_config: EvolutionConfig::default(),
         }
     }
@@ -135,6 +138,23 @@ impl Conductor {
                             proposed = evolutions_proposed,
                             applied = evolutions_applied,
                             "skill evolution complete"
+                        );
+                    }
+                }
+                MessageKind::ScaffoldEvolveRequest => {
+                    warn!("unexpected ScaffoldEvolveRequest received by conductor");
+                }
+                MessageKind::ScaffoldEvolveComplete => {
+                    if let MessagePayload::ScaffoldEvolveComplete {
+                        evolutions_proposed,
+                        evolutions_applied,
+                    } = &msg.payload
+                    {
+                        info!(
+                            from = %msg.from,
+                            proposed = evolutions_proposed,
+                            applied = evolutions_applied,
+                            "scaffold evolution complete"
                         );
                     }
                 }
@@ -407,6 +427,13 @@ impl Conductor {
             self.tasks_since_evolution = 0;
             self.send_skill_evolve_request(task).await;
         }
+
+        // Check if it's time to trigger scaffold evolution
+        self.tasks_since_scaffold_evolution += 1;
+        if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval {
+            self.tasks_since_scaffold_evolution = 0;
+            self.send_scaffold_evolve_request(task).await;
+        }
     }
 
     /// Handle amend: re-send task to execution agent with feedback.
@@ -535,6 +562,13 @@ impl Conductor {
             self.send_skill_evolve_request(&task).await;
         }
 
+        // Count terminal failures toward scaffold evolution trigger
+        self.tasks_since_scaffold_evolution += 1;
+        if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval {
+            self.tasks_since_scaffold_evolution = 0;
+            self.send_scaffold_evolve_request(&task).await;
+        }
+
         // Cleanup
         self.handoff_summaries.remove(&task_id);
     }
@@ -608,6 +642,26 @@ impl Conductor {
             MessageKind::SkillEvolveRequest,
             task.id,
             MessagePayload::SkillEvolveRequest {
+                trigger: "periodic".into(),
+                project_id: task.project.to_string(),
+            },
+        );
+        let _ = self.event_tx.send(msg.clone());
+        self.route_to_agent(&msg).await;
+    }
+
+    /// Send a fire-and-forget ScaffoldEvolveRequest to the ScaffoldEvolver (if registered).
+    async fn send_scaffold_evolve_request(&self, task: &Task) {
+        if !self.agents.contains_key(&AgentId::ScaffoldEvolver) {
+            return;
+        }
+
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::ScaffoldEvolver,
+            MessageKind::ScaffoldEvolveRequest,
+            task.id,
+            MessagePayload::ScaffoldEvolveRequest {
                 trigger: "periodic".into(),
                 project_id: task.project.to_string(),
             },
