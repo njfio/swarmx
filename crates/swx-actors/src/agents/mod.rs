@@ -2,6 +2,7 @@ pub mod api;
 pub mod architect;
 pub mod backend;
 pub mod data;
+pub mod docs_agent;
 pub mod frontend;
 pub mod perf;
 pub mod planner;
