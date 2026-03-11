@@ -183,6 +183,19 @@ impl Store {
         )?;
         Ok(count as usize)
     }
+
+    /// Mark old episodes with lessons as consolidated (archival).
+    /// Returns the number of episodes archived.
+    pub fn archive_old_episodes(&self, cutoff_date: &str) -> StoreResult<usize> {
+        let count = self.conn.execute(
+            "UPDATE episodes SET consolidated = 1
+             WHERE consolidated = 0
+             AND generalizable_lesson IS NOT NULL
+             AND created_at < ?1",
+            params![cutoff_date],
+        )?;
+        Ok(count)
+    }
 }
 
 #[cfg(test)]
@@ -292,5 +305,41 @@ mod tests {
         store.insert_episode(&make_episode("ep-2", "backend", "proj-1", None)).unwrap();
 
         assert_eq!(store.count_episodes().unwrap(), 2);
+    }
+
+    #[test]
+    fn test_archive_old_episodes() {
+        let store = Store::open_in_memory().unwrap();
+
+        // 1. Old episode WITH lesson
+        let mut ep1 = make_episode("ep-1", "backend", "proj-1", Some("always check types"));
+        ep1.created_at = "2025-01-01T00:00:00Z".to_string();
+
+        // 2. Old episode WITHOUT lesson
+        let mut ep2 = make_episode("ep-2", "backend", "proj-1", None);
+        ep2.created_at = "2025-01-01T00:00:00Z".to_string();
+
+        // 3. Recent episode WITH lesson
+        let mut ep3 = make_episode("ep-3", "backend", "proj-1", Some("test everything"));
+        ep3.created_at = "2026-12-01T00:00:00Z".to_string();
+
+        store.insert_episode(&ep1).unwrap();
+        store.insert_episode(&ep2).unwrap();
+        store.insert_episode(&ep3).unwrap();
+
+        let archived = store.archive_old_episodes("2026-06-01T00:00:00Z").unwrap();
+        assert_eq!(archived, 1, "only old-with-lesson should be archived");
+
+        // old-with-lesson should now be consolidated
+        let found_ep1 = store.get_episode("ep-1").unwrap().unwrap();
+        assert!(found_ep1.consolidated, "ep-1 (old with lesson) should be consolidated");
+
+        // recent-with-lesson should still be not consolidated
+        let found_ep3 = store.get_episode("ep-3").unwrap().unwrap();
+        assert!(!found_ep3.consolidated, "ep-3 (recent with lesson) should not be consolidated");
+
+        // old-without-lesson should still be not consolidated
+        let found_ep2 = store.get_episode("ep-2").unwrap().unwrap();
+        assert!(!found_ep2.consolidated, "ep-2 (old without lesson) should not be consolidated");
     }
 }
