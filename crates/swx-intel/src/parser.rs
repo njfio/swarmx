@@ -61,13 +61,11 @@ impl Parser {
             .set_language(&language.grammar())
             .map_err(|e| IntelError::ParseFailed(format!("failed to set language: {e}")))?;
 
-        let old_tree = {
-            let cache = self.cache.read().unwrap();
-            cache.get(path).map(|pf| pf.tree.clone())
-        };
-
+        // Do not pass old_tree: without providing InputEdit information,
+        // incremental parsing can yield byte ranges that exceed the new
+        // source length. Always do a full fresh parse.
         let tree = ts_parser
-            .parse(source, old_tree.as_ref())
+            .parse(source, None)
             .ok_or_else(|| {
                 IntelError::ParseFailed(format!(
                     "tree-sitter returned None for {}",
