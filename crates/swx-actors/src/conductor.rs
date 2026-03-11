@@ -96,6 +96,12 @@ impl Conductor {
                     // ReviewRequest only goes outbound (Conductor -> Reviewer), never inbound
                     warn!("unexpected ReviewRequest received by conductor");
                 }
+                MessageKind::ReflectionRequest => {
+                    warn!("unexpected ReflectionRequest received by conductor");
+                }
+                MessageKind::ReflectionComplete => {
+                    info!(from = %msg.from, task = %msg.task_ref, "reflection complete");
+                }
                 MessageKind::Escalation => {
                     warn!(from = %msg.from, task = %msg.task_ref, "escalation received");
                 }
@@ -197,6 +203,9 @@ impl Conductor {
                 );
                 self.route_to_agent(&status_msg).await;
             }
+
+            // Reflection: failed attempt (Gate 3 failed)
+            self.send_reflection_request(&task, "fail:gate3_failed:gate3", true).await;
 
             self.update_task_in_store(&task).await;
             return;
@@ -311,6 +320,9 @@ impl Conductor {
 
         // Cleanup
         self.handoff_summaries.remove(&task.id);
+
+        // Reflection: terminal state (task completed successfully)
+        self.send_reflection_request(task, "pass", false).await;
     }
 
     /// Handle amend: re-send task to execution agent with feedback.
@@ -360,6 +372,9 @@ impl Conductor {
         }
         self.update_task_in_store(&task).await;
 
+        // Reflection: failed attempt (reviewer feedback triggered amend)
+        self.send_reflection_request(&task, "fail:reviewer_feedback:review", true).await;
+
         // Re-send TaskAssign to original agent with feedback context
         if let Some(agent) = task.agent {
             let amended_description = format!(
@@ -408,6 +423,9 @@ impl Conductor {
         }
         self.update_task_in_store(&task).await;
 
+        // Reflection: terminal failure (escalated)
+        self.send_reflection_request(&task, &format!("fail:{}:escalation", reason), false).await;
+
         // Cleanup
         self.handoff_summaries.remove(&task_id);
     }
@@ -439,6 +457,34 @@ impl Conductor {
     /// Get a task from the store.
     pub async fn get_task(&self, id: &TaskId) -> Option<Task> {
         self.load_task(id).await
+    }
+
+    /// Send a fire-and-forget ReflectionRequest to the ReflectionAgent (if registered).
+    async fn send_reflection_request(&self, task: &Task, outcome: &str, is_retry: bool) {
+        if !self.agents.contains_key(&AgentId::Reflection) {
+            return; // No ReflectionAgent registered — skip silently
+        }
+
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Reflection,
+            MessageKind::ReflectionRequest,
+            task.id,
+            MessagePayload::ReflectionRequest {
+                task_description: task.description.clone(),
+                agent_id: task.agent.map(|a| a.to_string()).unwrap_or_default(),
+                outcome: outcome.to_string(),
+                project_id: task.project.to_string(),
+                tools_used: vec![],
+                skills_invoked: vec![],
+                duration_ms: 0,
+                tokens_used: 0,
+                is_retry,
+            },
+        );
+        // Broadcast to event bus for observability
+        let _ = self.event_tx.send(msg.clone());
+        self.route_to_agent(&msg).await;
     }
 }
 
@@ -594,6 +640,29 @@ mod tests {
         }
         conductor.register_agent(mailbox::spawn(
             Box::new(ApproveReviewer),
+            outbox_tx.clone(),
+        ));
+
+        // Register stub reflection agent
+        struct StubReflection;
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for StubReflection {
+            fn id(&self) -> AgentId { AgentId::Reflection }
+            async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+                Ok(vec![Message::new(
+                    AgentId::Reflection,
+                    AgentId::Conductor,
+                    MessageKind::ReflectionComplete,
+                    msg.task_ref,
+                    MessagePayload::ReflectionComplete {
+                        episode_id: "test-episode".into(),
+                    },
+                )])
+            }
+            fn state(&self) -> AgentState { AgentState::Idle }
+        }
+        conductor.register_agent(mailbox::spawn(
+            Box::new(StubReflection),
             outbox_tx.clone(),
         ));
 
@@ -828,6 +897,63 @@ mod tests {
         }
 
         assert!(reached_hold, "expected task to reach ArbiterHold after exceeding amend limit");
+
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn conductor_sends_reflection_on_merged() {
+        use std::time::Duration;
+
+        let (conductor_handle, conductor_tx, mut event_rx, store) =
+            setup_conductor_with_agents(ConductorConfig::default()).await;
+
+        let task = insert_in_progress_task(&store).await;
+        let task_id = task.id;
+
+        // Send handoff (Gate3 passes, reviewer approves, task goes to Merged)
+        let handoff_msg = Message::new(
+            AgentId::Backend,
+            AgentId::Conductor,
+            MessageKind::Handoff,
+            task_id,
+            MessagePayload::Handoff(Handoff {
+                summary: "done".into(),
+                artifacts: vec![Artifact {
+                    path: "src/lib.rs".into(),
+                    action: ArtifactAction::Created,
+                    checksum: Sha256("abc".into()),
+                    description: "impl".into(),
+                }],
+                limitations: vec![],
+                next_focus: vec![],
+                deviations: vec![],
+                verification_report: None,
+            }),
+        );
+        conductor_tx.send(handoff_msg).await.unwrap();
+
+        // Check event bus for ReflectionRequest
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut found_reflection = false;
+        while std::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(100), event_rx.recv()).await {
+                Ok(Ok(msg)) if matches!(msg.kind, MessageKind::ReflectionRequest) => {
+                    found_reflection = true;
+                    // Verify payload fields
+                    if let MessagePayload::ReflectionRequest { outcome, is_retry, .. } = &msg.payload {
+                        assert_eq!(outcome, "pass");
+                        assert!(!is_retry);
+                    }
+                    break;
+                }
+                Ok(Ok(_)) => continue, // other messages
+                _ => continue,
+            }
+        }
+
+        assert!(found_reflection, "expected ReflectionRequest on event bus after task merged");
 
         drop(conductor_tx);
         let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
