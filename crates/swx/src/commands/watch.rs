@@ -1,8 +1,9 @@
+use crate::output::OutputFormat;
 use crate::pb::swarm_x_client::SwarmXClient;
 use crate::pb::WatchTaskRequest;
 use tokio_stream::StreamExt;
 
-pub async fn watch(target: &str) -> anyhow::Result<()> {
+pub async fn watch(target: &str, _format: OutputFormat) -> anyhow::Result<()> {
     let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
