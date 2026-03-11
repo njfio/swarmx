@@ -6,6 +6,7 @@ use swx_core::id::TaskId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
+use swx_memory::Outcome;
 use swx_store::db::Store;
 use tokio::sync::Mutex;
 
@@ -132,4 +133,78 @@ async fn reflection_agent_handles_failure_outcome() {
     } else {
         panic!("expected ReflectionComplete payload");
     }
+}
+
+#[tokio::test]
+async fn reflection_full_lifecycle() {
+    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let gateway = mock_gateway_with_reflection();
+    let mut agent = ReflectionAgent::new(gateway, store.clone()).unwrap();
+
+    let task_id = TaskId::new();
+
+    // 1. Send reflection for a failed attempt (is_retry=true)
+    let retry_msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Reflection,
+        MessageKind::ReflectionRequest,
+        task_id,
+        MessagePayload::ReflectionRequest {
+            task_description: "Build user API".into(),
+            agent_id: "backend".into(),
+            outcome: "fail:gate3_failed:gate3".into(),
+            project_id: "proj-1".into(),
+            tools_used: vec!["write_file".into()],
+            skills_invoked: vec!["code-change-verification".into()],
+            duration_ms: 10000,
+            tokens_used: 2000,
+            is_retry: true,
+        },
+    );
+    let responses = agent.handle(retry_msg).await.unwrap();
+    assert_eq!(responses.len(), 1);
+    let retry_episode_id =
+        if let MessagePayload::ReflectionComplete { ref episode_id } = responses[0].payload {
+            episode_id.clone()
+        } else {
+            panic!("expected ReflectionComplete")
+        };
+
+    // 2. Send reflection for terminal state (is_retry=false)
+    let terminal_msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Reflection,
+        MessageKind::ReflectionRequest,
+        task_id,
+        MessagePayload::ReflectionRequest {
+            task_description: "Build user API".into(),
+            agent_id: "backend".into(),
+            outcome: "pass".into(),
+            project_id: "proj-1".into(),
+            tools_used: vec!["write_file".into(), "run_command".into()],
+            skills_invoked: vec![],
+            duration_ms: 15000,
+            tokens_used: 3000,
+            is_retry: false,
+        },
+    );
+    let responses = agent.handle(terminal_msg).await.unwrap();
+    assert_eq!(responses.len(), 1);
+
+    // 3. Verify both episodes stored
+    let retry_ep = agent
+        .episodic()
+        .get(&retry_episode_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(retry_ep.outcome, Outcome::Fail { .. }));
+    assert_eq!(retry_ep.tools_used, vec!["write_file"]);
+    assert_eq!(
+        retry_ep.skills_invoked,
+        vec!["code-change-verification"]
+    );
+
+    // 4. Verify episode count
+    assert_eq!(agent.episodic().count().await.unwrap(), 2);
 }
