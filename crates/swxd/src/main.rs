@@ -96,7 +96,24 @@ impl SwarmX for SwxService {
             if !path.exists() {
                 return Err(Status::invalid_argument(format!("project_path '{}' does not exist", req.project_path)));
             }
-            Some(path.canonicalize().unwrap_or(path))
+            let canonical = path.canonicalize().unwrap_or(path);
+            // Verify it's a git repository
+            if !canonical.join(".git").exists() {
+                let git_check = std::process::Command::new("git")
+                    .args(["rev-parse", "--git-dir"])
+                    .current_dir(&canonical)
+                    .output();
+                match git_check {
+                    Ok(out) if out.status.success() => {}
+                    _ => {
+                        return Err(Status::invalid_argument(format!(
+                            "project_path '{}' is not a git repository. Initialize with 'git init' first.",
+                            req.project_path
+                        )));
+                    }
+                }
+            }
+            Some(canonical)
         } else {
             self.default_project_root.clone()
         };

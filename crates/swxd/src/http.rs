@@ -396,7 +396,25 @@ async fn create_task(
             if !path.exists() {
                 return Err(ApiError::bad_request(format!("project_path '{}' does not exist", pp)));
             }
-            Some(path.canonicalize().unwrap_or(path))
+            let canonical = path.canonicalize().unwrap_or(path);
+            // Verify it's a git repository
+            if !canonical.join(".git").exists() {
+                // Check if it's inside a git worktree (git rev-parse --git-dir succeeds)
+                let git_check = std::process::Command::new("git")
+                    .args(["rev-parse", "--git-dir"])
+                    .current_dir(&canonical)
+                    .output();
+                match git_check {
+                    Ok(out) if out.status.success() => {}
+                    _ => {
+                        return Err(ApiError::bad_request(format!(
+                            "project_path '{}' is not a git repository. Initialize with 'git init' first.",
+                            pp
+                        )));
+                    }
+                }
+            }
+            Some(canonical)
         }
         None => state.default_project_root.clone(),
     };
@@ -709,7 +727,7 @@ async fn agent_metrics(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AgentMetricsJson>, ApiError> {
-    let agent_id = serde_json::from_str::<AgentId>(&format!("\"{id}\""))
+    let agent_id: AgentId = id.parse()
         .map_err(|e| ApiError::bad_request(format!("invalid agent_id: {e}")))?;
 
     let store = state.store.lock().await;
