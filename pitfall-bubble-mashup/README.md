@@ -92,6 +92,87 @@ node demo.js              # Simple Q-Learning demo
 node test-ai-learning.js  # Full demonstration with metrics
 ```
 
+## Python Implementation
+
+The project includes a Python implementation of the Model Storage and Q-Learning modules for offline training and interoperability.
+
+### Python Files
+
+- `src/ai/model_storage.py` - Python ModelStorage and QLearner implementations
+- `tests/ai/test_model_storage.py` - Comprehensive unit tests
+
+### Running Python Tests
+
+```bash
+# Run all tests
+python test_model_storage.py
+
+# Run pytest with verbose output
+python -m pytest tests/ai/test_model_storage.py -v
+```
+
+### Python Usage Example
+
+```python
+from ai.model_storage import ModelStorage, QLearner
+
+# Initialize
+storage = ModelStorage("./models")
+learner = QLearner()
+
+# Train
+learner.start_episode()
+state = "initial_state"
+action = learner.choose_action(state)
+reward = 1.0  # From game simulation
+learner.step(state, reward, done=False)
+learner.end_episode()
+
+# Save model
+learner.save(storage)
+
+# Load model
+new_learner = QLearner()
+new_learner.load(storage)
+```
+
+### JavaScript ↔ Python Interoperability
+
+The Python implementation uses the same JSON format as the JavaScript version, allowing seamless model exchange:
+
+1. **Save from JavaScript, Load in Python**:
+   ```python
+   storage = ModelStorage("./models")
+   model = storage.load()  # Loads JS-saved model
+   ```
+
+2. **Save from Python, Load in JavaScript**:
+   ```javascript
+   const modelStorage = new ModelStorage();
+   modelStorage.loadModel();  // Loads Python-saved model
+   ```
+
+3. **File Format**:
+   ```json
+   {
+     "version": "1.0.0",
+     "timestamp": 1234567890000,
+     "qTable": [
+       ["state1", [["jump", 0.5], ["bubble", 0.7]]],
+       ["state2", [["move_left", 0.3]]]
+     ],
+     "episodeCount": 100,
+     "explorationRate": 0.5,
+     "episodeRewards": [100, 200, 300],
+     "stats": {
+       "averageReward": 150,
+       "bestReward": 300,
+       "totalTrainingTime": 60000
+     },
+     "checksum": "abc123..."
+   }
+   ```
+
 ## Demonstration Results
 
 The AI learning test shows:
