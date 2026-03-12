@@ -166,10 +166,15 @@ pub struct ConductorConfig {
     pub tree_search: TreeSearchConfig,
     #[serde(default = "default_planning_enabled")]
     pub planning_enabled: bool,
+    /// Target branch for merges (e.g. "main", "master", "develop").
+    /// The merger agent will verify the branch exists and fall back if not.
+    #[serde(default = "default_merge_target")]
+    pub merge_target: String,
 }
 
 fn default_max_amend_attempts() -> u8 { 3 }
 fn default_planning_enabled() -> bool { true }
+fn default_merge_target() -> String { "master".into() }
 
 impl Default for ConductorConfig {
     fn default() -> Self {
@@ -177,6 +182,7 @@ impl Default for ConductorConfig {
             max_amend_attempts: default_max_amend_attempts(),
             tree_search: TreeSearchConfig::default(),
             planning_enabled: default_planning_enabled(),
+            merge_target: default_merge_target(),
         }
     }
 }

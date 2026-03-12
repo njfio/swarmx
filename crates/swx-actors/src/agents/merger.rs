@@ -32,20 +32,29 @@ pub trait GitMerger: Send + Sync {
 pub struct DefaultGitMerger;
 
 /// The ordered list of branch names to try when resolving the merge target.
-const TARGET_BRANCH_CANDIDATES: &[&str] = &["develop", "main", "master"];
+const TARGET_BRANCH_CANDIDATES: &[&str] = &["master", "main", "develop"];
 
 impl DefaultGitMerger {
     /// Resolve the target branch by checking which branches actually exist in the repo.
-    /// Tries `develop`, then `main`, then `master`. Returns the first one that exists,
-    /// or an error if none do.
-    async fn resolve_target_branch(&self, repo: &std::path::Path) -> Result<String, MergeError> {
+    /// First tries the requested target, then falls back to `master`, `main`, `develop`.
+    /// Returns the first one that exists, or an error if none do.
+    async fn resolve_target_branch(&self, repo: &std::path::Path, requested: &str) -> Result<String, MergeError> {
+        // Try the requested target first
+        if git(repo, &["rev-parse", "--verify", requested]).await.is_ok() {
+            return Ok(requested.to_string());
+        }
+        // Fall back to well-known branch names
         for candidate in TARGET_BRANCH_CANDIDATES {
+            if *candidate == requested {
+                continue; // Already tried
+            }
             if git(repo, &["rev-parse", "--verify", candidate]).await.is_ok() {
                 return Ok(candidate.to_string());
             }
         }
         Err(MergeError::GitError(format!(
-            "no target branch found: none of {} exist in the repository",
+            "no target branch found: neither '{}' nor any of {} exist in the repository",
+            requested,
             TARGET_BRANCH_CANDIDATES.join(", ")
         )))
     }
@@ -59,7 +68,7 @@ impl GitMerger for DefaultGitMerger {
 
         // Resolve the actual target branch — the caller may request "develop" but
         // the repo might only have "main" or "master".
-        let resolved_target = self.resolve_target_branch(&repo).await?;
+        let resolved_target = self.resolve_target_branch(&repo, target).await?;
         if resolved_target != target {
             tracing::info!(
                 requested = %target,
