@@ -25,11 +25,16 @@ pub struct ActorHandle {
 }
 
 impl ActorHandle {
-    /// Send a message to this actor.
+    /// Send a message to this actor (blocks until space is available).
     pub async fn send(&self, msg: Message) -> anyhow::Result<()> {
         self.sender.send(msg).await
             .map_err(|_| anyhow::anyhow!("actor {} mailbox closed", self.id))?;
         Ok(())
+    }
+
+    /// Try to send a message without blocking. Returns false if mailbox is full.
+    pub fn try_send(&self, msg: Message) -> Result<(), tokio::sync::mpsc::error::TrySendError<Message>> {
+        self.sender.try_send(msg)
     }
 
     /// Get the actor's current state.
