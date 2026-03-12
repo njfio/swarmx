@@ -985,12 +985,259 @@ export class SpriteGenerator {
   }
 
   // ============================================
-  // ITEM SPRITE GENERATION (Placeholder)
+  // ITEM SPRITE GENERATION
   // ============================================
 
+  /**
+   * Generate all item sprites
+   * Items are 16x16 pixels as per specification
+   */
   generateItemSprites() {
-    // TODO: Implement item sprite generation
-    console.log('Item sprites - placeholder');
+    console.log('Generating item sprites...');
+    
+    // Generate each item type
+    this.generateHealthPotionSprite();
+    this.generateEnergyPotionSprite();
+    this.generatePowerUpSprite();
+    this.generateScoreGemSprite();
+    this.generateNinjaStarSprite();
+    
+    console.log('Item sprites generated successfully');
+  }
+
+  /**
+   * Create health potion sprite - red bottle with liquid
+   * Used for healing the player
+   */
+  generateHealthPotionSprite() {
+    const size = 16;
+    const canvas = this.createCanvas(size, size);
+    const ctx = this.getContext(canvas);
+    
+    const colors = this.colors.items.healthPotion;
+    const cx = size / 2;
+    
+    // Bottle outline/shadow
+    this.drawRect(ctx, 4, 4, 8, 11, colors.bottleDark);
+    
+    // Bottle body (glass)
+    this.drawRect(ctx, 5, 6, 6, 8, colors.bottle);
+    this.drawRect(ctx, 6, 7, 4, 6, colors.bottleLight);
+    
+    // Liquid inside (red)
+    this.drawRect(ctx, 5, 8, 6, 5, colors.liquid);
+    this.drawRect(ctx, 6, 9, 4, 3, colors.liquidHighlight);
+    
+    // Bottle neck
+    this.drawRect(ctx, 6, 3, 4, 3, colors.bottle);
+    this.drawRect(ctx, 7, 4, 2, 1, colors.bottleLight);
+    
+    // Cork
+    this.drawRect(ctx, 6, 1, 4, 3, colors.cork);
+    this.drawRect(ctx, 7, 2, 2, 1, colors.corkLight);
+    
+    // Highlight/shine on bottle
+    this.drawRect(ctx, 5, 7, 1, 4, colors.bottleLight);
+    
+    // Cross symbol on bottle (health indicator)
+    this.drawRect(ctx, 7, 9, 2, 3, colors.bottleLight);
+    this.drawRect(ctx, 6, 10, 4, 1, colors.bottleLight);
+    
+    this.registerTexture('health_item', canvas);
+  }
+
+  /**
+   * Create energy potion sprite - cyan bottle with liquid
+   * Used for restoring ninja energy
+   */
+  generateEnergyPotionSprite() {
+    const size = 16;
+    const canvas = this.createCanvas(size, size);
+    const ctx = this.getContext(canvas);
+    
+    const colors = this.colors.items.energyPotion;
+    const cx = size / 2;
+    
+    // Bottle outline/shadow
+    this.drawRect(ctx, 4, 4, 8, 11, colors.bottleDark);
+    
+    // Bottle body (glass)
+    this.drawRect(ctx, 5, 6, 6, 8, colors.bottle);
+    this.drawRect(ctx, 6, 7, 4, 6, colors.bottleLight);
+    
+    // Liquid inside (cyan)
+    this.drawRect(ctx, 5, 8, 6, 5, colors.liquid);
+    this.drawRect(ctx, 6, 9, 4, 3, colors.liquidHighlight);
+    
+    // Bottle neck
+    this.drawRect(ctx, 6, 3, 4, 3, colors.bottle);
+    this.drawRect(ctx, 7, 4, 2, 1, colors.bottleLight);
+    
+    // Cork
+    this.drawRect(ctx, 6, 1, 4, 3, colors.cork);
+    this.drawRect(ctx, 7, 2, 2, 1, colors.corkLight);
+    
+    // Highlight/shine on bottle
+    this.drawRect(ctx, 5, 7, 1, 4, colors.bottleLight);
+    
+    // Lightning bolt symbol on bottle (energy indicator)
+    this.drawRect(ctx, 8, 9, 1, 1, colors.bottleLight);
+    this.drawRect(ctx, 7, 10, 2, 1, colors.bottleLight);
+    this.drawRect(ctx, 8, 11, 1, 1, colors.bottleLight);
+    this.drawRect(ctx, 7, 12, 1, 1, colors.bottleLight);
+    
+    this.registerTexture('energy_item', canvas);
+  }
+
+  /**
+   * Create power-up sprite - golden star/orb with aura
+   * Used for temporary attack boost
+   */
+  generatePowerUpSprite() {
+    const size = 16;
+    const canvas = this.createCanvas(size, size);
+    const ctx = this.getContext(canvas);
+    
+    const colors = this.colors.items.powerUp;
+    const cx = size / 2;
+    const cy = size / 2;
+    
+    // Outer glow/aura
+    this.drawRect(ctx, 2, 2, 12, 12, colors.auraLight + '40');
+    this.drawRect(ctx, 3, 3, 10, 10, colors.aura + '60');
+    
+    // Main core body (star shape approximation with pixels)
+    this.drawRect(ctx, 6, 2, 4, 2, colors.coreDark);
+    this.drawRect(ctx, 4, 4, 8, 2, colors.core);
+    this.drawRect(ctx, 3, 6, 10, 4, colors.core);
+    this.drawRect(ctx, 4, 10, 8, 2, colors.core);
+    this.drawRect(ctx, 6, 12, 4, 2, colors.coreDark);
+    
+    // Star points (extended parts)
+    this.drawRect(ctx, 7, 1, 2, 1, colors.coreLight);
+    this.drawRect(ctx, 2, 7, 1, 2, colors.coreLight);
+    this.drawRect(ctx, 13, 7, 1, 2, colors.coreLight);
+    this.drawRect(ctx, 7, 13, 2, 1, colors.coreLight);
+    
+    // Inner highlight
+    this.drawRect(ctx, 5, 5, 6, 6, colors.coreLight);
+    this.drawRect(ctx, 6, 6, 4, 4, colors.sparkle);
+    
+    // Sparkle points
+    this.drawRect(ctx, 7, 4, 2, 1, colors.sparkle);
+    this.drawRect(ctx, 4, 7, 1, 2, colors.sparkle);
+    this.drawRect(ctx, 11, 7, 1, 2, colors.sparkle);
+    this.drawRect(ctx, 7, 11, 2, 1, colors.sparkle);
+    
+    // Center glow
+    this.drawRect(ctx, 7, 7, 2, 2, colors.sparkle);
+    
+    this.registerTexture('power_item', canvas);
+  }
+
+  /**
+   * Create score gem sprite - green gem with facets
+   * Used for score collection
+   */
+  generateScoreGemSprite() {
+    const size = 16;
+    const canvas = this.createCanvas(size, size);
+    const ctx = this.getContext(canvas);
+    
+    const colors = this.colors.items.scoreGem;
+    const cx = size / 2;
+    
+    // Gem shadow/outline
+    this.drawRect(ctx, 5, 3, 6, 10, colors.gemDark);
+    
+    // Main gem body (diamond shape)
+    this.drawRect(ctx, 6, 4, 4, 8, colors.gem);
+    this.drawRect(ctx, 5, 5, 6, 6, colors.gem);
+    this.drawRect(ctx, 4, 6, 8, 4, colors.gem);
+    
+    // Top facet (lighter)
+    this.drawRect(ctx, 6, 4, 4, 2, colors.gemLight);
+    this.drawRect(ctx, 7, 3, 2, 1, colors.gemLight);
+    
+    // Left facet
+    this.drawRect(ctx, 5, 5, 2, 4, colors.gemLight);
+    this.drawRect(ctx, 4, 6, 2, 2, colors.gemLight);
+    
+    // Right facet (darker for depth)
+    this.drawRect(ctx, 9, 5, 2, 4, colors.gemDark);
+    this.drawRect(ctx, 10, 6, 2, 2, colors.gemDark);
+    
+    // Bottom point
+    this.drawRect(ctx, 7, 11, 2, 1, colors.gemDark);
+    this.drawRect(ctx, 7, 12, 2, 1, colors.gemDark);
+    
+    // Shine/highlight
+    this.drawRect(ctx, 6, 5, 1, 2, colors.facet);
+    this.drawRect(ctx, 7, 5, 1, 1, colors.facet);
+    
+    // Sparkle effect
+    this.drawRect(ctx, 6, 4, 1, 1, colors.shine);
+    
+    this.registerTexture('score_item', canvas);
+  }
+
+  /**
+   * Create ninja star sprite - metallic throwing star
+   * Used as player's special ability projectile
+   */
+  generateNinjaStarSprite() {
+    const size = 16;
+    const canvas = this.createCanvas(size, size);
+    const ctx = this.getContext(canvas);
+    
+    const colors = this.colors.items.ninjaStar;
+    const cx = size / 2;
+    const cy = size / 2;
+    
+    // Star outline/shadow
+    this.drawRect(ctx, 6, 0, 4, 2, colors.metalDark);
+    this.drawRect(ctx, 0, 6, 2, 4, colors.metalDark);
+    this.drawRect(ctx, 14, 6, 2, 4, colors.metalDark);
+    this.drawRect(ctx, 6, 14, 4, 2, colors.metalDark);
+    
+    // Main star points (4-pointed star)
+    // Top point
+    this.drawRect(ctx, 7, 1, 2, 5, colors.metal);
+    this.drawRect(ctx, 6, 3, 4, 3, colors.metal);
+    this.drawRect(ctx, 7, 2, 2, 1, colors.metalLight);
+    
+    // Bottom point
+    this.drawRect(ctx, 7, 10, 2, 5, colors.metal);
+    this.drawRect(ctx, 6, 10, 4, 3, colors.metal);
+    this.drawRect(ctx, 7, 13, 2, 1, colors.metalDark);
+    
+    // Left point
+    this.drawRect(ctx, 1, 7, 5, 2, colors.metal);
+    this.drawRect(ctx, 3, 6, 3, 4, colors.metal);
+    this.drawRect(ctx, 2, 7, 1, 2, colors.metalLight);
+    
+    // Right point
+    this.drawRect(ctx, 10, 7, 5, 2, colors.metal);
+    this.drawRect(ctx, 10, 6, 3, 4, colors.metal);
+    this.drawRect(ctx, 13, 7, 1, 2, colors.metalDark);
+    
+    // Center hub
+    this.drawRect(ctx, 6, 6, 4, 4, colors.metal);
+    this.drawRect(ctx, 7, 7, 2, 2, colors.center);
+    
+    // Edge highlights
+    this.drawRect(ctx, 7, 6, 2, 1, colors.edge);
+    this.drawRect(ctx, 6, 7, 1, 2, colors.edge);
+    this.drawRect(ctx, 9, 7, 1, 2, colors.metalDark);
+    this.drawRect(ctx, 7, 9, 2, 1, colors.metalDark);
+    
+    // Sharp point highlights
+    this.drawRect(ctx, 7, 1, 2, 1, colors.edge);
+    this.drawRect(ctx, 1, 7, 1, 2, colors.edge);
+    this.drawRect(ctx, 14, 7, 1, 2, colors.edge);
+    this.drawRect(ctx, 7, 14, 2, 1, colors.edge);
+    
+    this.registerTexture('ninja_star', canvas);
   }
 
   // ============================================

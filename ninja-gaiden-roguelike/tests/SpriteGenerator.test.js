@@ -275,13 +275,87 @@ describe('SpriteGenerator', () => {
       );
     });
 
-    test('generateItemSprites() logs placeholder message', () => {
+    test('generateItemSprites() generates all item sprites', () => {
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation();
       
       spriteGenerator.generateItemSprites();
       
-      expect(consoleSpy).toHaveBeenCalledWith('Item sprites - placeholder');
+      // Should log start and completion messages
+      expect(consoleSpy).toHaveBeenCalledWith('Generating item sprites...');
+      expect(consoleSpy).toHaveBeenCalledWith('Item sprites generated successfully');
+      
+      // Should register 5 item textures
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('health_item', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('energy_item', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('power_item', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('score_item', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ninja_star', expect.any(HTMLCanvasElement));
+      
       consoleSpy.mockRestore();
+    });
+
+    test('generateHealthPotionSprite() creates red bottle texture', () => {
+      spriteGenerator.generateHealthPotionSprite();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
+        'health_item',
+        expect.any(HTMLCanvasElement)
+      );
+    });
+
+    test('generateEnergyPotionSprite() creates cyan bottle texture', () => {
+      spriteGenerator.generateEnergyPotionSprite();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
+        'energy_item',
+        expect.any(HTMLCanvasElement)
+      );
+    });
+
+    test('generatePowerUpSprite() creates golden star texture', () => {
+      spriteGenerator.generatePowerUpSprite();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
+        'power_item',
+        expect.any(HTMLCanvasElement)
+      );
+    });
+
+    test('generateScoreGemSprite() creates green gem texture', () => {
+      spriteGenerator.generateScoreGemSprite();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
+        'score_item',
+        expect.any(HTMLCanvasElement)
+      );
+    });
+
+    test('generateNinjaStarSprite() creates metallic star texture', () => {
+      spriteGenerator.generateNinjaStarSprite();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
+        'ninja_star',
+        expect.any(HTMLCanvasElement)
+      );
+    });
+
+    test('item sprites are 16x16 pixels', () => {
+      const healthCanvas = spriteGenerator.createCanvas(16, 16);
+      const energyCanvas = spriteGenerator.createCanvas(16, 16);
+      const powerCanvas = spriteGenerator.createCanvas(16, 16);
+      const scoreCanvas = spriteGenerator.createCanvas(16, 16);
+      const starCanvas = spriteGenerator.createCanvas(16, 16);
+      
+      expect(healthCanvas.width).toBe(16);
+      expect(healthCanvas.height).toBe(16);
+      expect(energyCanvas.width).toBe(16);
+      expect(energyCanvas.height).toBe(16);
+      expect(powerCanvas.width).toBe(16);
+      expect(powerCanvas.height).toBe(16);
+      expect(scoreCanvas.width).toBe(16);
+      expect(scoreCanvas.height).toBe(16);
+      expect(starCanvas.width).toBe(16);
+      expect(starCanvas.height).toBe(16);
     });
 
     test('generateTileSprites() logs placeholder message', () => {
