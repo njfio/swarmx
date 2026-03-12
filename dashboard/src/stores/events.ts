@@ -7,6 +7,8 @@ export interface SseEvent {
   detail?: string;
   task_id: string;
   timestamp: string;
+  message_id?: string;
+  kind?: string;
 }
 
 interface EventStore {

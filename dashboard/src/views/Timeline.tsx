@@ -1,4 +1,18 @@
+import { useState, useCallback, useEffect } from 'react';
 import { useEventStore, type SseEvent } from '../stores/events';
+
+// ── Types ──────────────────────────────────────────────────────────
+
+interface RichMessage {
+  id: string;
+  from_agent: string;
+  to_agent: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  timestamp: string;
+}
+
+// ── State styles ───────────────────────────────────────────────────
 
 const STATE_STYLES: Record<string, { bg: string; label: string }> = {
   planning_started:       { bg: 'bg-blue-500',    label: 'Planning' },
@@ -20,6 +34,21 @@ const STATE_STYLES: Record<string, { bg: string; label: string }> = {
   gate3_failed:           { bg: 'bg-red-500',     label: 'Gate 3 Fail' },
 };
 
+const KIND_COLORS: Record<string, string> = {
+  TaskAssign:            'text-blue-400',
+  Handoff:               'text-orange-400',
+  Feedback:              'text-yellow-400',
+  ReviewRequest:         'text-purple-400',
+  Status:                'text-zinc-400',
+  ReflectionRequest:     'text-cyan-400',
+  ReflectionComplete:    'text-cyan-300',
+  MergeRequest:          'text-green-400',
+  SkillInvokeRequest:    'text-indigo-400',
+  SkillInvokeComplete:   'text-indigo-300',
+  Escalation:            'text-red-400',
+  Query:                 'text-zinc-300',
+};
+
 function getStyle(state: string): { bg: string; label: string } {
   if (STATE_STYLES[state]) return STATE_STYLES[state];
   if (state.startsWith('task_assigned_to_')) {
@@ -39,7 +68,6 @@ function formatAgent(event: SseEvent): string {
 function describeEvent(event: SseEvent): string {
   const { state, detail, to } = event;
 
-  // For task assignments, show who it's going to
   if (state.startsWith('task_assigned_to_')) {
     const target = state.replace('task_assigned_to_', '@');
     return detail ? `→ ${target}: ${detail}` : `→ ${target}`;
@@ -47,7 +75,6 @@ function describeEvent(event: SseEvent): string {
 
   if (detail) return detail;
 
-  // Fallback descriptions
   switch (state) {
     case 'planning_started': return 'Task entering planning pipeline';
     case 'gate1_passed': return 'Spec validated, routing to @architect';
@@ -62,9 +89,315 @@ function describeEvent(event: SseEvent): string {
   }
 }
 
+// ── Payload formatters ─────────────────────────────────────────────
+
+function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
+  const type = payload.type as string | undefined;
+
+  switch (type) {
+    case 'task_assign':
+      return (
+        <div className="space-y-1">
+          <Label text="Description" />
+          <Pre text={payload.description as string} />
+          {payload.worktree_path && (
+            <>
+              <Label text="Worktree" />
+              <span className="text-cyan-300 font-mono text-xs">{payload.worktree_path as string}</span>
+            </>
+          )}
+        </div>
+      );
+
+    case 'handoff':
+      return (
+        <div className="space-y-1">
+          <Label text="Summary" />
+          <Pre text={payload.summary as string} />
+          {(payload.artifacts as unknown[])?.length > 0 && (
+            <>
+              <Label text="Artifacts" />
+              <ul className="list-disc list-inside text-xs text-zinc-300">
+                {(payload.artifacts as Array<{ path?: string; description?: string }>).map((a, i) => (
+                  <li key={i} className="font-mono">{a.path || a.description || JSON.stringify(a)}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {(payload.limitations as string[])?.length > 0 && (
+            <>
+              <Label text="Limitations" />
+              <ul className="list-disc list-inside text-xs text-yellow-300">
+                {(payload.limitations as string[]).map((l, i) => <li key={i}>{l}</li>)}
+              </ul>
+            </>
+          )}
+          {(payload.next_focus as string[])?.length > 0 && (
+            <>
+              <Label text="Next Focus" />
+              <ul className="list-disc list-inside text-xs text-zinc-300">
+                {(payload.next_focus as string[]).map((n, i) => <li key={i}>{n}</li>)}
+              </ul>
+            </>
+          )}
+          {payload.verification_report && (
+            <>
+              <Label text="Verification Report" />
+              <Pre text={JSON.stringify(payload.verification_report, null, 2)} />
+            </>
+          )}
+        </div>
+      );
+
+    case 'feedback': {
+      const severity = payload.severity as string;
+      const severityColor = severity === 'blocker' ? 'text-red-400' : severity === 'major' ? 'text-orange-400' : severity === 'minor' ? 'text-yellow-400' : 'text-zinc-400';
+      return (
+        <div className="space-y-1">
+          <div className="flex gap-2 items-center">
+            <Label text="Severity" />
+            <span className={`text-xs font-semibold ${severityColor}`}>{severity}</span>
+          </div>
+          <Label text="Description" />
+          <Pre text={payload.description as string} />
+          {payload.evidence && (
+            <>
+              <Label text="Evidence" />
+              <Pre text={payload.evidence as string} />
+            </>
+          )}
+          {payload.recommendation && (
+            <>
+              <Label text="Recommendation" />
+              <Pre text={payload.recommendation as string} />
+            </>
+          )}
+        </div>
+      );
+    }
+
+    case 'review_request':
+      return (
+        <div className="space-y-1">
+          <Label text="Description" />
+          <Pre text={payload.description as string} />
+          <Label text="Handoff Summary" />
+          <Pre text={payload.handoff_summary as string} />
+        </div>
+      );
+
+    case 'reflection_request':
+      return (
+        <div className="space-y-1">
+          <Label text="Task" />
+          <Pre text={payload.task_description as string} />
+          <div className="flex gap-4 text-xs">
+            <span className="text-zinc-500">Agent: <span className="text-emerald-400">@{payload.agent_id as string}</span></span>
+            <span className="text-zinc-500">Outcome: <span className={payload.outcome === 'pass' ? 'text-green-400' : 'text-red-400'}>{payload.outcome as string}</span></span>
+            {(payload.tokens_used as number) > 0 && (
+              <span className="text-zinc-500">Tokens: <span className="text-zinc-300">{(payload.tokens_used as number).toLocaleString()}</span></span>
+            )}
+            {(payload.duration_ms as number) > 0 && (
+              <span className="text-zinc-500">Duration: <span className="text-zinc-300">{((payload.duration_ms as number) / 1000).toFixed(1)}s</span></span>
+            )}
+          </div>
+          {(payload.tools_used as string[])?.length > 0 && (
+            <div className="flex gap-1 flex-wrap">
+              <Label text="Tools" />
+              {(payload.tools_used as string[]).map((t, i) => (
+                <span key={i} className="bg-zinc-700 text-zinc-300 text-xs px-1.5 py-0.5 rounded font-mono">{t}</span>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+
+    case 'status':
+      return (
+        <div className="space-y-1">
+          <div className="flex gap-2 items-center">
+            <Label text="State" />
+            <span className="text-zinc-300 text-xs">{payload.state as string}</span>
+          </div>
+          {payload.detail && <Pre text={payload.detail as string} />}
+        </div>
+      );
+
+    case 'escalation':
+      return (
+        <div className="space-y-1">
+          <Label text="Reason" />
+          <Pre text={payload.reason as string} />
+          {payload.context && (
+            <>
+              <Label text="Context" />
+              <Pre text={payload.context as string} />
+            </>
+          )}
+        </div>
+      );
+
+    case 'merge_request':
+      return (
+        <div className="flex gap-4 text-xs">
+          <span className="text-zinc-500">Branch: <span className="text-green-400 font-mono">{payload.branch as string}</span></span>
+          <span className="text-zinc-500">Target: <span className="text-blue-400 font-mono">{payload.target as string}</span></span>
+        </div>
+      );
+
+    case 'skill_invoke_request':
+      return (
+        <div className="space-y-1">
+          <div className="flex gap-4 text-xs">
+            <span className="text-zinc-500">Skill: <span className="text-indigo-400">{payload.skill_id as string}</span></span>
+            <span className="text-zinc-500">Trigger: <span className="text-zinc-300">{payload.trigger as string}</span></span>
+          </div>
+          {(payload.changed_files as string[])?.length > 0 && (
+            <>
+              <Label text="Changed Files" />
+              <ul className="list-disc list-inside text-xs text-zinc-300 font-mono">
+                {(payload.changed_files as string[]).map((f, i) => <li key={i}>{f}</li>)}
+              </ul>
+            </>
+          )}
+        </div>
+      );
+
+    case 'skill_invoke_complete':
+      return (
+        <div className="space-y-1">
+          <div className="flex gap-4 text-xs">
+            <span className="text-zinc-500">Skill: <span className="text-indigo-400">{payload.skill_id as string}</span></span>
+            <span className="text-zinc-500">Result: <span className={payload.success ? 'text-green-400' : 'text-red-400'}>{payload.success ? 'success' : 'failed'}</span></span>
+          </div>
+          {payload.output && <Pre text={payload.output as string} />}
+        </div>
+      );
+
+    case 'tree_search_complete':
+      return (
+        <div className="flex gap-4 text-xs">
+          <span className="text-zinc-500">Branches: <span className="text-zinc-300">{payload.branches_explored as number}</span></span>
+          <span className="text-zinc-500">Max Depth: <span className="text-zinc-300">{payload.max_depth_reached as number}</span></span>
+          {payload.winner_score != null && (
+            <span className="text-zinc-500">Winner Score: <span className="text-green-400">{(payload.winner_score as number).toFixed(2)}</span></span>
+          )}
+        </div>
+      );
+
+    case 'query':
+      return <Pre text={payload.question as string} />;
+
+    default:
+      // Fallback: render raw JSON for unknown types
+      return <Pre text={JSON.stringify(payload, null, 2)} />;
+  }
+}
+
+function Label({ text }: { text: string }) {
+  return <span className="text-zinc-500 text-xs font-semibold uppercase tracking-wider">{text}</span>;
+}
+
+function Pre({ text }: { text: string }) {
+  if (!text) return null;
+  return (
+    <pre className="text-xs text-zinc-300 bg-zinc-900 rounded px-2 py-1.5 overflow-x-auto whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
+      {text}
+    </pre>
+  );
+}
+
+// ── API ────────────────────────────────────────────────────────────
+
+function apiBase(): string {
+  if (window.location.port === '5173') return 'http://localhost:3000';
+  return '';
+}
+
+async function fetchMessages(taskId: string): Promise<RichMessage[]> {
+  const res = await fetch(`${apiBase()}/api/tasks/${taskId}/messages`);
+  if (!res.ok) return [];
+  return res.json();
+}
+
+// ── Components ─────────────────────────────────────────────────────
+
+function MessageRow({ msg }: { msg: RichMessage }) {
+  const kindColor = KIND_COLORS[msg.kind] || 'text-zinc-400';
+
+  return (
+    <div className="flex flex-col gap-1 py-2 px-3 border-b border-zinc-800/30">
+      {/* Header line */}
+      <div className="flex items-center gap-2 text-xs">
+        <span className="text-zinc-600 font-mono whitespace-nowrap">
+          {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 } as Intl.DateTimeFormatOptions)}
+        </span>
+        <span className={`font-semibold ${kindColor}`}>{msg.kind}</span>
+        <span className="text-emerald-400 font-mono">
+          @{msg.from_agent} → @{msg.to_agent}
+        </span>
+      </div>
+      {/* Payload detail */}
+      <div className="ml-4">
+        <PayloadDetail payload={msg.payload} />
+      </div>
+    </div>
+  );
+}
+
+function ExpandedTrace({ taskId }: { taskId: string }) {
+  const [messages, setMessages] = useState<RichMessage[] | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    fetchMessages(taskId).then((msgs) => {
+      if (!cancelled) {
+        setMessages(msgs);
+        setLoading(false);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [taskId]);
+
+  if (loading) {
+    return (
+      <div className="px-4 py-3 text-xs text-zinc-500 animate-pulse">
+        Loading message trace...
+      </div>
+    );
+  }
+
+  if (!messages || messages.length === 0) {
+    return (
+      <div className="px-4 py-3 text-xs text-zinc-600">
+        No messages recorded for this task.
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-zinc-900/50 border-l-2 border-blue-500/30 ml-2">
+      <div className="px-3 py-1.5 text-xs text-zinc-500 border-b border-zinc-800/50 flex justify-between">
+        <span>{messages.length} messages</span>
+        <span className="font-mono">{taskId.slice(-8)}</span>
+      </div>
+      {messages.map((msg) => (
+        <MessageRow key={msg.id} msg={msg} />
+      ))}
+    </div>
+  );
+}
+
 export function Timeline({ taskId }: { taskId?: string | null }) {
   const allEvents = useEventStore((s) => s.events);
   const events = taskId ? allEvents.filter((e) => e.task_id === taskId) : allEvents;
+  const [expandedTask, setExpandedTask] = useState<string | null>(null);
+
+  const toggleExpand = useCallback((tid: string) => {
+    setExpandedTask((prev) => (prev === tid ? null : tid));
+  }, []);
 
   if (events.length === 0) {
     return (
@@ -80,43 +413,57 @@ export function Timeline({ taskId }: { taskId?: string | null }) {
         Event Timeline
         {taskId && <span className="text-xs text-zinc-500 font-normal ml-2">filtered by task</span>}
       </h2>
-      <div className="space-y-0.5">
+      <div className="space-y-0">
         {[...events].reverse().map((event: SseEvent, i: number) => {
           const style = getStyle(event.state);
           const desc = describeEvent(event);
+          const isExpanded = expandedTask === event.task_id;
+
           return (
-            <div
-              key={`${event.timestamp}-${event.task_id}-${event.state}-${i}`}
-              className="flex items-start gap-2 py-1.5 px-2 text-sm border-b border-zinc-800/50 hover:bg-zinc-800/30 rounded"
-            >
-              {/* Timestamp */}
-              <span className="text-zinc-500 font-mono text-xs whitespace-nowrap mt-0.5">
-                {new Date(event.timestamp).toLocaleTimeString()}
-              </span>
-
-              {/* State badge */}
-              <span
-                className={`${style.bg} text-white text-xs font-medium px-1.5 py-0.5 rounded whitespace-nowrap`}
+            <div key={`${event.timestamp}-${event.task_id}-${event.state}-${i}`}>
+              <div
+                onClick={() => toggleExpand(event.task_id)}
+                className={`flex items-start gap-2 py-1.5 px-2 text-sm border-b border-zinc-800/50 cursor-pointer rounded transition-colors ${
+                  isExpanded ? 'bg-zinc-800/60' : 'hover:bg-zinc-800/30'
+                }`}
               >
-                {style.label}
-              </span>
-
-              {/* Agent flow */}
-              <span className="text-emerald-400 font-mono text-xs whitespace-nowrap mt-0.5">
-                {formatAgent(event)}
-              </span>
-
-              {/* Description */}
-              {desc && (
-                <span className="text-zinc-400 text-xs mt-0.5 truncate flex-1">
-                  {desc}
+                {/* Expand indicator */}
+                <span className="text-zinc-600 text-xs mt-0.5 w-3 flex-shrink-0">
+                  {isExpanded ? '▾' : '▸'}
                 </span>
-              )}
 
-              {/* Task ID (short) */}
-              <span className="text-zinc-600 font-mono text-xs whitespace-nowrap mt-0.5">
-                {event.task_id.slice(-8)}
-              </span>
+                {/* Timestamp */}
+                <span className="text-zinc-500 font-mono text-xs whitespace-nowrap mt-0.5">
+                  {new Date(event.timestamp).toLocaleTimeString()}
+                </span>
+
+                {/* State badge */}
+                <span
+                  className={`${style.bg} text-white text-xs font-medium px-1.5 py-0.5 rounded whitespace-nowrap`}
+                >
+                  {style.label}
+                </span>
+
+                {/* Agent flow */}
+                <span className="text-emerald-400 font-mono text-xs whitespace-nowrap mt-0.5">
+                  {formatAgent(event)}
+                </span>
+
+                {/* Description */}
+                {desc && (
+                  <span className="text-zinc-400 text-xs mt-0.5 truncate flex-1">
+                    {desc}
+                  </span>
+                )}
+
+                {/* Task ID (short) */}
+                <span className="text-zinc-600 font-mono text-xs whitespace-nowrap mt-0.5">
+                  {event.task_id.slice(-8)}
+                </span>
+              </div>
+
+              {/* Expanded trace */}
+              {isExpanded && <ExpandedTrace taskId={event.task_id} />}
             </div>
           );
         })}
