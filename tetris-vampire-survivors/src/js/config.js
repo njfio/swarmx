@@ -259,7 +259,7 @@ export const CONFIG = {
   CANVAS_WIDTH: 1200,
   CANVAS_HEIGHT: 800,
 
-  // Grid positioning
+  // Grid positioning (top-level for convenience)
   GRID_WIDTH: 10,
   GRID_HEIGHT: 20,
   CELL_SIZE: 30,
@@ -288,47 +288,17 @@ export const CONFIG = {
   SCORE_TRIPLE: 500,
   SCORE_TETRIS: 800,
   SCORE_COMBO_MULTIPLIER: 0.5,
+  SCORE_SOFT_DROP: 1,
+  SCORE_HARD_DROP: 2,
+  LOCK_DELAY_MS: 500,
 
   // Line clear combat
   LINE_CLEAR_DAMAGE: 10,
-  LINE_CLEAR_RADIUS: 200
+  LINE_CLEAR_RADIUS: 200,
+
+  // Piece alias (for backward compatibility)
+  PIECES: null // Will be set after TETROMINOES is defined
 };
 
-// Freeze nested objects to prevent accidental mutation
-Object.freeze(CONFIG.GRID);
-Object.freeze(CONFIG.GRID.COLORS);
-Object.freeze(CONFIG.TETROMINOES);
-Object.freeze(CONFIG.TETROMINOES.I);
-Object.freeze(CONFIG.TETROMINOES.O);
-Object.freeze(CONFIG.TETROMINOES.T);
-Object.freeze(CONFIG.TETROMINOES.S);
-Object.freeze(CONFIG.TETROMINOES.Z);
-Object.freeze(CONFIG.TETROMINOES.J);
-Object.freeze(CONFIG.TETROMINOES.L);
-Object.freeze(CONFIG.PIECE);
-Object.freeze(CONFIG.LINE_CLEAR);
-Object.freeze(CONFIG.LINE_CLEAR.SCORES);
-Object.freeze(CONFIG.ENEMY);
-Object.freeze(CONFIG.ENEMY.TYPES);
-Object.freeze(CONFIG.ENEMY.TYPES.basic);
-Object.freeze(CONFIG.ENEMY.TYPES.fast);
-Object.freeze(CONFIG.ENEMY.TYPES.tank);
-Object.freeze(CONFIG.ENEMY.TYPES.ranged);
-Object.freeze(CONFIG.ENEMY.TYPES.boss);
-Object.freeze(CONFIG.WAVES);
-Object.freeze(CONFIG.PLAYER);
-Object.freeze(CONFIG.PLAYER.XP_PER_LEVEL);
-Object.freeze(CONFIG.WEAPONS);
-Object.freeze(CONFIG.WEAPONS.laser);
-Object.freeze(CONFIG.WEAPONS.shield);
-Object.freeze(CONFIG.WEAPONS.explosion);
-Object.freeze(CONFIG.WEAPONS.poison);
-Object.freeze(CONFIG.WEAPONS.fire);
-Object.freeze(CONFIG.WEAPONS.ice);
-Object.freeze(CONFIG.WEAPONS.lightning);
-Object.freeze(CONFIG.AI);
-Object.freeze(CONFIG.AI.HIDDEN_LAYERS);
-Object.freeze(CONFIG.ACTIONS);
-Object.freeze(CONFIG.MODES);
-Object.freeze(CONFIG.POOL);
-Object.freeze(CONFIG.PERFORMANCE);
+// Create PIECES alias for backward compatibility
+CONFIG.PIECES = CONFIG.TETROMINOES;

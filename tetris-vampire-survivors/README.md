@@ -117,6 +117,54 @@ Tests evaluate:
 - **AI Potential**: State space size, learnability
 - **Game Duration**: Average game length analysis
 
+## Game Balance Testing
+
+The project includes comprehensive balance testing utilities for analyzing and tuning game parameters.
+
+### Quick Start
+
+```bash
+npm run test:balance
+```
+
+### What Gets Tested
+
+| Test | Description | Key Metrics |
+|------|-------------|-------------|
+| **Scoring Balance** | Line clear rewards, combo multipliers | Tetris multiplier, score rates |
+| **Difficulty Curve** | Wave progression, enemy scaling | Total scaling, spike detection |
+| **Upgrade Balance** | Power variance across upgrades | Power scores, variance |
+| **Weapon Balance** | DPS comparison, effectiveness | DPS ratio, efficiency |
+| **AI Potential** | State space size, learnability | Observation size, reward ratios |
+| **Game Duration** | Average game length analysis | Duration, waves survived |
+
+### Balance Score Interpretation
+
+| Score | Rating | Action |
+|-------|--------|--------|
+| 90-100 | Excellent | No changes needed |
+| 70-89 | Good | Minor tuning recommended |
+| 50-69 | Fair | Address flagged issues |
+| 30-49 | Poor | Significant rebalancing |
+| 0-29 | Critical | Major overhaul required |
+
+### Available Classes
+
+- **GameBalanceTester**: Main orchestrator for all balance tests
+- **MetricsCollector**: Statistical analysis of game metrics
+- **GameSimulator**: Fast game simulations without rendering
+- **BalanceTestRunner**: CLI and browser test runner
+- **BalanceTuner**: Interactive configuration tuning helper
+
+### Full Documentation
+
+See [docs/GAME_BALANCE_TESTING.md](docs/GAME_BALANCE_TESTING.md) for:
+- Complete API reference for all classes
+- Configuration options and thresholds
+- Balance analysis algorithms
+- Customization and extension guide
+- Troubleshooting tips
+
 ## Configuration
 
 All game parameters are centralized in `src/js/config.js`:
