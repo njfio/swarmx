@@ -79,6 +79,9 @@ pub struct Conductor {
     /// Takes precedence over self.project_root when resolving worktree location.
     /// Shared with HTTP/gRPC handlers who populate it at task creation time.
     shared_task_project_roots: Option<Arc<Mutex<HashMap<TaskId, PathBuf>>>>,
+    /// Messages that couldn't be delivered because agent mailboxes were full.
+    /// Retried at the start of each loop iteration.
+    pending_sends: Vec<Message>,
 }
 
 impl Conductor {
@@ -113,6 +116,7 @@ impl Conductor {
             evolution_monitor: HashMap::new(),
             project_root: None,
             shared_task_project_roots: None,
+            pending_sends: Vec::new(),
         }
     }
 
@@ -204,6 +208,9 @@ impl Conductor {
         info!("conductor started");
 
         while let Some(msg) = self.inbox.recv().await {
+            // Retry any pending sends from previous iterations
+            self.drain_pending_sends();
+
             // Broadcast all messages to event bus
             let _ = self.event_tx.send(msg.clone());
 
@@ -291,7 +298,7 @@ impl Conductor {
                 }
                 MessageKind::BranchComplete => {
                     // Route to SolutionTreeAgent
-                    self.route_to_agent(&msg).await;
+                    self.route_to_agent_nonblocking(&msg);
                 }
                 MessageKind::Query => {
                     self.handle_query(&msg).await;
@@ -337,7 +344,7 @@ impl Conductor {
                     }
                 }
                 _ => {
-                    self.route_to_agent(&msg).await;
+                    self.route_to_agent_nonblocking(&msg);
                 }
             }
         }
@@ -345,14 +352,50 @@ impl Conductor {
         info!("conductor stopped");
     }
 
-    async fn route_to_agent(&self, msg: &Message) {
+    /// Route a message to an agent without blocking. If the agent's mailbox is full,
+    /// the message is queued for retry on the next loop iteration.
+    fn route_to_agent_nonblocking(&mut self, msg: &Message) {
         if let Some(handle) = self.agents.get(&msg.to) {
-            if let Err(e) = handle.send(msg.clone()).await {
-                error!(agent = %msg.to, error = %e, "failed to route message");
+            match handle.try_send(msg.clone()) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(m)) => {
+                    warn!(agent = %msg.to, task = %msg.task_ref, "agent mailbox full, queuing for retry");
+                    self.pending_sends.push(m);
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    error!(agent = %msg.to, "agent mailbox closed");
+                }
             }
         } else {
             warn!(agent = %msg.to, "no agent registered for routing target");
         }
+    }
+
+    /// Drain the pending_sends queue, retrying each message non-blockingly.
+    fn drain_pending_sends(&mut self) {
+        if self.pending_sends.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_sends);
+        let count = pending.len();
+        let mut still_pending = Vec::new();
+        for msg in pending {
+            if let Some(handle) = self.agents.get(&msg.to) {
+                match handle.try_send(msg.clone()) {
+                    Ok(()) => {}
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(m)) => {
+                        still_pending.push(m);
+                    }
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                        error!(agent = %msg.to, "agent mailbox closed (dropping pending message)");
+                    }
+                }
+            }
+        }
+        if !still_pending.is_empty() {
+            info!(retried = count, still_pending = still_pending.len(), "drained pending sends");
+        }
+        self.pending_sends = still_pending;
     }
 
     /// Handle incoming TaskAssign: classify via router and forward to agent.
@@ -437,7 +480,7 @@ impl Conductor {
                     worktree_path,
                 },
             );
-            self.route_to_agent(&spec_msg).await;
+            self.route_to_agent_nonblocking(&spec_msg);
             return;
         } else if self.config.planning_enabled && !self.planning_agents_registered() {
             warn!(task = %task_id, "planning enabled but not all planning agents registered, falling through to normal routing");
@@ -527,7 +570,7 @@ impl Conductor {
                 worktree_path,
             },
         );
-        self.route_to_agent(&routed_msg).await;
+        self.route_to_agent_nonblocking(&routed_msg);
     }
 
     /// Handle a handoff: copy artifacts, run Gate 3, send to reviewer.
@@ -569,7 +612,7 @@ impl Conductor {
         }
 
         // Route to the target agent
-        self.route_to_agent(msg).await;
+        self.route_to_agent_nonblocking(msg);
     }
 
     async fn handle_handoff(&mut self, msg: &Message) {
@@ -618,7 +661,7 @@ impl Conductor {
                         detail: Some(truncate_output(&gate3_result.output, 2000)),
                     },
                 );
-                self.route_to_agent(&status_msg).await;
+                self.route_to_agent_nonblocking(&status_msg);
             }
 
             // Reflection: failed attempt (Gate 3 failed)
@@ -667,7 +710,7 @@ impl Conductor {
                         handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
                     },
                 );
-                self.route_to_agent(&review_msg).await;
+                self.route_to_agent_nonblocking(&review_msg);
             }
         }
     }
@@ -708,7 +751,7 @@ impl Conductor {
                         MessageKind::TaskAssign, task_id,
                         MessagePayload::TaskAssign { description, worktree_path },
                     );
-                    self.route_to_agent(&arch_msg).await;
+                    self.route_to_agent_nonblocking(&arch_msg);
                 }
             }
             AgentId::Architect => {
@@ -740,7 +783,7 @@ impl Conductor {
                         MessageKind::TaskAssign, task_id,
                         MessagePayload::TaskAssign { description, worktree_path },
                     );
-                    self.route_to_agent(&plan_msg).await;
+                    self.route_to_agent_nonblocking(&plan_msg);
                 }
             }
             AgentId::Planner => {
@@ -863,7 +906,7 @@ impl Conductor {
                 worktree_path: worktree_path.clone(),
             },
         );
-        self.route_to_agent(&routed_msg).await;
+        self.route_to_agent_nonblocking(&routed_msg);
     }
 
     /// Handle Status messages — dispatch based on sender and state.
@@ -903,7 +946,7 @@ impl Conductor {
     }
 
     /// Handle Feedback messages — forward to Resolver.
-    async fn handle_feedback(&self, msg: &Message) {
+    async fn handle_feedback(&mut self, msg: &Message) {
         info!(from = %msg.from, task = %msg.task_ref, "feedback received, routing to resolver");
         let resolver_msg = Message::new(
             msg.from,
@@ -912,7 +955,7 @@ impl Conductor {
             msg.task_ref,
             msg.payload.clone(),
         );
-        self.route_to_agent(&resolver_msg).await;
+        self.route_to_agent_nonblocking(&resolver_msg);
     }
 
     /// Handle approval from an assurance agent. When all pending agents have approved,
@@ -972,7 +1015,7 @@ impl Conductor {
                 },
             );
             info!(task = %task.id, "routing to @merger for git merge");
-            self.route_to_agent(&merge_msg).await;
+            self.route_to_agent_nonblocking(&merge_msg);
             return;
         }
 
@@ -1205,7 +1248,7 @@ impl Conductor {
                     worktree_path: self.worktree_paths.get(&task_id).cloned(),
                 },
             );
-            self.route_to_agent(&assign_msg).await;
+            self.route_to_agent_nonblocking(&assign_msg);
         }
     }
 
@@ -1354,7 +1397,7 @@ impl Conductor {
                             worktree_path: self.worktree_paths.get(&task_id).cloned(),
                         },
                     );
-                    self.route_to_agent(&assign_msg).await;
+                    self.route_to_agent_nonblocking(&assign_msg);
                 }
             }
             ArbiterCommand::Pause => {
@@ -1390,7 +1433,7 @@ impl Conductor {
                                     worktree_path: self.worktree_paths.get(&task_id).cloned(),
                                 },
                             );
-                            self.route_to_agent(&assign_msg).await;
+                            self.route_to_agent_nonblocking(&assign_msg);
                         }
                     }
                 }
@@ -1420,7 +1463,7 @@ impl Conductor {
                                     worktree_path: self.worktree_paths.get(&task_id).cloned(),
                                 },
                             );
-                            self.route_to_agent(&assign_msg).await;
+                            self.route_to_agent_nonblocking(&assign_msg);
                         }
                     }
                 }
@@ -1458,7 +1501,7 @@ impl Conductor {
     }
 
     /// Send a fire-and-forget ReflectionRequest to the ReflectionAgent (if registered).
-    async fn send_reflection_request(&self, task: &Task, outcome: &str, is_retry: bool) {
+    async fn send_reflection_request(&mut self, task: &Task, outcome: &str, is_retry: bool) {
         if !self.agents.contains_key(&AgentId::Reflection) {
             return; // No ReflectionAgent registered — skip silently
         }
@@ -1482,11 +1525,11 @@ impl Conductor {
         );
         // Broadcast to event bus for observability
         let _ = self.event_tx.send(msg.clone());
-        self.route_to_agent(&msg).await;
+        self.route_to_agent_nonblocking(&msg);
     }
 
     /// Send a fire-and-forget SkillEvolveRequest to the SkillEvolver (if registered).
-    async fn send_skill_evolve_request(&self, task: &Task) {
+    async fn send_skill_evolve_request(&mut self, task: &Task) {
         if !self.agents.contains_key(&AgentId::SkillEvolver) {
             return;
         }
@@ -1502,11 +1545,11 @@ impl Conductor {
             },
         );
         let _ = self.event_tx.send(msg.clone());
-        self.route_to_agent(&msg).await;
+        self.route_to_agent_nonblocking(&msg);
     }
 
     /// Send a fire-and-forget ConsolidateRequest to the ConsolidationAgent (if registered).
-    async fn send_consolidate_request(&self, task: &Task) {
+    async fn send_consolidate_request(&mut self, task: &Task) {
         if !self.agents.contains_key(&AgentId::MemoryConsolidator) {
             return;
         }
@@ -1522,11 +1565,11 @@ impl Conductor {
             },
         );
         let _ = self.event_tx.send(msg.clone());
-        self.route_to_agent(&msg).await;
+        self.route_to_agent_nonblocking(&msg);
     }
 
     /// Send a TreeSearchRequest to the SolutionTreeAgent.
-    async fn send_tree_search_request(&self, task: &Task, trigger: &str) {
+    async fn send_tree_search_request(&mut self, task: &Task, trigger: &str) {
         let msg = Message::new(
             AgentId::Conductor,
             AgentId::SolutionTree,
@@ -1539,7 +1582,7 @@ impl Conductor {
             },
         );
         let _ = self.event_tx.send(msg.clone());
-        self.route_to_agent(&msg).await;
+        self.route_to_agent_nonblocking(&msg);
     }
 
     /// Handle TreeSearchComplete from the SolutionTreeAgent.
@@ -1584,7 +1627,7 @@ impl Conductor {
                             handoff_summary: format!("Tree search winner (score: {:?})", winner_score),
                         },
                     );
-                    self.route_to_agent(&review_msg).await;
+                    self.route_to_agent_nonblocking(&review_msg);
                 } else {
                     // No reviewer registered: skip review, go to Gate 5
                     self.advance_through_gate5(&mut task).await;
@@ -1609,7 +1652,7 @@ impl Conductor {
     }
 
     /// Send a fire-and-forget ScaffoldEvolveRequest to the ScaffoldEvolver (if registered).
-    async fn send_scaffold_evolve_request(&self, task: &Task) {
+    async fn send_scaffold_evolve_request(&mut self, task: &Task) {
         if !self.agents.contains_key(&AgentId::ScaffoldEvolver) {
             return;
         }
@@ -1625,7 +1668,7 @@ impl Conductor {
             },
         );
         let _ = self.event_tx.send(msg.clone());
-        self.route_to_agent(&msg).await;
+        self.route_to_agent_nonblocking(&msg);
     }
 
     /// Handle evolution approval: load from store, apply changes, update status.
