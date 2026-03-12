@@ -3,7 +3,7 @@
  * Computes rewards for the AI agent based on game state changes
  */
 
-import { CONFIG } from '../js/config.js';
+import { CONFIG } from '../config.js';
 
 export class RewardCalculator {
   constructor(gameScene) {
