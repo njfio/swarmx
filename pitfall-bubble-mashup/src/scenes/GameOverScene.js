@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { GAME_WIDTH, GAME_HEIGHT } from '../constants.js';
+import { AudioManager } from '../utils/AudioManager.js';
 
 /**
  * GameOverScene - End game screen with score and replay options
@@ -12,9 +13,25 @@ export class GameOverScene extends Phaser.Scene {
   init(data) {
     this.finalScore = data.score || 0;
     this.finalLevel = data.level || 1;
+    
+    // Initialize audio manager (get from registry or create new)
+    this.audioManager = this.registry.get('audioManager');
+    if (!this.audioManager) {
+      this.audioManager = new AudioManager(this);
+      this.registry.set('audioManager', this.audioManager);
+    }
   }
 
   create() {
+    // Initialize audio
+    this.input.once('pointerdown', () => {
+      this.audioManager.init();
+    });
+    
+    if (!this.audioManager.initialized) {
+      this.audioManager.init();
+    }
+    
     // Background
     this.cameras.main.setBackgroundColor('#0f380f');
 
@@ -95,12 +112,16 @@ export class GameOverScene extends Phaser.Scene {
       .on('pointerover', () => {
         bg.setFillStyle(0x4ecca3);
         textObj.setColor('#0f380f');
+        this.audioManager.playSFX('button');
       })
       .on('pointerout', () => {
         bg.setFillStyle(0x306230);
         textObj.setColor('#9bbc0f');
       })
-      .on('pointerdown', callback);
+      .on('pointerdown', () => {
+        this.audioManager.playSFX('menuSelect');
+        callback();
+      });
 
     const textObj = this.add.text(x, y, text, {
       fontSize: '18px',

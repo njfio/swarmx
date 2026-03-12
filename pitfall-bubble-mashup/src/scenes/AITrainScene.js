@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { GAME_WIDTH, GAME_HEIGHT, AI_CONFIG } from '../constants.js';
 import { AIController } from '../ai/AIController.js';
+import { AudioManager } from '../utils/AudioManager.js';
 
 /**
  * AITrainScene - Visualizes AI training process
@@ -11,7 +12,25 @@ export class AITrainScene extends Phaser.Scene {
     super({ key: 'AITrainScene' });
   }
 
+  init() {
+    // Initialize audio manager (get from registry or create new)
+    this.audioManager = this.registry.get('audioManager');
+    if (!this.audioManager) {
+      this.audioManager = new AudioManager(this);
+      this.registry.set('audioManager', this.audioManager);
+    }
+  }
+
   create() {
+    // Initialize audio
+    this.input.once('pointerdown', () => {
+      this.audioManager.init();
+    });
+    
+    if (!this.audioManager.initialized) {
+      this.audioManager.init();
+    }
+
     // Background
     this.cameras.main.setBackgroundColor('#0f380f');
 
@@ -256,9 +275,15 @@ export class AITrainScene extends Phaser.Scene {
   createButton(x, y, text, callback, active = false) {
     const bg = this.add.rectangle(x, y, 80, 30, active ? 0x4ecca3 : 0x306230)
       .setInteractive({ useHandCursor: true })
-      .on('pointerover', () => bg.setFillStyle(0x4ecca3))
+      .on('pointerover', () => {
+        bg.setFillStyle(0x4ecca3);
+        this.audioManager.playSFX('button');
+      })
       .on('pointerout', () => bg.setFillStyle(bg.getData('active') ? 0x4ecca3 : 0x306230))
-      .on('pointerdown', callback);
+      .on('pointerdown', () => {
+        this.audioManager.playSFX('menuSelect');
+        callback();
+      });
 
     bg.setData('active', active);
 

@@ -95,18 +95,39 @@ impl Store {
         project_id: &str,
         limit: usize,
     ) -> StoreResult<Vec<EpisodeRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, task_id, agent_id, project_id, outcome,
+        // Build query with optional filters ("*" means all)
+        let cols = "id, task_id, agent_id, project_id, outcome,
                     what_worked, what_failed, root_cause, strategy_for_next,
                     generalizable_lesson, tools_used, skills_invoked, tokens_used, duration_ms,
-                    consolidated, created_at
-             FROM episodes
-             WHERE agent_id = ?1 AND project_id = ?2
-             ORDER BY created_at DESC
-             LIMIT ?3"
-        )?;
+                    consolidated, created_at";
+        let mut conditions = Vec::new();
+        let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
-        let rows = stmt.query_map(params![agent_id, project_id, limit as i64], |row| {
+        if agent_id != "*" {
+            param_values.push(Box::new(agent_id.to_string()));
+            conditions.push(format!("agent_id = ?{}", param_values.len()));
+        }
+        if project_id != "*" {
+            param_values.push(Box::new(project_id.to_string()));
+            conditions.push(format!("project_id = ?{}", param_values.len()));
+        }
+        param_values.push(Box::new(limit as i64));
+        let limit_param = format!("?{}", param_values.len());
+
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conditions.join(" AND "))
+        };
+
+        let sql = format!(
+            "SELECT {} FROM episodes {} ORDER BY created_at DESC LIMIT {}",
+            cols, where_clause, limit_param
+        );
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> = param_values.iter().map(|p| p.as_ref()).collect();
+        let rows = stmt.query_map(params_ref.as_slice(), |row| {
             Ok(EpisodeRow {
                 id: row.get(0)?,
                 task_id: row.get(1)?,
