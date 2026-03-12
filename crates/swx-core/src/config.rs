@@ -164,18 +164,19 @@ pub struct ConductorConfig {
     pub max_amend_attempts: u8,
     #[serde(default)]
     pub tree_search: TreeSearchConfig,
-    #[serde(default)]
+    #[serde(default = "default_planning_enabled")]
     pub planning_enabled: bool,
 }
 
 fn default_max_amend_attempts() -> u8 { 3 }
+fn default_planning_enabled() -> bool { true }
 
 impl Default for ConductorConfig {
     fn default() -> Self {
         Self {
             max_amend_attempts: default_max_amend_attempts(),
             tree_search: TreeSearchConfig::default(),
-            planning_enabled: false,
+            planning_enabled: default_planning_enabled(),
         }
     }
 }
@@ -415,9 +416,9 @@ rollback_threshold = 0.2
     }
 
     #[test]
-    fn conductor_config_planning_disabled_by_default() {
+    fn conductor_config_planning_enabled_by_default() {
         let config = ConductorConfig::default();
-        assert!(!config.planning_enabled);
+        assert!(config.planning_enabled);
     }
 
     #[test]

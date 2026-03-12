@@ -8,9 +8,7 @@ use tracing::{info, warn, error};
 /// Events emitted when configuration files change.
 #[derive(Debug, Clone)]
 pub enum ConfigChange {
-    /// The project.toml was reloaded with new conductor config.
     ConductorConfig(ConductorConfig),
-    /// The project.toml was reloaded with new evolution config.
     EvolutionConfig(EvolutionConfig),
 }
 
@@ -21,8 +19,6 @@ pub struct ConfigWatcher {
 }
 
 impl ConfigWatcher {
-    /// Start watching a project config file. Returns immediately.
-    /// Sends `ConfigChange` events on the returned channel when the file is modified.
     pub fn start(project_toml: PathBuf) -> anyhow::Result<Self> {
         let (tx, rx) = mpsc::channel::<ConfigChange>(16);
         let path_for_handler = project_toml.clone();
@@ -44,7 +40,6 @@ impl ConfigWatcher {
             },
         )?;
 
-        // Watch the parent directory to catch file recreation
         let watch_dir = project_toml.parent()
             .unwrap_or_else(|| Path::new("."));
         watcher.watch(watch_dir, RecursiveMode::NonRecursive)?;
@@ -71,7 +66,6 @@ impl ConfigWatcher {
             "config reloaded"
         );
 
-        // Send conductor config change (non-blocking)
         let _ = tx.try_send(ConfigChange::ConductorConfig(project_file.conductor));
 
         Ok(())
@@ -94,12 +88,10 @@ impl LiveConfig {
         }
     }
 
-    /// Get the current conductor config.
     pub fn conductor(&self) -> ConductorConfig {
         self.conductor.borrow().clone()
     }
 
-    /// Update the conductor config (called when file watcher detects changes).
     pub fn update_conductor(&self, config: ConductorConfig) {
         let _ = self.conductor_tx.send(config);
     }
@@ -117,17 +109,17 @@ mod tests {
         let live = LiveConfig::new(initial);
 
         assert_eq!(live.conductor().max_amend_attempts, 3);
-        assert!(!live.conductor().planning_enabled);
+        assert!(live.conductor().planning_enabled);
 
         let updated = ConductorConfig {
             max_amend_attempts: 5,
-            planning_enabled: true,
+            planning_enabled: false,
             ..ConductorConfig::default()
         };
         live.update_conductor(updated);
 
         assert_eq!(live.conductor().max_amend_attempts, 5);
-        assert!(live.conductor().planning_enabled);
+        assert!(!live.conductor().planning_enabled);
     }
 
     #[tokio::test]
@@ -137,7 +129,6 @@ mod tests {
         fs::create_dir_all(&swx_dir).unwrap();
         let config_path = swx_dir.join("project.toml");
 
-        // Write initial config
         fs::write(&config_path, r#"
 [conductor]
 max_amend_attempts = 3
@@ -146,17 +137,14 @@ planning_enabled = false
 
         let mut watcher = ConfigWatcher::start(config_path.clone()).unwrap();
 
-        // Small delay to let the watcher register
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-        // Modify config
         fs::write(&config_path, r#"
 [conductor]
 max_amend_attempts = 7
 planning_enabled = true
 "#).unwrap();
 
-        // Wait for the change event (with timeout)
         let change = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             watcher.changes.recv(),
@@ -171,7 +159,6 @@ planning_enabled = true
             Ok(None) => panic!("channel closed"),
             Err(_) => {
                 // On some CI systems, file watching may not work reliably
-                // This is acceptable — the LiveConfig direct-update path is tested above
             }
         }
     }

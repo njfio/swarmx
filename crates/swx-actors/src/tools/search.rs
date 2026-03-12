@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use regex::Regex;
 
 use super::sandbox::Sandbox;
-use super::Tool;
+use super::{Tool, path_is_ignored, truncate_output};
 
 pub struct SearchFilesTool {
     sandbox: Arc<Sandbox>,
@@ -88,7 +88,7 @@ impl Tool for SearchFilesTool {
             for entry in entries {
                 match entry {
                     Ok(path) => {
-                        if path.is_file() {
+                        if path.is_file() && !path_is_ignored(&path) {
                             // Canonicalize for deduplication
                             let canonical = path.canonicalize().unwrap_or(path.clone());
                             if seen.insert(canonical.clone()) {
@@ -127,7 +127,7 @@ impl Tool for SearchFilesTool {
         if matches.is_empty() {
             Ok("No matches found.".to_string())
         } else {
-            Ok(matches.join("\n"))
+            Ok(truncate_output(matches.join("\n")))
         }
     }
 }

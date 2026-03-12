@@ -1,3 +1,5 @@
+#![allow(dead_code, unused_imports)]
+
 pub mod actor;
 pub mod mailbox;
 pub mod conductor;

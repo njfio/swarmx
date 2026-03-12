@@ -1,0 +1,11 @@
+[conductor]
+# Enable the planning pipeline: Spec → Architect → Planner → multi-agent execution
+planning_enabled = true
+
+# Max amendment attempts before escalating to arbiter
+max_amend_attempts = 3
+
+[conductor.tree_search]
+max_depth = 3
+branching_factor = 3
+max_concurrent = 2

@@ -270,6 +270,7 @@ fn complete_message(task_id: TaskId, proposed: u32, applied: u32) -> Message {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 enum ScaffoldTarget {
     Prompt,
     Tool,

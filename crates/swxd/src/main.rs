@@ -1,4 +1,7 @@
+#![allow(dead_code)]
+
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -914,18 +917,34 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // Setup LLM gateway
-    let mut gateway = LlmGateway::new("claude-opus-4-6".into(), Some(5_000_000));
+    // Default model depends on provider; can be overridden with SWX_MODEL env var
+    let default_model = std::env::var("SWX_MODEL")
+        .unwrap_or_else(|_| {
+            if std::env::var("OPENROUTER_API_KEY").is_ok() {
+                "anthropic/claude-sonnet-4-20250514".into()
+            } else {
+                "claude-opus-4-6".into()
+            }
+        });
+    // Session token budget: 50M tokens allows multiple agents to work on complex tasks.
+    // With planning pipeline (spec + architect + planner + N execution agents + assurance),
+    // 5M was far too low. Individual task budgets provide per-task limits.
+    let mut gateway = LlmGateway::new(default_model.clone(), Some(50_000_000));
 
-    if std::env::var("ANTHROPIC_API_KEY").is_ok() {
+    if std::env::var("OPENROUTER_API_KEY").is_ok() {
+        let openrouter = swx_llm::openrouter::OpenRouterProvider::from_env("OPENROUTER_API_KEY")?;
+        gateway.add_provider("openrouter", Arc::new(openrouter));
+        info!(model = %default_model, "using OpenRouter provider");
+    } else if std::env::var("ANTHROPIC_API_KEY").is_ok() {
         let claude = swx_llm::claude::ClaudeProvider::from_env("ANTHROPIC_API_KEY")?;
         gateway.add_provider("claude", Arc::new(claude));
-        info!("using Claude API provider");
+        info!(model = %default_model, "using Claude API provider");
     } else {
         let mock = MockProvider::new(vec![
             MockResponse::text("I would implement this feature with proper error handling, tests, and documentation."),
         ]).with_cycling(true);
         gateway.add_provider("mock", Arc::new(mock));
-        info!("using mock LLM provider (set ANTHROPIC_API_KEY for real API)");
+        info!("using mock LLM provider (set OPENROUTER_API_KEY or ANTHROPIC_API_KEY for real API)");
     }
     let gateway = Arc::new(gateway);
 
@@ -942,6 +961,18 @@ async fn main() -> anyhow::Result<()> {
         gateway.clone(),
         conductor_config,
     );
+
+    // Set project root for worktree isolation — agents get isolated directories
+    let project_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if swx_git::ops::is_repo(&project_root).await {
+        info!(root = %project_root.display(), "worktree isolation enabled");
+        // Ensure .worktrees directory exists and is gitignored
+        let wt_dir = project_root.join(".worktrees");
+        let _ = std::fs::create_dir_all(&wt_dir);
+        conductor.set_project_root(project_root);
+    } else {
+        info!("not a git repo, worktree isolation disabled (agents will use cwd)");
+    }
 
     // Spawn all agents
     let backend = BackendAgent::new(gateway.clone());

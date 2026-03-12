@@ -30,6 +30,7 @@ struct AssuranceState {
 }
 
 /// Tracks an applied evolution for auto-rollback monitoring.
+#[allow(dead_code)]
 struct EvolutionMonitor {
     kind: String,
     target: String,
@@ -71,6 +72,9 @@ pub struct Conductor {
     scaffolds_root: Option<PathBuf>,
     /// Tracks applied evolution IDs with task count for auto-rollback monitoring.
     evolution_monitor: HashMap<String, EvolutionMonitor>,
+    /// Project root (git repo root) for creating worktrees. When set, each task
+    /// gets an isolated git worktree so agents don't write into the main repo.
+    project_root: Option<PathBuf>,
 }
 
 impl Conductor {
@@ -103,7 +107,14 @@ impl Conductor {
             skills_root: None,
             scaffolds_root: None,
             evolution_monitor: HashMap::new(),
+            project_root: None,
         }
+    }
+
+    /// Set the project root for worktree isolation. When set, the Conductor creates
+    /// a git worktree for each task so agents write into isolated directories.
+    pub fn set_project_root(&mut self, path: PathBuf) {
+        self.project_root = Some(path);
     }
 
     /// Set the memory store for injecting context into task descriptions.
@@ -141,6 +152,30 @@ impl Conductor {
         self.agents.contains_key(&AgentId::Spec)
             && self.agents.contains_key(&AgentId::Architect)
             && self.agents.contains_key(&AgentId::Planner)
+    }
+
+    /// Emit a state transition event on the event bus so SSE/timeline can track it.
+    /// Also persists the event to SQLite so it survives restarts and page refreshes.
+    async fn emit_state_change(&self, task_id: TaskId, agent: Option<AgentId>, new_state: &str, detail: Option<String>) {
+        let from = agent.unwrap_or(AgentId::Conductor);
+        let msg = Message::new(
+            from,
+            AgentId::Conductor,
+            MessageKind::Status,
+            task_id,
+            MessagePayload::Status {
+                state: new_state.to_string(),
+                detail,
+            },
+        );
+        // Persist to SQLite store
+        {
+            let store = self.store.lock().await;
+            if let Err(e) = store.insert_event_message(&msg) {
+                warn!(error = %e, "failed to persist state change event");
+            }
+        }
+        let _ = self.event_tx.send(msg);
     }
 
     /// Returns the list of registered routable agent IDs (Execution + Specialist pools).
@@ -320,6 +355,18 @@ impl Conductor {
         // Planning pipeline: if enabled and all planning agents registered, route to SpecAgent
         if self.config.planning_enabled && self.planning_agents_registered() {
             info!(task = %task_id, "planning enabled, routing to SpecAgent");
+
+            // Update task state in DB: assign to @spec and transition Created → Assigned → InProgress
+            if let Some(mut task) = self.load_task(&task_id).await {
+                task.agent = Some(AgentId::Spec);
+                if matches!(task.state, TaskState::Created) {
+                    let _ = task.transition(TaskState::Assigned);
+                    let _ = task.transition(TaskState::InProgress);
+                }
+                self.update_task_in_store(&task).await;
+            }
+
+            self.emit_state_change(task_id, None, "planning_started", Some("routing to @spec for requirements analysis".into())).await;
             let worktree_path = match &msg.payload {
                 MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
                 _ => None,
@@ -356,10 +403,15 @@ impl Conductor {
 
         info!(task = %task_id, agent = %target, "task routed");
 
-        // Update task.agent in Store
+        // Update task.agent and transition Created → Assigned → InProgress
         if let Some(mut task) = self.load_task(&task_id).await {
             task.agent = Some(target);
+            if matches!(task.state, TaskState::Created) {
+                let _ = task.transition(TaskState::Assigned);
+                let _ = task.transition(TaskState::InProgress);
+            }
             self.update_task_in_store(&task).await;
+            self.emit_state_change(task_id, Some(target), "in_progress", Some(format!("routed to {}", target))).await;
         }
 
         // Assemble context using ContextBuilder (PRD §11.4)
@@ -414,11 +466,35 @@ impl Conductor {
             built.user_message
         };
 
-        // Forward to the classified agent
-        let worktree_path = match &msg.payload {
+        // Create isolated worktree for this task if project_root is set
+        let mut worktree_path = match &msg.payload {
             MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
             _ => None,
         };
+
+        if worktree_path.is_none() {
+            if let Some(ref root) = self.project_root {
+                let branch_name = format!("task/{}", task_id);
+                let wt_dir = root.join(".worktrees").join(task_id.to_string());
+                match swx_git::worktree::create(root, &wt_dir, &branch_name).await {
+                    Ok(wt) => {
+                        info!(task = %task_id, path = %wt.path.display(), branch = %wt.branch, "created worktree");
+                        worktree_path = Some(wt.path.clone());
+                        self.worktree_paths.insert(task_id, wt.path);
+                        // Update task.branch in store
+                        if let Some(mut task) = self.load_task(&task_id).await {
+                            task.branch = Some(branch_name);
+                            self.update_task_in_store(&task).await;
+                        }
+                        self.emit_state_change(task_id, Some(target), "worktree_created", Some(format!("{}", wt_dir.display()))).await;
+                    }
+                    Err(e) => {
+                        warn!(task = %task_id, error = %e, "failed to create worktree, agent will use project root");
+                    }
+                }
+            }
+        }
+
         let routed_msg = Message::new(
             AgentId::Conductor,
             target,
@@ -477,6 +553,7 @@ impl Conductor {
     async fn handle_handoff(&mut self, msg: &Message) {
         let task_id = msg.task_ref;
         info!(from = %msg.from, task = %task_id, "handoff received");
+        self.emit_state_change(task_id, Some(msg.from), "handoff", Some(format!("{} completed work", msg.from))).await;
 
         // Planning pipeline: if handoff is from a planning agent, handle in planning flow
         if msg.from.pool() == AgentPool::Planning {
@@ -506,6 +583,7 @@ impl Conductor {
 
         if !gate3_result.passed() {
             info!(task = %task.id, "gate 3 failed, sending feedback to agent");
+            self.emit_state_change(task.id, task.agent, "gate3_failed", Some(truncate_output(&gate3_result.output, 200))).await;
 
             if let Some(agent) = task.agent {
                 let status_msg = Message::new(
@@ -535,6 +613,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(&task).await;
+        self.emit_state_change(task.id, task.agent, "in_review", Some("gate 3 passed, dispatching to assurance pool".into())).await;
 
         // Store handoff summary for reviewer
         if let MessagePayload::Handoff(ref h) = msg.payload {
@@ -583,11 +662,18 @@ impl Conductor {
             AgentId::Spec => {
                 if let Err(reason) = check_gate1(&summary) {
                     warn!(task = %task_id, %reason, "gate 1 failed");
+                    self.emit_state_change(task_id, Some(AgentId::Spec), "gate1_failed", Some(reason.clone())).await;
                     self.planning_state.remove(&task_id);
                     self.escalate_to_arbiter_hold(task_id, &reason).await;
                     return;
                 }
                 info!(task = %task_id, "gate 1 passed, routing to ArchitectAgent");
+                self.emit_state_change(task_id, Some(AgentId::Spec), "gate1_passed", Some("spec complete, routing to @architect".into())).await;
+                // Update task agent to @architect
+                if let Some(mut task) = self.load_task(&task_id).await {
+                    task.agent = Some(AgentId::Architect);
+                    self.update_task_in_store(&task).await;
+                }
                 if let Some(ctx) = self.planning_state.get_mut(&task_id) {
                     ctx.spec_output = Some(summary.clone());
                     let description = format!(
@@ -606,11 +692,18 @@ impl Conductor {
             AgentId::Architect => {
                 if let Err(reason) = check_gate2(&summary) {
                     warn!(task = %task_id, %reason, "gate 2 failed");
+                    self.emit_state_change(task_id, Some(AgentId::Architect), "gate2_failed", Some(reason.clone())).await;
                     self.planning_state.remove(&task_id);
                     self.escalate_to_arbiter_hold(task_id, &reason).await;
                     return;
                 }
                 info!(task = %task_id, "gate 2 passed, routing to PlannerAgent");
+                self.emit_state_change(task_id, Some(AgentId::Architect), "gate2_passed", Some("architecture approved, routing to @planner for decomposition".into())).await;
+                // Update task agent to @planner
+                if let Some(mut task) = self.load_task(&task_id).await {
+                    task.agent = Some(AgentId::Planner);
+                    self.update_task_in_store(&task).await;
+                }
                 if let Some(ctx) = self.planning_state.get_mut(&task_id) {
                     ctx.architecture_output = Some(summary.clone());
                     let description = format!(
@@ -682,6 +775,8 @@ impl Conductor {
                     self.update_task_in_store(&parent).await;
                 }
 
+                self.emit_state_change(task_id, Some(AgentId::Planner), "sub_tasks_dispatched",
+                    Some(format!("{} sub-tasks created and routed to execution agents", sub_tasks.len()))).await;
                 info!(task = %task_id, count = sub_tasks.len(), "dispatched sub-tasks");
             }
             _ => {
@@ -726,9 +821,16 @@ impl Conductor {
             }
         };
         info!(task = %task_id, agent = %target, "sub-task routed");
+        // Update task: assign agent and transition Created → Assigned → InProgress
         if let Some(mut task) = self.load_task(&task_id).await {
             task.agent = Some(target);
+            if matches!(task.state, TaskState::Created) {
+                let _ = task.transition(TaskState::Assigned);
+                let _ = task.transition(TaskState::InProgress);
+            }
             self.update_task_in_store(&task).await;
+            self.emit_state_change(task_id, Some(target), "in_progress",
+                Some(format!("sub-task assigned to @{}", target))).await;
         }
         let routed_msg = Message::new(
             AgentId::Conductor, target,
@@ -831,6 +933,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(task).await;
+        self.emit_state_change(task.id, task.agent, "approved", Some("gate 5 passed, all assurance agents approved".into())).await;
 
         // Route to @merger if registered, otherwise direct merge
         if self.agents.contains_key(&AgentId::Merger) {
@@ -857,6 +960,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(task).await;
+        self.emit_state_change(task.id, task.agent, "merged", None).await;
         self.post_merge_actions(task).await;
     }
 
@@ -970,6 +1074,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(&task).await;
+        self.emit_state_change(task_id, Some(AgentId::Merger), "merged", Some("merge completed".into())).await;
         self.post_merge_actions(&task).await;
     }
 
@@ -1030,6 +1135,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(&task).await;
+        self.emit_state_change(task_id, task.agent, "amending", Some(format!("attempt {}/{}: {}", new_attempt, max, feedback_detail))).await;
 
         // Reflection: failed attempt (reviewer feedback triggered amend)
         self.send_reflection_request(&task, "fail:reviewer_feedback:review", true).await;
@@ -1120,6 +1226,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(&task).await;
+        self.emit_state_change(task_id, task.agent, "arbiter_hold", Some(reason.to_string())).await;
 
         // Reflection: terminal failure (escalated)
         self.send_reflection_request(&task, &format!("fail:{}:escalation", reason), false).await;
