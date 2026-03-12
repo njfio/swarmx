@@ -63,7 +63,7 @@ dashboard-build:
 status:
     cargo run -p swx -- daemon status
 
-# Create a new task (optionally specify project path)
+# Create a new task: just task-create "description" /path/to/project
 task-create desc project="":
     cargo run -p swx -- task create "{{desc}}" {{ if project != "" { "-p " + project } else { "" } }}
 
