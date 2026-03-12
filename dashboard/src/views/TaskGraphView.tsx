@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { Task, TaskGraphNode, TaskGraphEdge } from '../api/client';
@@ -22,7 +22,7 @@ const STATE_COLORS: Record<string, { bg: string; border: string; dot: string; te
 
 const DEFAULT_COLORS = { bg: 'bg-zinc-800', border: 'border-zinc-600', dot: 'bg-zinc-400', text: 'text-zinc-400' };
 
-// Column header backgrounds (brighter)
+// Column header backgrounds
 const STATE_HEADER_COLORS: Record<string, string> = {
   Created:     'bg-zinc-700',
   Assigned:    'bg-blue-800',
@@ -43,6 +43,22 @@ const PIPELINE_STATES = [
   'Created', 'Assigned', 'InProgress', 'InReview', 'Approved', 'Merged', 'Verified', 'Closed',
 ];
 const SIDE_STATES = ['Amending', 'ArbiterHold', 'Blocked', 'Cancelled'];
+
+// SVG node fill colors keyed by state label
+const SVG_STATE_FILLS: Record<string, string> = {
+  Created:     '#71717a', // zinc-500
+  Assigned:    '#60a5fa', // blue-400
+  InProgress:  '#fbbf24', // amber-400
+  InReview:    '#c084fc', // purple-400
+  Approved:    '#34d399', // emerald-400
+  Merged:      '#4ade80', // green-400
+  Verified:    '#86efac', // green-300
+  Closed:      '#a1a1aa', // zinc-400
+  Cancelled:   '#f87171', // red-400
+  Blocked:     '#fb923c', // orange-400
+  Amending:    '#facc15', // yellow-400
+  ArbiterHold: '#ef4444', // red-500
+};
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -93,7 +109,6 @@ function StatsBar({ nodes }: { nodes: TaskGraphNode[] }) {
   const inFlight = (stateCounts['InProgress'] || 0) + (stateCounts['InReview'] || 0) + (stateCounts['Amending'] || 0);
   const blocked = (stateCounts['Blocked'] || 0) + (stateCounts['ArbiterHold'] || 0);
 
-  // Progress bar segments
   const segments = useMemo(() => {
     if (total === 0) return [];
     const order = [...PIPELINE_STATES, ...SIDE_STATES];
@@ -109,7 +124,6 @@ function StatsBar({ nodes }: { nodes: TaskGraphNode[] }) {
 
   return (
     <div className="bg-zinc-900/80 border border-zinc-800 rounded-lg p-4 mb-4">
-      {/* Top row: numbers */}
       <div className="flex items-center gap-6 mb-3">
         <Stat label="Total" value={total} />
         <Stat label="In Flight" value={inFlight} accent="text-amber-400" />
@@ -121,7 +135,6 @@ function StatsBar({ nodes }: { nodes: TaskGraphNode[] }) {
         </div>
       </div>
 
-      {/* Progress bar */}
       {total > 0 && (
         <div className="flex h-2 rounded-full overflow-hidden bg-zinc-800 gap-px">
           {segments.map((seg) => (
@@ -135,7 +148,6 @@ function StatsBar({ nodes }: { nodes: TaskGraphNode[] }) {
         </div>
       )}
 
-      {/* Per-state counts */}
       <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2">
         {[...PIPELINE_STATES, ...SIDE_STATES]
           .filter((s) => stateCounts[s])
@@ -189,12 +201,9 @@ function TaskCard({ node, task, isSelected, isHighlighted, isDimmed, onClick, de
         hover:brightness-125 hover:shadow-md
       `}
     >
-      {/* Title */}
       <div className="text-sm font-medium text-zinc-200 leading-tight mb-1.5">
         {truncate(node.title, 50)}
       </div>
-
-      {/* Agent and time */}
       <div className="flex items-center justify-between gap-2">
         {node.agent ? (
           <span className="text-xs px-1.5 py-0.5 rounded bg-zinc-800/80 text-emerald-400 font-mono shrink-0">
@@ -209,8 +218,6 @@ function TaskCard({ node, task, isSelected, isHighlighted, isDimmed, onClick, de
           </span>
         )}
       </div>
-
-      {/* Dependencies + ID */}
       <div className="flex items-center justify-between mt-2">
         <span className="text-[10px] font-mono text-zinc-600">{node.id.slice(0, 10)}</span>
         <div className="flex gap-2 text-[10px] text-zinc-500">
@@ -222,7 +229,7 @@ function TaskCard({ node, task, isSelected, isHighlighted, isDimmed, onClick, de
   );
 }
 
-// ── Task Detail Panel (slide-out) ───────────────────────────────────────────
+// ── Task Detail Panel ───────────────────────────────────────────────────────
 
 function DetailPanel({
   node,
@@ -251,7 +258,6 @@ function DetailPanel({
   return (
     <div className="bg-zinc-900 border-l border-zinc-700 w-80 shrink-0 overflow-y-auto">
       <div className="p-4 space-y-4">
-        {/* Header */}
         <div className="flex items-start justify-between gap-2">
           <h3 className="text-sm font-semibold text-zinc-100 leading-tight flex-1">{node.title}</h3>
           <button onClick={onClose} className="text-zinc-500 hover:text-zinc-300 text-lg leading-none shrink-0">
@@ -259,7 +265,6 @@ function DetailPanel({
           </button>
         </div>
 
-        {/* State badge */}
         <div className="flex items-center gap-2">
           <span className={`inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded ${colors.bg} ${colors.border} border`}>
             <span className={`w-2 h-2 rounded-full ${colors.dot}`} />
@@ -272,7 +277,6 @@ function DetailPanel({
           )}
         </div>
 
-        {/* Details */}
         {task && (
           <div className="space-y-2 text-xs">
             {task.description && (
@@ -302,7 +306,6 @@ function DetailPanel({
           </div>
         )}
 
-        {/* Dependencies */}
         {inbound.length > 0 && (
           <div>
             <h4 className="text-xs font-semibold text-zinc-500 uppercase mb-1.5">Depends On</h4>
@@ -368,7 +371,6 @@ function PipelineView({
     return m;
   }, [tasks]);
 
-  // Compute highlighted set: selected + its direct deps
   const highlightedIds = useMemo(() => {
     if (!selectedId) return null;
     const ids = new Set<string>([selectedId]);
@@ -379,7 +381,6 @@ function PipelineView({
     return ids;
   }, [selectedId, edges]);
 
-  // Group nodes by state
   const grouped = useMemo(() => {
     const g: Record<string, TaskGraphNode[]> = {};
     for (const n of nodes) {
@@ -390,7 +391,6 @@ function PipelineView({
     return g;
   }, [nodes]);
 
-  // Edge counts per node
   const { depInCounts, depOutCounts } = useMemo(() => {
     const inC: Record<string, number> = {};
     const outC: Record<string, number> = {};
@@ -401,11 +401,10 @@ function PipelineView({
     return { depInCounts: inC, depOutCounts: outC };
   }, [edges]);
 
-  // Collect all active columns: pipeline states first, then side states that have tasks
+  // Always show all pipeline columns; only show side states when they have tasks
   const columns = useMemo(() => {
-    const cols = PIPELINE_STATES.filter((s) => grouped[s]?.length);
     const side = SIDE_STATES.filter((s) => grouped[s]?.length);
-    return [...cols, ...side];
+    return [...PIPELINE_STATES, ...side];
   }, [grouped]);
 
   const handleCardClick = useCallback(
@@ -415,39 +414,41 @@ function PipelineView({
     [selectedId, onSelect],
   );
 
-  if (columns.length === 0) {
-    return (
-      <div className="flex items-center justify-center h-64 text-zinc-500">
-        No tasks to display
-      </div>
-    );
-  }
-
   return (
     <div className="flex gap-3 overflow-x-auto pb-4 min-h-0 flex-1">
       {columns.map((state) => {
         const col = grouped[state] || [];
         const headerColor = STATE_HEADER_COLORS[state] || 'bg-zinc-700';
         const stateColor = STATE_COLORS[state] || DEFAULT_COLORS;
+        const isEmpty = col.length === 0;
 
         return (
           <div
             key={state}
-            className="flex flex-col shrink-0 w-64 bg-zinc-900/50 border border-zinc-800 rounded-lg overflow-hidden"
+            className={`flex flex-col shrink-0 w-56 border rounded-lg overflow-hidden ${
+              isEmpty
+                ? 'bg-zinc-900/20 border-zinc-800/50'
+                : 'bg-zinc-900/50 border-zinc-800'
+            }`}
           >
-            {/* Column header */}
-            <div className={`${headerColor} px-3 py-2 flex items-center justify-between`}>
+            <div className={`${isEmpty ? 'bg-zinc-800/50' : headerColor} px-3 py-2 flex items-center justify-between`}>
               <div className="flex items-center gap-2">
-                <span className={`w-2 h-2 rounded-full ${stateColor.dot}`} />
-                <span className="text-xs font-semibold text-zinc-100">{state}</span>
+                <span className={`w-2 h-2 rounded-full ${isEmpty ? 'opacity-40' : ''} ${stateColor.dot}`} />
+                <span className={`text-xs font-semibold ${isEmpty ? 'text-zinc-500' : 'text-zinc-100'}`}>{state}</span>
               </div>
-              <span className="text-xs font-medium text-zinc-300 bg-black/20 px-1.5 py-0.5 rounded">
+              <span className={`text-xs font-medium px-1.5 py-0.5 rounded ${
+                isEmpty ? 'text-zinc-600' : 'text-zinc-300 bg-black/20'
+              }`}>
                 {col.length}
               </span>
             </div>
 
-            {/* Cards */}
-            <div className="flex-1 overflow-y-auto p-2 space-y-2">
+            <div className="flex-1 overflow-y-auto p-2 space-y-2 min-h-[60px]">
+              {isEmpty && (
+                <div className="flex items-center justify-center h-full text-zinc-700 text-xs italic">
+                  empty
+                </div>
+              )}
               {col.map((node) => {
                 const isSelected = selectedId === node.id;
                 const isHighlighted = highlightedIds ? highlightedIds.has(node.id) : false;
@@ -475,9 +476,102 @@ function PipelineView({
   );
 }
 
-// ── Graph View (original grouped layout, improved) ──────────────────────────
+// ── DAG Graph View (SVG) ────────────────────────────────────────────────────
 
-function GraphView({
+const NODE_W = 200;
+const NODE_H = 56;
+const LAYER_GAP_X = 80;
+const NODE_GAP_Y = 24;
+const PAD = 40;
+
+interface DagNodePos {
+  id: string;
+  x: number;
+  y: number;
+  node: TaskGraphNode;
+}
+
+function computeDagLayout(nodes: TaskGraphNode[], edges: TaskGraphEdge[]): DagNodePos[] {
+  if (nodes.length === 0) return [];
+
+  // Build adjacency
+  const adj = new Map<string, string[]>();
+  const inDeg = new Map<string, number>();
+  const nodeMap = new Map<string, TaskGraphNode>();
+  for (const n of nodes) {
+    adj.set(n.id, []);
+    inDeg.set(n.id, 0);
+    nodeMap.set(n.id, n);
+  }
+  for (const e of edges) {
+    if (adj.has(e.from) && nodeMap.has(e.to)) {
+      adj.get(e.from)!.push(e.to);
+      inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
+    }
+  }
+
+  // Topological layering (Kahn's algorithm)
+  const layers: string[][] = [];
+  let current = nodes.filter((n) => (inDeg.get(n.id) || 0) === 0).map((n) => n.id);
+  const placed = new Set<string>();
+
+  while (current.length > 0) {
+    layers.push(current);
+    for (const id of current) placed.add(id);
+    const next: string[] = [];
+    for (const id of current) {
+      for (const child of adj.get(id) || []) {
+        const newDeg = (inDeg.get(child) || 1) - 1;
+        inDeg.set(child, newDeg);
+        if (newDeg <= 0 && !placed.has(child)) {
+          next.push(child);
+          placed.add(child);
+        }
+      }
+    }
+    current = next;
+  }
+
+  // Place any remaining nodes (cycles or disconnected) in an extra layer
+  const remaining = nodes.filter((n) => !placed.has(n.id)).map((n) => n.id);
+  if (remaining.length > 0) layers.push(remaining);
+
+  // If no edges exist, group by state instead for a meaningful layout
+  if (edges.length === 0) {
+    const stateOrder = [...PIPELINE_STATES, ...SIDE_STATES];
+    const stateGroups = new Map<string, string[]>();
+    for (const n of nodes) {
+      const s = stateLabel(n.state);
+      if (!stateGroups.has(s)) stateGroups.set(s, []);
+      stateGroups.get(s)!.push(n.id);
+    }
+    layers.length = 0;
+    for (const s of stateOrder) {
+      const group = stateGroups.get(s);
+      if (group && group.length > 0) layers.push(group);
+    }
+  }
+
+  // Assign x,y positions
+  const positions: DagNodePos[] = [];
+  let x = PAD;
+  for (const layer of layers) {
+    const totalH = layer.length * NODE_H + (layer.length - 1) * NODE_GAP_Y;
+    let y = PAD + Math.max(0, (300 - totalH) / 2); // vertically center if short
+    for (const id of layer) {
+      const node = nodeMap.get(id);
+      if (node) {
+        positions.push({ id, x, y, node });
+        y += NODE_H + NODE_GAP_Y;
+      }
+    }
+    x += NODE_W + LAYER_GAP_X;
+  }
+
+  return positions;
+}
+
+function DagGraphView({
   nodes,
   edges,
   tasks,
@@ -490,11 +584,24 @@ function GraphView({
   selectedId: string | null;
   onSelect: (id: string | null) => void;
 }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragStart = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
+
+  const layout = useMemo(() => computeDagLayout(nodes, edges), [nodes, edges]);
+
   const taskMap = useMemo(() => {
     const m = new Map<string, Task>();
     if (tasks) for (const t of tasks) m.set(t.id, t);
     return m;
   }, [tasks]);
+
+  const posMap = useMemo(() => {
+    const m = new Map<string, DagNodePos>();
+    for (const p of layout) m.set(p.id, p);
+    return m;
+  }, [layout]);
 
   const highlightedIds = useMemo(() => {
     if (!selectedId) return null;
@@ -506,109 +613,205 @@ function GraphView({
     return ids;
   }, [selectedId, edges]);
 
-  const grouped = useMemo(() => {
-    const g: Record<string, TaskGraphNode[]> = {};
-    for (const n of nodes) {
-      const label = stateLabel(n.state);
-      if (!g[label]) g[label] = [];
-      g[label].push(n);
-    }
-    return g;
-  }, [nodes]);
+  // SVG dimensions
+  const svgW = useMemo(() => {
+    if (layout.length === 0) return 600;
+    return Math.max(...layout.map((p) => p.x + NODE_W)) + PAD;
+  }, [layout]);
+  const svgH = useMemo(() => {
+    if (layout.length === 0) return 400;
+    return Math.max(...layout.map((p) => p.y + NODE_H)) + PAD;
+  }, [layout]);
 
-  const { depInCounts, depOutCounts } = useMemo(() => {
-    const inC: Record<string, number> = {};
-    const outC: Record<string, number> = {};
-    for (const e of edges) {
-      inC[e.to] = (inC[e.to] || 0) + 1;
-      outC[e.from] = (outC[e.from] || 0) + 1;
-    }
-    return { depInCounts: inC, depOutCounts: outC };
-  }, [edges]);
+  // Pan handling
+  const handleMouseDown = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    setDragging(true);
+    dragStart.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+  }, [pan]);
 
-  const allStates = [...PIPELINE_STATES, ...SIDE_STATES];
-  const activeStates = allStates.filter((s) => grouped[s]?.length);
+  const handleMouseMove = useCallback((e: React.MouseEvent) => {
+    if (!dragging) return;
+    setPan({
+      x: dragStart.current.panX + (e.clientX - dragStart.current.x),
+      y: dragStart.current.panY + (e.clientY - dragStart.current.y),
+    });
+  }, [dragging]);
 
-  const handleCardClick = useCallback(
-    (id: string) => {
-      onSelect(selectedId === id ? null : id);
-    },
-    [selectedId, onSelect],
-  );
+  const handleMouseUp = useCallback(() => {
+    setDragging(false);
+  }, []);
+
+  // Reset pan when layout changes
+  useEffect(() => {
+    setPan({ x: 0, y: 0 });
+  }, [nodes.length]);
+
+  if (layout.length === 0) {
+    return (
+      <div className="flex items-center justify-center h-64 text-zinc-500">
+        No tasks to display
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6 flex-1 overflow-y-auto">
-      {activeStates.map((state) => {
-        const stateColor = STATE_COLORS[state] || DEFAULT_COLORS;
-        const col = grouped[state] || [];
+    <div
+      ref={containerRef}
+      className="flex-1 overflow-hidden cursor-grab active:cursor-grabbing"
+      onMouseDown={handleMouseDown}
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
+      onMouseLeave={handleMouseUp}
+    >
+      <svg
+        width={svgW + 200}
+        height={svgH + 100}
+        className="select-none"
+        style={{ transform: `translate(${pan.x}px, ${pan.y}px)` }}
+      >
+        <defs>
+          <marker
+            id="arrowhead"
+            markerWidth="8"
+            markerHeight="6"
+            refX="8"
+            refY="3"
+            orient="auto"
+          >
+            <polygon points="0 0, 8 3, 0 6" fill="#52525b" />
+          </marker>
+          <marker
+            id="arrowhead-highlight"
+            markerWidth="8"
+            markerHeight="6"
+            refX="8"
+            refY="3"
+            orient="auto"
+          >
+            <polygon points="0 0, 8 3, 0 6" fill="#60a5fa" />
+          </marker>
+        </defs>
 
-        return (
-          <div key={state}>
-            <div className="flex items-center gap-2 mb-2">
-              <span className={`w-2.5 h-2.5 rounded-full ${stateColor.dot}`} />
-              <span className="text-xs font-semibold text-zinc-400 uppercase">{state}</span>
-              <span className="text-xs text-zinc-600">({col.length})</span>
-            </div>
-            <div className="flex flex-wrap gap-3">
-              {col.map((node) => {
-                const isSelected = selectedId === node.id;
-                const isHighlighted = highlightedIds ? highlightedIds.has(node.id) : false;
-                const isDimmed = highlightedIds !== null && !highlightedIds.has(node.id);
+        {/* Edges */}
+        {edges.map((edge, i) => {
+          const from = posMap.get(edge.from);
+          const to = posMap.get(edge.to);
+          if (!from || !to) return null;
 
-                return (
-                  <div key={node.id} className="w-64">
-                    <TaskCard
-                      node={node}
-                      task={taskMap.get(node.id)}
-                      isSelected={isSelected}
-                      isHighlighted={isHighlighted}
-                      isDimmed={isDimmed}
-                      onClick={handleCardClick}
-                      depIn={depInCounts[node.id] || 0}
-                      depOut={depOutCounts[node.id] || 0}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
+          const x1 = from.x + NODE_W;
+          const y1 = from.y + NODE_H / 2;
+          const x2 = to.x;
+          const y2 = to.y + NODE_H / 2;
+          const cx1 = x1 + (x2 - x1) * 0.4;
+          const cx2 = x2 - (x2 - x1) * 0.4;
 
-      {/* Edge list (compact) */}
-      {edges.length > 0 && (
-        <div className="pt-4 border-t border-zinc-800">
-          <h3 className="text-xs font-semibold text-zinc-500 uppercase mb-2">
-            Dependencies ({edges.length})
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1">
-            {edges.map((edge, i) => {
-              const fromNode = nodes.find((n) => n.id === edge.from);
-              const toNode = nodes.find((n) => n.id === edge.to);
-              const isRelated =
-                highlightedIds && (highlightedIds.has(edge.from) || highlightedIds.has(edge.to));
-              return (
-                <div
-                  key={i}
-                  className={`flex items-center gap-2 text-xs px-2 py-1 rounded ${
-                    isRelated ? 'bg-blue-900/30 text-zinc-300' : 'text-zinc-500'
-                  }`}
+          const isRelated = highlightedIds &&
+            (highlightedIds.has(edge.from) && highlightedIds.has(edge.to));
+          const isDimmed = highlightedIds && !isRelated;
+
+          return (
+            <path
+              key={i}
+              d={`M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`}
+              fill="none"
+              stroke={isRelated ? '#60a5fa' : '#3f3f46'}
+              strokeWidth={isRelated ? 2 : 1.5}
+              strokeOpacity={isDimmed ? 0.15 : 1}
+              markerEnd={isRelated ? 'url(#arrowhead-highlight)' : 'url(#arrowhead)'}
+            />
+          );
+        })}
+
+        {/* Nodes */}
+        {layout.map((pos) => {
+          const fill = SVG_STATE_FILLS[stateLabel(pos.node.state)] || '#71717a';
+          const isSelected = selectedId === pos.id;
+          const isHighlighted = highlightedIds ? highlightedIds.has(pos.id) : false;
+          const isDimmed = highlightedIds !== null && !highlightedIds.has(pos.id);
+          const task = taskMap.get(pos.id);
+
+          return (
+            <g
+              key={pos.id}
+              transform={`translate(${pos.x}, ${pos.y})`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect(selectedId === pos.id ? null : pos.id);
+              }}
+              className="cursor-pointer"
+              opacity={isDimmed ? 0.2 : 1}
+            >
+              {/* Node rectangle */}
+              <rect
+                width={NODE_W}
+                height={NODE_H}
+                rx={8}
+                fill="#18181b"
+                stroke={isSelected ? '#60a5fa' : isHighlighted ? '#3b82f6' : '#3f3f46'}
+                strokeWidth={isSelected ? 2.5 : isHighlighted ? 2 : 1}
+              />
+              {/* State color bar on left */}
+              <rect
+                x={0}
+                y={0}
+                width={4}
+                height={NODE_H}
+                rx={2}
+                fill={fill}
+              />
+              {/* Title */}
+              <text
+                x={14}
+                y={20}
+                fill="#e4e4e7"
+                fontSize={12}
+                fontWeight={500}
+                fontFamily="system-ui, sans-serif"
+              >
+                {truncate(pos.node.title, 26)}
+              </text>
+              {/* Agent + state */}
+              <text
+                x={14}
+                y={38}
+                fill={fill}
+                fontSize={10}
+                fontFamily="ui-monospace, monospace"
+              >
+                {stateLabel(pos.node.state).toLowerCase()}
+                {pos.node.agent ? `  @${pos.node.agent}` : ''}
+              </text>
+              {/* Time ago */}
+              {task && (
+                <text
+                  x={NODE_W - 8}
+                  y={38}
+                  fill="#52525b"
+                  fontSize={10}
+                  textAnchor="end"
+                  fontFamily="system-ui, sans-serif"
                 >
-                  <span className="font-mono truncate max-w-[100px]">
-                    {fromNode ? truncate(fromNode.title, 18) : edge.from.slice(0, 10)}
-                  </span>
-                  <span className={edge.kind === 'depends_on' ? 'text-blue-400' : 'text-amber-400'}>
-                    &#8594;
-                  </span>
-                  <span className="font-mono truncate max-w-[100px]">
-                    {toNode ? truncate(toNode.title, 18) : edge.to.slice(0, 10)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                  {timeAgo(task.updated_at)}
+                </text>
+              )}
+              {/* Selection glow */}
+              {isSelected && (
+                <rect
+                  width={NODE_W}
+                  height={NODE_H}
+                  rx={8}
+                  fill="none"
+                  stroke="#60a5fa"
+                  strokeWidth={1}
+                  strokeOpacity={0.3}
+                  filter="url(#glow)"
+                />
+              )}
+            </g>
+          );
+        })}
+      </svg>
     </div>
   );
 }
@@ -660,21 +863,18 @@ export function TaskGraphView() {
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <div className="p-4 pb-0 shrink-0">
-        {/* Header row */}
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-4">
             <h2 className="text-sm font-semibold text-zinc-300">Task Pipeline</h2>
             <span className="text-xs text-zinc-500">
               {graph.nodes.length} task{graph.nodes.length !== 1 ? 's' : ''} &middot; {graph.edges.length} dep{graph.edges.length !== 1 ? 's' : ''}
             </span>
-            {/* Auto-refresh indicator */}
             <span className="flex items-center gap-1 text-[10px] text-zinc-600">
               <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
               live
             </span>
           </div>
 
-          {/* View toggle */}
           <div className="flex bg-zinc-800 rounded-lg p-0.5">
             <button
               onClick={() => setViewMode('pipeline')}
@@ -684,7 +884,7 @@ export function TaskGraphView() {
                   : 'text-zinc-500 hover:text-zinc-300'
               }`}
             >
-              Pipeline
+              Kanban
             </button>
             <button
               onClick={() => setViewMode('graph')}
@@ -699,13 +899,10 @@ export function TaskGraphView() {
           </div>
         </div>
 
-        {/* Stats bar */}
         <StatsBar nodes={graph.nodes} />
       </div>
 
-      {/* Main content area: view + optional detail panel */}
       <div className="flex flex-1 min-h-0 px-4 pb-4 gap-0">
-        {/* View area */}
         <div className="flex-1 min-w-0 overflow-auto">
           {viewMode === 'pipeline' ? (
             <PipelineView
@@ -716,7 +913,7 @@ export function TaskGraphView() {
               onSelect={setSelectedId}
             />
           ) : (
-            <GraphView
+            <DagGraphView
               nodes={graph.nodes}
               edges={graph.edges}
               tasks={tasks}
@@ -726,7 +923,6 @@ export function TaskGraphView() {
           )}
         </div>
 
-        {/* Detail panel */}
         {selectedNode && (
           <DetailPanel
             node={selectedNode}
