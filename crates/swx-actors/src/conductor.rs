@@ -211,6 +211,14 @@ impl Conductor {
             // Retry any pending sends from previous iterations
             self.drain_pending_sends();
 
+            // Persist every message to the store for timeline trace
+            {
+                let store = self.store.lock().await;
+                if let Err(e) = store.insert_message(&msg) {
+                    warn!(error = %e, task = %msg.task_ref, kind = ?msg.kind, "failed to persist message");
+                }
+            }
+
             // Broadcast all messages to event bus
             let _ = self.event_tx.send(msg.clone());
 
