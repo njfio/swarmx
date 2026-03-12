@@ -968,7 +968,7 @@ impl Conductor {
                 task.id,
                 MessagePayload::MergeRequest {
                     branch,
-                    target: "develop".into(),
+                    target: self.config.merge_target.clone(),
                 },
             );
             info!(task = %task.id, "routing to @merger for git merge");
