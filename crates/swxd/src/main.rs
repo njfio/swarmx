@@ -40,7 +40,7 @@ use swx_llm::mock::{MockProvider, MockResponse};
 use swx_store::db::Store;
 use tokio::sync::{broadcast, mpsc, Mutex};
 use tonic::{transport::Server, Request, Response, Status};
-use tracing::info;
+use tracing::{info, warn};
 
 mod http;
 mod config_watcher;
@@ -1082,7 +1082,48 @@ async fn main() -> anyhow::Result<()> {
     let merger = MergerAgent::new();
     conductor.register_agent(mailbox::spawn(Box::new(merger), outbox_tx.clone()));
 
-    info!("21 agents registered");
+    // Evolution agents: Reflection, SkillEvolver, ScaffoldEvolver
+    let evolution_config = swx_core::config::EvolutionConfig::default();
+
+    match swx_actors::evolve::ReflectionAgent::new(gateway.clone(), shared_store.clone()) {
+        Ok(reflection) => {
+            conductor.register_agent(mailbox::spawn(Box::new(reflection), outbox_tx.clone()));
+            info!("ReflectionAgent registered");
+        }
+        Err(e) => warn!(error = %e, "failed to create ReflectionAgent — memory captures disabled"),
+    }
+
+    let global_skills_path = std::path::Path::new(".agents/skills");
+    let project_skills_path = std::path::Path::new(".swx/skills");
+    match swx_actors::evolve::SkillEvolver::new(
+        gateway.clone(),
+        shared_store.clone(),
+        global_skills_path,
+        if project_skills_path.exists() { Some(project_skills_path) } else { None },
+        evolution_config.clone(),
+    ) {
+        Ok(skill_evolver) => {
+            conductor.register_agent(mailbox::spawn(Box::new(skill_evolver), outbox_tx.clone()));
+            info!("SkillEvolver registered");
+        }
+        Err(e) => warn!(error = %e, "failed to create SkillEvolver — skill evolution disabled"),
+    }
+
+    let scaffolds_path = std::path::PathBuf::from(".swx/scaffolds");
+    match swx_actors::evolve::ScaffoldEvolver::new(
+        gateway.clone(),
+        shared_store.clone(),
+        scaffolds_path,
+        evolution_config,
+    ) {
+        Ok(scaffold_evolver) => {
+            conductor.register_agent(mailbox::spawn(Box::new(scaffold_evolver), outbox_tx.clone()));
+            info!("ScaffoldEvolver registered");
+        }
+        Err(e) => warn!(error = %e, "failed to create ScaffoldEvolver — scaffold evolution disabled"),
+    }
+
+    info!("agents registered");
 
     let registered_agents = Arc::new(vec![
         // Orchestration
@@ -1112,6 +1153,10 @@ async fn main() -> anyhow::Result<()> {
         AgentId::Docs,
         // Delivery
         AgentId::Merger,
+        // Evolution
+        AgentId::Reflection,
+        AgentId::SkillEvolver,
+        AgentId::ScaffoldEvolver,
     ]);
 
     tokio::spawn(async move {
