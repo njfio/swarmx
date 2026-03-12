@@ -872,6 +872,14 @@ async fn task_graph(
     let mut edges = Vec::new();
     for task in &tasks {
         let from_id = task.id.to_string();
+        // Parent → child edges
+        if let Some(parent) = task.parent_id {
+            edges.push(TaskGraphEdge {
+                from: parent.to_string(),
+                to: from_id.clone(),
+                kind: "parent".to_string(),
+            });
+        }
         for dep in &task.depends_on {
             edges.push(TaskGraphEdge {
                 from: dep.to_string(),

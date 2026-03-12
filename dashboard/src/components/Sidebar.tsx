@@ -129,28 +129,27 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleCreateTask();
             }}
           />
-          {projects && projects.length > 0 ? (
+          {projects && projects.length > 0 && (
             <select
               value={selectedProject}
               onChange={(e) => setSelectedProject(e.target.value)}
               className="w-full bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-sm text-zinc-200 focus:outline-none focus:border-emerald-500"
             >
-              <option value="">Project (daemon default)</option>
+              <option value="">Select a project...</option>
               {projects.map((p) => (
                 <option key={p.id} value={p.root_path}>
                   {p.name} — {p.root_path}
                 </option>
               ))}
             </select>
-          ) : (
-            <input
-              type="text"
-              value={selectedProject}
-              onChange={(e) => setSelectedProject(e.target.value)}
-              placeholder="Project path (optional)"
-              className="w-full bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
-            />
           )}
+          <input
+            type="text"
+            value={selectedProject}
+            onChange={(e) => setSelectedProject(e.target.value)}
+            placeholder="/path/to/project (required for diffs & worktrees)"
+            className="w-full bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+          />
           <div className="flex gap-2">
             <button
               onClick={handleCreateTask}
