@@ -45,6 +45,7 @@ impl TaskState {
             Assigned => vec![InProgress, Blocked { reason: String::new() }, Cancelled],
             InProgress => vec![
                 InReview,
+                Amending { attempt: 0 },
                 Blocked { reason: String::new() },
                 Escalated { reason: String::new() },
                 ArbiterHold { reason: String::new() },
@@ -55,13 +56,13 @@ impl TaskState {
                 Amending { attempt: 0 },
                 ArbiterHold { reason: String::new() },
             ],
-            Approved => vec![Merged, ArbiterHold { reason: String::new() }],
+            Approved => vec![Merged, Amending { attempt: 0 }, ArbiterHold { reason: String::new() }],
             Merged => vec![Verified, Reverting],
             Verified => vec![Closed],
             Amending { .. } => vec![InProgress],
             Blocked { .. } => vec![Assigned, Cancelled],
             Escalated { .. } => vec![Assigned, Cancelled],
-            ArbiterHold { .. } => vec![Assigned, InProgress, Cancelled],
+            ArbiterHold { .. } => vec![Assigned, InProgress, Amending { attempt: 0 }, Cancelled],
             Reverting => vec![Amending { attempt: 0 }, Cancelled],
             Closed | Cancelled => vec![],
         }
@@ -207,5 +208,23 @@ mod tests {
         assert!(state.can_transition_to(&TaskState::ArbiterHold {
             reason: "veto".into()
         }));
+    }
+
+    #[test]
+    fn arbiter_hold_to_amending() {
+        let state = TaskState::ArbiterHold { reason: "merge failure".into() };
+        assert!(state.can_transition_to(&TaskState::Amending { attempt: 1 }));
+    }
+
+    #[test]
+    fn in_progress_to_amending() {
+        let state = TaskState::InProgress;
+        assert!(state.can_transition_to(&TaskState::Amending { attempt: 1 }));
+    }
+
+    #[test]
+    fn approved_to_amending() {
+        let state = TaskState::Approved;
+        assert!(state.can_transition_to(&TaskState::Amending { attempt: 1 }));
     }
 }

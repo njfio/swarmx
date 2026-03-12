@@ -1152,7 +1152,25 @@ impl Conductor {
             "merge failed".into()
         };
 
-        self.escalate_to_arbiter_hold(task_id, &format!("merge failure: {}", detail)).await;
+        // Route merge failures through the amend cycle so the execution agent
+        // can fix the issue (resolve conflicts, push missing commits, etc.)
+        // instead of dead-ending in ArbiterHold.
+        let amend_msg = Message::new(
+            AgentId::Merger,
+            AgentId::Conductor,
+            MessageKind::Status,
+            task_id,
+            MessagePayload::Status {
+                state: "amend".into(),
+                detail: Some(format!(
+                    "Merge failed: {}. Please fix the issue in your worktree — \
+                     resolve any conflicts, ensure all changes are committed, \
+                     and verify the branch is ready to merge.",
+                    detail
+                )),
+            },
+        );
+        self.handle_amend(&amend_msg).await;
     }
 
     /// Handle amend: re-send task to execution agent with feedback.
