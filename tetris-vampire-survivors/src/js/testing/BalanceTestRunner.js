@@ -4,7 +4,7 @@
  */
 
 import { GameBalanceTester } from './GameBalanceTester.js';
-import { CONFIG } from '../js/config.js';
+import { CONFIG } from '../config.js';
 
 /**
  * Run balance tests and display results
