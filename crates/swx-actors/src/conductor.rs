@@ -352,6 +352,37 @@ impl Conductor {
             _ => return,
         };
 
+        // Create worktree for task isolation (needed by both planning and direct-routing paths)
+        let mut worktree_path = match &msg.payload {
+            MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
+            _ => None,
+        };
+
+        if worktree_path.is_none() {
+            if let Some(ref root) = self.project_root {
+                let branch_name = format!("task/{}", task_id);
+                let wt_dir = root.join(".worktrees").join(task_id.to_string());
+                match swx_git::worktree::create(root, &wt_dir, &branch_name).await {
+                    Ok(wt) => {
+                        info!(task = %task_id, path = %wt.path.display(), branch = %wt.branch, "created worktree");
+                        worktree_path = Some(wt.path.clone());
+                        self.worktree_paths.insert(task_id, wt.path);
+                        // Update task.branch in store
+                        if let Some(mut task) = self.load_task(&task_id).await {
+                            task.branch = Some(branch_name);
+                            self.update_task_in_store(&task).await;
+                        }
+                        self.emit_state_change(task_id, None, "worktree_created", Some(format!("{}", wt_dir.display()))).await;
+                    }
+                    Err(e) => {
+                        warn!(task = %task_id, error = %e, "failed to create worktree, agent will use project root");
+                        // Fall back to project root so agents don't write to daemon CWD
+                        worktree_path = Some(root.clone());
+                    }
+                }
+            }
+        }
+
         // Planning pipeline: if enabled and all planning agents registered, route to SpecAgent
         if self.config.planning_enabled && self.planning_agents_registered() {
             info!(task = %task_id, "planning enabled, routing to SpecAgent");
@@ -367,10 +398,6 @@ impl Conductor {
             }
 
             self.emit_state_change(task_id, None, "planning_started", Some("routing to @spec for requirements analysis".into())).await;
-            let worktree_path = match &msg.payload {
-                MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
-                _ => None,
-            };
             self.planning_state.insert(task_id, PlanningContext {
                 original_description: description.clone(),
                 worktree_path: worktree_path.clone(),
@@ -466,35 +493,7 @@ impl Conductor {
             built.user_message
         };
 
-        // Create isolated worktree for this task if project_root is set
-        let mut worktree_path = match &msg.payload {
-            MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
-            _ => None,
-        };
-
-        if worktree_path.is_none() {
-            if let Some(ref root) = self.project_root {
-                let branch_name = format!("task/{}", task_id);
-                let wt_dir = root.join(".worktrees").join(task_id.to_string());
-                match swx_git::worktree::create(root, &wt_dir, &branch_name).await {
-                    Ok(wt) => {
-                        info!(task = %task_id, path = %wt.path.display(), branch = %wt.branch, "created worktree");
-                        worktree_path = Some(wt.path.clone());
-                        self.worktree_paths.insert(task_id, wt.path);
-                        // Update task.branch in store
-                        if let Some(mut task) = self.load_task(&task_id).await {
-                            task.branch = Some(branch_name);
-                            self.update_task_in_store(&task).await;
-                        }
-                        self.emit_state_change(task_id, Some(target), "worktree_created", Some(format!("{}", wt_dir.display()))).await;
-                    }
-                    Err(e) => {
-                        warn!(task = %task_id, error = %e, "failed to create worktree, agent will use project root");
-                    }
-                }
-            }
-        }
-
+        // worktree_path was already created at the top of handle_task_assign
         let routed_msg = Message::new(
             AgentId::Conductor,
             target,
