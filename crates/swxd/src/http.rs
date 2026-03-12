@@ -48,6 +48,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tasks/{id}", get(get_task))
         .route("/api/tasks/{id}/diff", get(get_task_diff))
         .route("/api/tasks/{id}/report", get(get_task_report))
+        .route("/api/tasks/{id}/messages", get(get_task_messages))
         .route("/api/tasks/{id}/veto", post(veto_task))
         .route("/api/tasks/{id}/approve", post(approve_task))
         .route("/api/tasks/{id}/pause", post(pause_task))
@@ -283,6 +284,17 @@ struct MessageJson {
     to_agent: String,
     kind: String,
     payload: String,
+    timestamp: String,
+}
+
+/// Rich message JSON with parsed payload for the expandable timeline.
+#[derive(Serialize)]
+struct RichMessageJson {
+    id: String,
+    from_agent: String,
+    to_agent: String,
+    kind: String,
+    payload: serde_json::Value,
     timestamp: String,
 }
 
@@ -598,6 +610,39 @@ async fn get_task_report(
         task_id: id,
         messages: entries,
     }))
+}
+
+/// Returns full messages for a task with parsed (structured) payloads.
+/// Used by the dashboard's expandable timeline rows.
+async fn get_task_messages(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<RichMessageJson>>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let store = state.store.lock().await;
+    let _task = store
+        .get_task(&task_id)
+        .map_err(|_| ApiError::not_found("task not found"))?;
+
+    let messages = store
+        .get_messages_for_task(&task_id)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let entries: Vec<RichMessageJson> = messages
+        .iter()
+        .map(|m| RichMessageJson {
+            id: m.id.to_string(),
+            from_agent: m.from.to_string(),
+            to_agent: m.to.to_string(),
+            kind: format!("{:?}", m.kind),
+            payload: serde_json::to_value(&m.payload).unwrap_or(serde_json::Value::Null),
+            timestamp: m.timestamp.to_rfc3339(),
+        })
+        .collect();
+
+    Ok(Json(entries))
 }
 
 async fn veto_task(
@@ -1224,6 +1269,8 @@ async fn sse_events(
                 "detail": detail,
                 "task_id": msg.task_ref.to_string(),
                 "timestamp": msg.timestamp.to_rfc3339(),
+                "message_id": msg.id.to_string(),
+                "kind": format!("{:?}", msg.kind),
             });
             if let Ok(json) = serde_json::to_string(&data) {
                 yield Ok(Event::default().event("agent_status").data(json));
