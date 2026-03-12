@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,6 +51,10 @@ pub mod pb {
 
 use pb::swarm_x_server::{SwarmX, SwarmXServer};
 
+/// Shared map of per-task project roots. Populated by create_task handlers,
+/// consumed by the Conductor when creating worktrees.
+type TaskProjectRoots = Arc<Mutex<HashMap<TaskId, PathBuf>>>;
+
 struct SwxService {
     conductor_tx: mpsc::Sender<Message>,
     event_rx: broadcast::Sender<Message>,
@@ -58,6 +63,10 @@ struct SwxService {
     gateway: Arc<LlmGateway>,
     registered_agents: Arc<Vec<AgentId>>,
     skill_registry: Arc<swx_memory::skills::SkillRegistry>,
+    /// Per-task project root overrides. Set from create_task when project_path is specified.
+    task_project_roots: TaskProjectRoots,
+    /// Default project root (from daemon startup). Used when task doesn't specify project_path.
+    default_project_root: Option<PathBuf>,
 }
 
 #[tonic::async_trait]
@@ -80,6 +89,23 @@ impl SwarmX for SwxService {
 
         let task = Task::new(title, req.description.clone(), project_id);
         let task_id = task.id;
+
+        // Resolve project path: explicit > default > none
+        let project_path = if !req.project_path.is_empty() {
+            let path = PathBuf::from(&req.project_path);
+            if !path.exists() {
+                return Err(Status::invalid_argument(format!("project_path '{}' does not exist", req.project_path)));
+            }
+            Some(path.canonicalize().unwrap_or(path))
+        } else {
+            self.default_project_root.clone()
+        };
+
+        // Store per-task project root for Conductor to use when creating worktrees
+        if let Some(ref pp) = project_path {
+            let mut roots = self.task_project_roots.lock().await;
+            roots.insert(task_id, pp.clone());
+        }
 
         // Write task to store
         {
@@ -962,17 +988,27 @@ async fn main() -> anyhow::Result<()> {
         conductor_config,
     );
 
-    // Set project root for worktree isolation — agents get isolated directories
-    let project_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if swx_git::ops::is_repo(&project_root).await {
-        info!(root = %project_root.display(), "worktree isolation enabled");
-        // Ensure .worktrees directory exists and is gitignored
-        let wt_dir = project_root.join(".worktrees");
-        let _ = std::fs::create_dir_all(&wt_dir);
-        conductor.set_project_root(project_root);
-    } else {
-        info!("not a git repo, worktree isolation disabled (agents will use cwd)");
-    }
+    // Per-task project roots shared between HTTP/gRPC handlers and Conductor.
+    // Handlers populate this map when tasks specify a project_path;
+    // the Conductor reads from it when creating worktrees.
+    let task_project_roots: TaskProjectRoots = Arc::new(Mutex::new(HashMap::new()));
+    conductor.set_shared_task_project_roots(task_project_roots.clone());
+
+    // Default project root for worktree isolation (from CWD if it's a git repo).
+    // Individual tasks can override this via project_path in CreateTaskRequest.
+    let default_project_root = {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        if swx_git::ops::is_repo(&cwd).await {
+            info!(root = %cwd.display(), "default project root set (override with project_path on task creation)");
+            let wt_dir = cwd.join(".worktrees");
+            let _ = std::fs::create_dir_all(&wt_dir);
+            conductor.set_project_root(cwd.clone());
+            Some(cwd)
+        } else {
+            info!("no default project root (not a git repo) — tasks must specify project_path");
+            None
+        }
+    };
 
     // Spawn all agents
     let backend = BackendAgent::new(gateway.clone());
@@ -1088,6 +1124,8 @@ async fn main() -> anyhow::Result<()> {
         registered_agents: registered_agents.clone(),
         skill_registry: skill_registry.clone(),
         stream_fanout: Some(stream_fanout),
+        task_project_roots: task_project_roots.clone(),
+        default_project_root: default_project_root.clone(),
     });
 
     // gRPC server
@@ -1100,6 +1138,8 @@ async fn main() -> anyhow::Result<()> {
         gateway,
         registered_agents,
         skill_registry,
+        task_project_roots,
+        default_project_root,
     };
 
     info!(addr = %grpc_addr, "gRPC server listening");

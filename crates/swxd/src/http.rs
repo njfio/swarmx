@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -33,6 +34,10 @@ pub struct AppState {
     pub skill_registry: Arc<swx_memory::skills::SkillRegistry>,
     /// Stream fan-out for WebSocket terminal (PRD §8.2).
     pub stream_fanout: Option<StreamFanOut>,
+    /// Per-task project root overrides. Shared with Conductor via SwxService.
+    pub task_project_roots: crate::TaskProjectRoots,
+    /// Default project root (from daemon startup).
+    pub default_project_root: Option<PathBuf>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -114,6 +119,8 @@ struct CreateTaskRequest {
     description: String,
     title: Option<String>,
     project_id: Option<String>,
+    /// Filesystem path to the project repo agents should work within.
+    project_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -381,6 +388,24 @@ async fn create_task(
 
     let task = Task::new(title, req.description.clone(), project_id);
     let task_id = task.id;
+
+    // Resolve project path: explicit > default > none
+    let project_path = match req.project_path.as_deref().filter(|s| !s.is_empty()) {
+        Some(pp) => {
+            let path = PathBuf::from(pp);
+            if !path.exists() {
+                return Err(ApiError::bad_request(format!("project_path '{}' does not exist", pp)));
+            }
+            Some(path.canonicalize().unwrap_or(path))
+        }
+        None => state.default_project_root.clone(),
+    };
+
+    // Store per-task project root for Conductor
+    if let Some(ref pp) = project_path {
+        let mut roots = state.task_project_roots.lock().await;
+        roots.insert(task_id, pp.clone());
+    }
 
     {
         let store = state.store.lock().await;

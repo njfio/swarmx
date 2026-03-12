@@ -32,7 +32,7 @@ pub struct CancelOutput {
     pub state: String,
 }
 
-pub async fn create(description: &str, format: OutputFormat) -> anyhow::Result<()> {
+pub async fn create(description: &str, project_path: &str, format: OutputFormat) -> anyhow::Result<()> {
     let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
@@ -40,6 +40,7 @@ pub async fn create(description: &str, format: OutputFormat) -> anyhow::Result<(
         description: description.to_string(),
         project_id: String::new(),
         title: None,
+        project_path: project_path.to_string(),
     }).await?.into_inner();
 
     let output = CreateOutput {

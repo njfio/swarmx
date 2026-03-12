@@ -35,6 +35,9 @@ message CreateTaskRequest {
   string description = 1;
   string project_id = 2;
   optional string title = 3;
+  // Filesystem path to the project repo agents should work within.
+  // If empty, the daemon falls back to its configured default project.
+  string project_path = 4;
 }
 
 message GetTaskRequest {

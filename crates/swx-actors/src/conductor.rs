@@ -8,7 +8,7 @@ use swx_core::id::TaskId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
 use swx_llm::gateway::LlmGateway;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, Mutex};
 use tracing::{info, warn, error};
 
 use crate::actor::ActorHandle;
@@ -72,9 +72,13 @@ pub struct Conductor {
     scaffolds_root: Option<PathBuf>,
     /// Tracks applied evolution IDs with task count for auto-rollback monitoring.
     evolution_monitor: HashMap<String, EvolutionMonitor>,
-    /// Project root (git repo root) for creating worktrees. When set, each task
-    /// gets an isolated git worktree so agents don't write into the main repo.
+    /// Default project root (git repo root) for creating worktrees.
+    /// Used as fallback when a task doesn't specify its own project_path.
     project_root: Option<PathBuf>,
+    /// Shared per-task project roots, set from CreateTaskRequest.project_path.
+    /// Takes precedence over self.project_root when resolving worktree location.
+    /// Shared with HTTP/gRPC handlers who populate it at task creation time.
+    shared_task_project_roots: Option<Arc<Mutex<HashMap<TaskId, PathBuf>>>>,
 }
 
 impl Conductor {
@@ -108,13 +112,20 @@ impl Conductor {
             scaffolds_root: None,
             evolution_monitor: HashMap::new(),
             project_root: None,
+            shared_task_project_roots: None,
         }
     }
 
-    /// Set the project root for worktree isolation. When set, the Conductor creates
-    /// a git worktree for each task so agents write into isolated directories.
+    /// Set the default project root for worktree isolation. Used as fallback when
+    /// a task doesn't specify its own project_path.
     pub fn set_project_root(&mut self, path: PathBuf) {
         self.project_root = Some(path);
+    }
+
+    /// Set the shared per-task project roots map. Populated by HTTP/gRPC handlers
+    /// at task creation time, consumed here when creating worktrees.
+    pub fn set_shared_task_project_roots(&mut self, roots: Arc<Mutex<HashMap<TaskId, PathBuf>>>) {
+        self.shared_task_project_roots = Some(roots);
     }
 
     /// Set the memory store for injecting context into task descriptions.
@@ -352,19 +363,29 @@ impl Conductor {
             _ => return,
         };
 
-        // Create worktree for task isolation (needed by both planning and direct-routing paths)
+        // Create worktree for task isolation (needed by both planning and direct-routing paths).
+        // Resolve project root: per-task override > default project_root > None.
         let mut worktree_path = match &msg.payload {
             MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
             _ => None,
         };
 
         if worktree_path.is_none() {
-            if let Some(ref root) = self.project_root {
+            // Resolve project root: per-task shared map > default project_root > None
+            let per_task_root = if let Some(ref shared) = self.shared_task_project_roots {
+                let roots = shared.lock().await;
+                roots.get(&task_id).cloned()
+            } else {
+                None
+            };
+            let project_root = per_task_root.or_else(|| self.project_root.clone());
+
+            if let Some(root) = project_root {
                 let branch_name = format!("task/{}", task_id);
                 let wt_dir = root.join(".worktrees").join(task_id.to_string());
-                match swx_git::worktree::create(root, &wt_dir, &branch_name).await {
+                match swx_git::worktree::create(&root, &wt_dir, &branch_name).await {
                     Ok(wt) => {
-                        info!(task = %task_id, path = %wt.path.display(), branch = %wt.branch, "created worktree");
+                        info!(task = %task_id, path = %wt.path.display(), branch = %wt.branch, project = %root.display(), "created worktree");
                         worktree_path = Some(wt.path.clone());
                         self.worktree_paths.insert(task_id, wt.path);
                         // Update task.branch in store
@@ -377,9 +398,11 @@ impl Conductor {
                     Err(e) => {
                         warn!(task = %task_id, error = %e, "failed to create worktree, agent will use project root");
                         // Fall back to project root so agents don't write to daemon CWD
-                        worktree_path = Some(root.clone());
+                        worktree_path = Some(root);
                     }
                 }
+            } else {
+                warn!(task = %task_id, "no project root configured — agent will use daemon CWD. Set project_path on task or start daemon from a git repo.");
             }
         }
 

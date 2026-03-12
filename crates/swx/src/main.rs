@@ -103,6 +103,10 @@ enum TaskAction {
     Create {
         /// Task description
         description: String,
+        /// Path to the project repo agents should work within.
+        /// Defaults to current directory if it contains .swx/project.toml.
+        #[arg(long, short = 'p')]
+        project: Option<String>,
     },
     /// Show task details
     Show {
@@ -276,8 +280,20 @@ async fn main() -> anyhow::Result<()> {
             DaemonAction::Status => commands::daemon::status(format).await?,
         },
         Commands::Task { action } => match action {
-            TaskAction::Create { description } => {
-                commands::task::create(&description, format).await?;
+            TaskAction::Create { description, project } => {
+                // Resolve project path: explicit > CWD with .swx/project.toml > empty
+                let project_path = match project {
+                    Some(p) => p,
+                    None => {
+                        let cwd = std::env::current_dir().unwrap_or_default();
+                        if cwd.join(".swx/project.toml").exists() {
+                            cwd.to_string_lossy().to_string()
+                        } else {
+                            String::new()
+                        }
+                    }
+                };
+                commands::task::create(&description, &project_path, format).await?;
             }
             TaskAction::Show { task_id } => {
                 commands::task::show(&task_id, format).await?;

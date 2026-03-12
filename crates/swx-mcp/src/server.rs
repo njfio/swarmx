@@ -99,6 +99,7 @@ impl SwxMcpServer {
             description,
             project_id: params.project.unwrap_or_default(),
             title: None,
+            project_path: String::new(),
         };
         match client.create_task(request).await {
             Ok(resp) => {

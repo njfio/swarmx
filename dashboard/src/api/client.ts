@@ -147,10 +147,10 @@ export const api = {
     return fetchJson<Task[]>(`/tasks${params}`);
   },
   getTask: (id: string) => fetchJson<Task>(`/tasks/${id}`),
-  createTask: (description: string, title?: string) =>
+  createTask: (description: string, title?: string, projectPath?: string) =>
     fetchJson<{ task_id: string; state: string }>('/tasks', {
       method: 'POST',
-      body: JSON.stringify({ description, title }),
+      body: JSON.stringify({ description, title, project_path: projectPath }),
     }),
   getTaskReport: (id: string) => fetchJson<TaskReport>(`/tasks/${id}/report`),
   vetoTask: (id: string, reason?: string) =>
