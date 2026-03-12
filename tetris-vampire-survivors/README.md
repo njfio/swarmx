@@ -165,6 +165,44 @@ See [docs/GAME_BALANCE_TESTING.md](docs/GAME_BALANCE_TESTING.md) for:
 - Customization and extension guide
 - Troubleshooting tips
 
+## Balance Tuning
+
+The `BalanceTuner` class helps apply test recommendations to improve game balance.
+
+### Using BalanceTuner
+
+```javascript
+import { GameBalanceTester, BalanceTuner } from './src/js/testing/BalanceTestRunner.js';
+
+// Run tests
+const tester = new GameBalanceTester();
+const results = await tester.runFullTestSuite();
+
+// Create tuner and get suggestions
+const tuner = new BalanceTuner();
+const suggestions = tuner.suggestChanges(results);
+
+// Review suggestions
+suggestions.forEach(s => {
+  console.log(`${s.parameter}: ${s.currentValue} → ${s.suggestedValue}`);
+  console.log(`  Reason: ${s.reason}`);
+});
+
+// Apply a suggestion
+tuner.applySuggestion(suggestions[0]);
+
+// Reset if needed
+tuner.reset();
+```
+
+### Example Suggestions
+
+| Test Result | Suggested Change | Effect |
+|-------------|------------------|--------|
+| Low tetris multiplier | Increase `SCORE_TETRIS` | More incentive for 4-line clears |
+| Slow difficulty scaling | Increase `ENEMIES_PER_WAVE_INCREASE` | Faster enemy growth |
+| High state space | Increase `AI.HIDDEN_LAYERS` | More NN capacity |
+
 ## Configuration
 
 All game parameters are centralized in `src/js/config.js`:

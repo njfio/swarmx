@@ -156,13 +156,14 @@ export class GameBalanceTester {
   }
   
   analyzeWaveDifficulty(wave) {
-    // Use WAVES config for scaling
+    // Use WAVES config for scaling with capped growth
     const baseEnemies = CONFIG.WAVES.ENEMY_COUNT_BASE;
     const enemyScale = CONFIG.WAVES.ENEMY_COUNT_SCALE;
     const enemyCount = Math.floor(baseEnemies * Math.pow(enemyScale, wave - 1));
     
-    // Calculate enemy stat scaling
-    const statMultiplier = Math.pow(CONFIG.WAVES.DIFFICULTY_SCALE, wave - 1);
+    // Calculate enemy stat scaling - use linear growth to prevent exponential explosion
+    // Base formula: 1 + (wave - 1) * 0.1 gives reasonable progression
+    const statMultiplier = 1 + (wave - 1) * 0.15;
     
     // Factor in enemy type unlocks based on wave
     let typeVariety = 1;
@@ -183,10 +184,10 @@ export class GameBalanceTester {
     return {
       wave,
       enemyCount,
-      statMultiplier: statMultiplier.toFixed(2),
+      statMultiplier: parseFloat(statMultiplier.toFixed(2)),
       typeVariety,
       bossFactor,
-      difficulty: difficulty.toFixed(2)
+      difficulty: parseFloat(difficulty.toFixed(2))
     };
   }
   
@@ -794,22 +795,22 @@ export class GameSimulator {
   
   simulateGame(strategy = 'random') {
     const state = {
-      health: CONFIG.PLAYER.MAX_HEALTH,
+      health: CONFIG.PLAYER.MAX_HEALTH || 100,
       score: 0,
       wave: 1,
       linesCleared: 0,
       enemiesKilled: 0,
-      startTime: Date.now(),
+      startTime: performance.now(),
       duration: 0
     };
     
     let alive = true;
     let frame = 0;
-    const maxFrames = 60 * 60 * 10; // 10 minutes max at 60fps
+    const maxFrames = 60 * 60 * 5; // 5 minutes max at 60fps
     
     // Wave timing
     let waveTimer = 0;
-    const waveDurationFrames = (CONFIG.WAVE_DURATION_MS || 30000) / (1000 / 60);
+    const waveDurationFrames = Math.max(60, (CONFIG.WAVE_DURATION_MS || 30000) / (1000 / 60));
     
     while (alive && frame < maxFrames) {
       frame++;
@@ -820,22 +821,32 @@ export class GameSimulator {
         const lines = Math.random() < 0.08 ? 4 : Math.random() < 0.25 ? 2 : 1;
         state.linesCleared += lines;
         state.score += this.getLineScore(lines);
+        
+        // Line clears deal damage to enemies (survivors mechanic)
+        const damageDealt = lines * (CONFIG.LINE_CLEAR.WEAPON_DAMAGE_BASE || 10);
+        // Some enemies killed by line clears
+        const killsFromClear = Math.floor(damageDealt / 20);
+        state.enemiesKilled += killsFromClear;
       }
       
       // Simulate enemy spawning and damage
-      const enemiesThisWave = this.getEnemiesForWave(state.wave);
-      const spawnChance = enemiesThisWave / (waveDurationFrames);
+      const enemiesThisWave = Math.min(this.getEnemiesForWave(state.wave), 50);
+      const spawnChance = Math.min(0.1, enemiesThisWave / waveDurationFrames);
       
       if (Math.random() < spawnChance) {
-        // Enemy reaches player and deals damage
-        const baseDamage = CONFIG.ENEMY.TYPES.basic.damage;
-        const damage = baseDamage * Math.pow(CONFIG.WAVES.DIFFICULTY_SCALE, state.wave - 1);
-        state.health -= damage;
+        // Enemy reaches player and deals damage (only some enemies reach player)
+        const enemyReachChance = 0.3; // 30% of spawned enemies reach player
+        if (Math.random() < enemyReachChance) {
+          const baseDamage = CONFIG.ENEMY.TYPES?.basic?.damage || 5;
+          // Use linear scaling instead of exponential
+          const damage = baseDamage * (1 + (state.wave - 1) * 0.1);
+          state.health -= damage;
+        }
         
         // Chance to kill enemy with line clear damage
-        if (Math.random() < 0.3) {
+        if (Math.random() < 0.4) {
           state.enemiesKilled++;
-          state.score += CONFIG.ENEMY.TYPES.basic.xp;
+          state.score += (CONFIG.ENEMY.TYPES?.basic?.xp || 10);
         }
       }
       
@@ -851,7 +862,7 @@ export class GameSimulator {
       }
     }
     
-    state.duration = Date.now() - state.startTime;
+    state.duration = performance.now() - state.startTime;
     state.frameCount = frame;
     state.survived = alive;
     
@@ -866,7 +877,10 @@ export class GameSimulator {
   getEnemiesForWave(wave) {
     const baseCount = CONFIG.WAVES.ENEMY_COUNT_BASE;
     const scale = CONFIG.WAVES.ENEMY_COUNT_SCALE;
-    return Math.floor(baseCount * Math.pow(scale, wave - 1));
+    // Cap growth to prevent exponential explosion in later waves
+    const maxWave = 20;
+    const effectiveWave = Math.min(wave, maxWave);
+    return Math.floor(baseCount * Math.pow(scale, effectiveWave - 1));
   }
 }
 

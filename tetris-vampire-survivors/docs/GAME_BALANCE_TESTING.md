@@ -505,6 +505,81 @@ const results = await tester.runFullTestSuite({
 
 ---
 
+### BalanceTuner
+
+The `BalanceTuner` class provides interactive assistance for applying test recommendations to improve game balance.
+
+#### Constructor
+
+```javascript
+const tuner = new BalanceTuner();
+```
+
+#### Methods
+
+##### `suggestChanges(testResults)`
+
+Analyzes test results and generates configuration change suggestions.
+
+```javascript
+const suggestions = tuner.suggestChanges(fullTestResults);
+```
+
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `testResults` | Object | Full results from `GameBalanceTester.runFullTestSuite()` |
+
+**Returns:** Array of suggestion objects
+
+```javascript
+{
+  parameter: String,     // CONFIG parameter name
+  currentValue: Number|String,  // Current value
+  suggestedValue: Number|String, // Recommended value
+  reason: String         // Explanation
+}
+```
+
+**Example Suggestions:**
+| Test Result | Parameter | Suggested Change |
+|-------------|-----------|------------------|
+| `tetrisMultiplier < 1.5` | `SCORE_TETRIS` | Increase by 50% |
+| `totalDifficultyScaling < 5` | `ENEMIES_PER_WAVE_INCREASE` | Increase by 1 |
+| `logStateSpace > 80` | `AI.HIDDEN_LAYERS` | Increase to `[512, 256, 128]` |
+
+##### `applySuggestion(suggestion)`
+
+Applies a single suggestion to the current CONFIG (logs the change).
+
+```javascript
+tuner.applySuggestion(suggestions[0]);
+```
+
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `suggestion` | Object | Suggestion object from `suggestChanges()` |
+
+##### `getHistory()`
+
+Returns all applied tuning suggestions.
+
+```javascript
+const history = tuner.getHistory();
+// [{timestamp, parameter, currentValue, suggestedValue, reason}, ...]
+```
+
+##### `reset()`
+
+Restores CONFIG to original values.
+
+```javascript
+tuner.reset();
+```
+
+---
+
 ## Balance Analysis Algorithms
 
 ### Difficulty Curve Analysis

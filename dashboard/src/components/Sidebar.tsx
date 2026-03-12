@@ -173,28 +173,105 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
         {tasks?.length === 0 && (
           <p className="p-3 text-xs text-zinc-500">No tasks</p>
         )}
-        {tasks?.map((task: Task) => (
-          <button
-            key={task.id}
-            onClick={() => onSelectTask(task.id)}
-            className={`w-full text-left px-3 py-2 text-sm border-b border-zinc-800 hover:bg-zinc-800 transition-colors ${
-              selectedTask === task.id ? 'bg-zinc-800 border-l-2 border-l-emerald-500' : ''
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${stateColor(task.state)}`} />
-              <span className="truncate text-zinc-200">{task.title}</span>
-            </div>
-            <div className="flex items-center gap-2 mt-0.5 text-xs text-zinc-500">
-              <span className={`${stateColor(task.state).replace('bg-', 'text-')}`}>
-                {stateLabel(task.state)}
-              </span>
-              {task.agent && (
-                <span className="text-emerald-400/70">{task.agent}</span>
-              )}
-            </div>
-          </button>
-        ))}
+        {(() => {
+          if (!tasks) return null;
+          // Group: parent tasks (no parent_id) at top, sub-tasks nested underneath
+          const parentTasks = tasks.filter((t) => !t.parent_id);
+          const childrenByParent = new Map<string, Task[]>();
+          for (const t of tasks) {
+            if (t.parent_id) {
+              const children = childrenByParent.get(t.parent_id) ?? [];
+              children.push(t);
+              childrenByParent.set(t.parent_id, children);
+            }
+          }
+          // Fallback: tasks whose parent_id doesn't match any known task (orphans)
+          const parentIds = new Set(parentTasks.map((t) => t.id));
+          const orphans = tasks.filter((t) => t.parent_id && !parentIds.has(t.parent_id));
+
+          return (
+            <>
+              {parentTasks.map((parent) => {
+                const children = childrenByParent.get(parent.id) ?? [];
+                const isExpanded = selectedTask === parent.id || children.some((c) => c.id === selectedTask);
+                const hasChildren = children.length > 0;
+                return (
+                  <div key={parent.id}>
+                    <button
+                      onClick={() => onSelectTask(parent.id)}
+                      className={`w-full text-left px-3 py-2 text-sm border-b border-zinc-800 hover:bg-zinc-800 transition-colors ${
+                        selectedTask === parent.id ? 'bg-zinc-800 border-l-2 border-l-emerald-500' : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        {hasChildren && (
+                          <span className="text-zinc-500 text-xs flex-shrink-0">{isExpanded ? '\u25BC' : '\u25B6'}</span>
+                        )}
+                        <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${stateColor(parent.state)}`} />
+                        <span className="truncate text-zinc-200">{parent.title}</span>
+                      </div>
+                      <div className={`flex items-center gap-2 mt-0.5 text-xs text-zinc-500 ${hasChildren ? 'ml-5' : ''}`}>
+                        <span className={`${stateColor(parent.state).replace('bg-', 'text-')}`}>
+                          {stateLabel(parent.state)}
+                        </span>
+                        {hasChildren && (
+                          <span className="text-zinc-600">{children.length} sub-tasks</span>
+                        )}
+                        {parent.agent && (
+                          <span className="text-emerald-400/70">{parent.agent}</span>
+                        )}
+                      </div>
+                    </button>
+                    {isExpanded && children.map((child) => (
+                      <button
+                        key={child.id}
+                        onClick={() => onSelectTask(child.id)}
+                        className={`w-full text-left pl-8 pr-3 py-1.5 text-sm border-b border-zinc-800/50 hover:bg-zinc-800/50 transition-colors ${
+                          selectedTask === child.id ? 'bg-zinc-800 border-l-2 border-l-emerald-500' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className={`inline-block w-1.5 h-1.5 rounded-full flex-shrink-0 ${stateColor(child.state)}`} />
+                          <span className="truncate text-zinc-300 text-xs">{child.title}</span>
+                        </div>
+                        <div className="flex items-center gap-2 mt-0.5 text-xs text-zinc-600">
+                          <span className={`${stateColor(child.state).replace('bg-', 'text-')}`}>
+                            {stateLabel(child.state)}
+                          </span>
+                          {child.agent && (
+                            <span className="text-emerald-400/60">{child.agent}</span>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
+              {orphans.map((task) => (
+                <button
+                  key={task.id}
+                  onClick={() => onSelectTask(task.id)}
+                  className={`w-full text-left px-3 py-2 text-sm border-b border-zinc-800 hover:bg-zinc-800 transition-colors ${
+                    selectedTask === task.id ? 'bg-zinc-800 border-l-2 border-l-emerald-500' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${stateColor(task.state)}`} />
+                    <span className="truncate text-zinc-200">{task.title}</span>
+                  </div>
+                  <div className="flex items-center gap-2 mt-0.5 text-xs text-zinc-500">
+                    <span className={`${stateColor(task.state).replace('bg-', 'text-')}`}>
+                      {stateLabel(task.state)}
+                    </span>
+                    {task.agent && (
+                      <span className="text-emerald-400/70">{task.agent}</span>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </>
+          );
+        })()}
       </div>
 
       <div className="p-3 border-t border-zinc-700">
