@@ -31,11 +31,43 @@ pub trait GitMerger: Send + Sync {
 /// Default implementation using swx_git::ops::git().
 pub struct DefaultGitMerger;
 
+/// The ordered list of branch names to try when resolving the merge target.
+const TARGET_BRANCH_CANDIDATES: &[&str] = &["develop", "main", "master"];
+
+impl DefaultGitMerger {
+    /// Resolve the target branch by checking which branches actually exist in the repo.
+    /// Tries `develop`, then `main`, then `master`. Returns the first one that exists,
+    /// or an error if none do.
+    async fn resolve_target_branch(&self, repo: &std::path::Path) -> Result<String, MergeError> {
+        for candidate in TARGET_BRANCH_CANDIDATES {
+            if git(repo, &["rev-parse", "--verify", candidate]).await.is_ok() {
+                return Ok(candidate.to_string());
+            }
+        }
+        Err(MergeError::GitError(format!(
+            "no target branch found: none of {} exist in the repository",
+            TARGET_BRANCH_CANDIDATES.join(", ")
+        )))
+    }
+}
+
 #[async_trait::async_trait]
 impl GitMerger for DefaultGitMerger {
     async fn merge_squash(&self, branch: &str, target: &str) -> Result<String, MergeError> {
         let repo = std::env::current_dir()
             .map_err(|e| MergeError::GitError(format!("current_dir: {}", e)))?;
+
+        // Resolve the actual target branch — the caller may request "develop" but
+        // the repo might only have "main" or "master".
+        let resolved_target = self.resolve_target_branch(&repo).await?;
+        if resolved_target != target {
+            tracing::info!(
+                requested = %target,
+                resolved = %resolved_target,
+                "target branch not found, falling back"
+            );
+        }
+        let target = resolved_target.as_str();
 
         // Checkout target branch
         git(&repo, &["checkout", target])
