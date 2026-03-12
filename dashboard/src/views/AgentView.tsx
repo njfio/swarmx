@@ -529,14 +529,15 @@ export function AgentView() {
     queryFn: async () => {
       if (agentIds.length === 0) return [];
       const results = await Promise.allSettled(
-        agentIds.map((id) => api.getAgentMetrics(id)),
+        agentIds.map((id) => api.getAgentMetrics(id.replace(/^@/, ''))),
       );
       return results
         .filter((r): r is PromiseFulfilledResult<AgentMetrics> => r.status === 'fulfilled')
         .map((r) => r.value);
     },
-    refetchInterval: REFETCH_INTERVAL,
+    refetchInterval: 30_000, // less aggressive than main polling — metrics are slow-changing
     enabled: agentIds.length > 0,
+    retry: false,
   });
 
   // Build lookup maps
