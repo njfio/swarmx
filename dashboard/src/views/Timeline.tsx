@@ -1,16 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useEventStore, type SseEvent } from '../stores/events';
-
-// ── Types ──────────────────────────────────────────────────────────
-
-interface RichMessage {
-  id: string;
-  from_agent: string;
-  to_agent: string;
-  kind: string;
-  payload: Record<string, unknown>;
-  timestamp: string;
-}
+import { api, type RichMessage } from '../api/client';
 
 // ── State styles ───────────────────────────────────────────────────
 
@@ -309,15 +299,12 @@ function Pre({ text }: { text: string }) {
 
 // ── API ────────────────────────────────────────────────────────────
 
-function apiBase(): string {
-  if (window.location.port === '5173') return 'http://localhost:3000';
-  return '';
-}
-
 async function fetchMessages(taskId: string): Promise<RichMessage[]> {
-  const res = await fetch(`${apiBase()}/api/tasks/${taskId}/messages`);
-  if (!res.ok) return [];
-  return res.json();
+  try {
+    return await api.getTaskMessages(taskId);
+  } catch {
+    return [];
+  }
 }
 
 // ── Components ─────────────────────────────────────────────────────
@@ -348,16 +335,25 @@ function MessageRow({ msg }: { msg: RichMessage }) {
 function ExpandedTrace({ taskId }: { taskId: string }) {
   const [messages, setMessages] = useState<RichMessage[] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchMessages(taskId).then((msgs) => {
-      if (!cancelled) {
-        setMessages(msgs);
-        setLoading(false);
-      }
-    });
+    setError(null);
+    fetchMessages(taskId)
+      .then((msgs) => {
+        if (!cancelled) {
+          setMessages(msgs);
+          setLoading(false);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setError(String(e));
+          setLoading(false);
+        }
+      });
     return () => { cancelled = true; };
   }, [taskId]);
 
@@ -365,6 +361,14 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
     return (
       <div className="px-4 py-3 text-xs text-zinc-500 animate-pulse">
         Loading message trace...
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="px-4 py-3 text-xs text-red-400">
+        Failed to load messages: {error}
       </div>
     );
   }
@@ -393,10 +397,11 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
 export function Timeline({ taskId }: { taskId?: string | null }) {
   const allEvents = useEventStore((s) => s.events);
   const events = taskId ? allEvents.filter((e) => e.task_id === taskId) : allEvents;
-  const [expandedTask, setExpandedTask] = useState<string | null>(null);
+  // Track expanded row by unique index (not task_id, since multiple events share the same task)
+  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
-  const toggleExpand = useCallback((tid: string) => {
-    setExpandedTask((prev) => (prev === tid ? null : tid));
+  const toggleExpand = useCallback((index: number) => {
+    setExpandedIndex((prev) => (prev === index ? null : index));
   }, []);
 
   if (events.length === 0) {
@@ -407,6 +412,9 @@ export function Timeline({ taskId }: { taskId?: string | null }) {
     );
   }
 
+  // Reverse for display (newest first), but keep stable indices
+  const reversed = [...events].reverse();
+
   return (
     <div className="p-4 overflow-y-auto">
       <h2 className="text-lg font-semibold text-zinc-100 mb-3">
@@ -414,15 +422,15 @@ export function Timeline({ taskId }: { taskId?: string | null }) {
         {taskId && <span className="text-xs text-zinc-500 font-normal ml-2">filtered by task</span>}
       </h2>
       <div className="space-y-0">
-        {[...events].reverse().map((event: SseEvent, i: number) => {
+        {reversed.map((event: SseEvent, i: number) => {
           const style = getStyle(event.state);
           const desc = describeEvent(event);
-          const isExpanded = expandedTask === event.task_id;
+          const isExpanded = expandedIndex === i;
 
           return (
             <div key={`${event.timestamp}-${event.task_id}-${event.state}-${i}`}>
               <div
-                onClick={() => toggleExpand(event.task_id)}
+                onClick={() => toggleExpand(i)}
                 className={`flex items-start gap-2 py-1.5 px-2 text-sm border-b border-zinc-800/50 cursor-pointer rounded transition-colors ${
                   isExpanded ? 'bg-zinc-800/60' : 'hover:bg-zinc-800/30'
                 }`}

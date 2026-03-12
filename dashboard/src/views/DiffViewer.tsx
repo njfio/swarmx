@@ -22,9 +22,9 @@ export function DiffViewer({ taskId }: { taskId?: string | null }) {
     enabled: !!selectedTask,
   });
 
-  // Only show tasks that have branches
+  // Only show tasks that have branches (exclude initial/terminal states)
   const tasksWithBranch = tasks?.filter(
-    (t) => !['\"Created\"', '\"Cancelled\"'].includes(t.state)
+    (t) => !['created', 'cancelled'].includes(t.state)
   );
 
   return (

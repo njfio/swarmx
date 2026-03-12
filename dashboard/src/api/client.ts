@@ -69,6 +69,15 @@ export interface TaskReport {
   }>;
 }
 
+export interface RichMessage {
+  id: string;
+  from_agent: string;
+  to_agent: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  timestamp: string;
+}
+
 export interface TaskDiff {
   task_id: string;
   branch: string | null;
@@ -163,6 +172,7 @@ export const api = {
       body: JSON.stringify({ description, title, project_path: projectPath }),
     }),
   getTaskReport: (id: string) => fetchJson<TaskReport>(`/tasks/${id}/report`),
+  getTaskMessages: (id: string) => fetchJson<RichMessage[]>(`/tasks/${id}/messages`),
   vetoTask: (id: string, reason?: string) =>
     fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/veto`, {
       method: 'POST',
@@ -212,8 +222,25 @@ export const api = {
     }),
   getTaskDiff: (id: string) => fetchJson<TaskDiff>(`/tasks/${id}/diff`),
   getTaskGraph: () => fetchJson<TaskGraph>('/tasks/graph'),
-  searchMemory: (q: string) =>
-    fetchJson<BrowseResponse>(`/memory/search?q=${encodeURIComponent(q)}`),
+  searchMemory: async (q: string): Promise<BrowseResponse> => {
+    // Search endpoint returns a flat array; normalize to BrowseResponse shape
+    const results = await fetchJson<Array<{ id: string; task_id: string; agent_id: string; outcome: string; created_at: string; generalizable_lesson: string }>>(`/memory/search?q=${encodeURIComponent(q)}`);
+    const episodes: BrowseEpisode[] = results.map((r) => ({
+      ...r,
+      project_id: '',
+      what_worked: [],
+      what_failed: [],
+      root_cause: null,
+      strategy_for_next: null,
+      generalizable_lesson: r.generalizable_lesson || null,
+      tools_used: [],
+      skills_invoked: [],
+      tokens_used: 0,
+      duration_ms: 0,
+      consolidated: false,
+    }));
+    return { episodes, total: episodes.length, limit: episodes.length, offset: 0 };
+  },
   browseMemory: (params?: {
     agent_id?: string;
     project_id?: string;

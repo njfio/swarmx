@@ -102,12 +102,33 @@ struct TaskJson {
     updated_at: String,
 }
 
+/// Return a simple, human-readable state label (e.g. "created", "in_progress",
+/// "arbiter_hold") instead of a serialized JSON object.
+fn state_label(state: &TaskState) -> String {
+    match state {
+        TaskState::Created => "created".into(),
+        TaskState::Assigned => "assigned".into(),
+        TaskState::InProgress => "in_progress".into(),
+        TaskState::InReview => "in_review".into(),
+        TaskState::Approved => "approved".into(),
+        TaskState::Merged => "merged".into(),
+        TaskState::Verified => "verified".into(),
+        TaskState::Closed => "closed".into(),
+        TaskState::Blocked { .. } => "blocked".into(),
+        TaskState::Escalated { .. } => "escalated".into(),
+        TaskState::ArbiterHold { .. } => "arbiter_hold".into(),
+        TaskState::Cancelled => "cancelled".into(),
+        TaskState::Amending { attempt } => format!("amending_{}", attempt),
+        TaskState::Reverting => "reverting".into(),
+    }
+}
+
 fn task_to_json(task: &Task) -> TaskJson {
     TaskJson {
         id: task.id.to_string(),
         title: task.title.clone(),
         description: task.description.clone(),
-        state: serde_json::to_string(&task.state).unwrap_or_default(),
+        state: state_label(&task.state),
         agent: task.agent.map(|a| a.to_string()),
         parent_id: task.parent_id.map(|id| id.to_string()),
         tokens_used: task.tokens_used,
@@ -909,7 +930,7 @@ async fn task_graph(
         .map(|t| TaskGraphNode {
             id: t.id.to_string(),
             title: t.title.clone(),
-            state: format!("{:?}", t.state),
+            state: state_label(&t.state),
             agent: t.agent.map(|a| a.to_string()),
         })
         .collect();
