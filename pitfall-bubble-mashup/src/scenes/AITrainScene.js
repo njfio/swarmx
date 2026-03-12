@@ -284,7 +284,6 @@ export class AITrainScene extends Phaser.Scene {
         this.audioManager.playSFX('menuSelect');
         callback();
       });
-      .on('pointerdown', callback);
 
     bg.setData('active', active);
 
