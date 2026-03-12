@@ -774,11 +774,12 @@ impl Conductor {
                         format!("{}\n\n---\n\n# Sub-Task\n{}", parent_context, sub.description)
                     };
 
-                    let sub_task = swx_core::task::Task::new(
+                    let mut sub_task = swx_core::task::Task::new(
                         sub.description.clone(),
                         sub_description.clone(),
                         project_id,
                     );
+                    sub_task.parent_id = Some(task_id);
                     let sub_task_id = sub_task.id;
                     {
                         let store = self.store.lock().await;
