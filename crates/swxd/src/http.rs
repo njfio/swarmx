@@ -17,6 +17,7 @@ use tower_http::cors::CorsLayer;
 use swx_core::agent::AgentId;
 use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
+use chrono::Utc;
 use swx_core::task::{Task, TaskState};
 use swx_actors::streaming::StreamFanOut;
 use swx_llm::gateway::LlmGateway;
@@ -49,6 +50,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tasks/{id}/report", get(get_task_report))
         .route("/api/tasks/{id}/veto", post(veto_task))
         .route("/api/tasks/{id}/approve", post(approve_task))
+        .route("/api/tasks/{id}/pause", post(pause_task))
+        .route("/api/tasks/{id}/resume", post(resume_task))
+        .route("/api/tasks/{id}/feedback", post(send_feedback))
+        .route("/api/tasks/{id}/cancel", post(cancel_task))
         // Task Graph DAG (PRD §8.2)
         .route("/api/tasks/graph", get(task_graph))
         // Agents
@@ -132,6 +137,16 @@ struct ListTasksQuery {
 #[derive(Deserialize)]
 struct VetoRequest {
     reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FeedbackRequest {
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct ReassignRequest {
+    agent_id: String,
 }
 
 #[derive(Serialize)]
@@ -657,6 +672,169 @@ async fn approve_task(
     Ok(Json(AckJson {
         success: true,
         message: format!("task {task_id} approved"),
+    }))
+}
+
+// ── Task Intervention Endpoints ──────────────────────────────────────
+
+async fn pause_task(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AckJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let mut task = {
+        let store = state.store.lock().await;
+        store
+            .get_task(&task_id)
+            .map_err(|_| ApiError::not_found("task not found"))?
+    };
+
+    task.transition(TaskState::Blocked {
+        reason: "paused by user".into(),
+    })
+    .map_err(|_| ApiError::conflict(format!("cannot pause task in state {:?}", task.state)))?;
+
+    {
+        let store = state.store.lock().await;
+        store
+            .update_task(&task)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    }
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("task {task_id} paused"),
+    }))
+}
+
+async fn resume_task(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AckJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let mut task = {
+        let store = state.store.lock().await;
+        store
+            .get_task(&task_id)
+            .map_err(|_| ApiError::not_found("task not found"))?
+    };
+
+    task.transition(TaskState::Assigned)
+        .map_err(|_| ApiError::conflict(format!("cannot resume task in state {:?}", task.state)))?;
+
+    {
+        let store = state.store.lock().await;
+        store
+            .update_task(&task)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    }
+
+    // Re-dispatch to conductor
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        task.id,
+        MessagePayload::TaskAssign {
+            description: task.description.clone(),
+            worktree_path: None,
+        },
+    );
+    let _ = state.conductor_tx.send(msg).await;
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("task {task_id} resumed"),
+    }))
+}
+
+async fn send_feedback(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<FeedbackRequest>,
+) -> Result<Json<AckJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let mut task = {
+        let store = state.store.lock().await;
+        store
+            .get_task(&task_id)
+            .map_err(|_| ApiError::not_found("task not found"))?
+    };
+
+    // Append human feedback to task description
+    task.description
+        .push_str(&format!("\n\n[HUMAN FEEDBACK]: {}", req.message));
+    task.updated_at = chrono::Utc::now();
+
+    {
+        let store = state.store.lock().await;
+        store
+            .update_task(&task)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    }
+
+    // If task is in an active state, re-dispatch to conductor so the agent
+    // picks up the feedback on the next iteration.
+    let should_redispatch = matches!(
+        &task.state,
+        TaskState::InProgress
+            | TaskState::Assigned
+            | TaskState::Amending { .. }
+    );
+
+    if should_redispatch {
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::TaskAssign,
+            task.id,
+            MessagePayload::TaskAssign {
+                description: task.description.clone(),
+                worktree_path: None,
+            },
+        );
+        let _ = state.conductor_tx.send(msg).await;
+    }
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("feedback sent to task {task_id}"),
+    }))
+}
+
+async fn cancel_task(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AckJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let mut task = {
+        let store = state.store.lock().await;
+        store
+            .get_task(&task_id)
+            .map_err(|_| ApiError::not_found("task not found"))?
+    };
+
+    task.transition(TaskState::Cancelled)
+        .map_err(|_| ApiError::conflict(format!("cannot cancel task in state {:?}", task.state)))?;
+
+    {
+        let store = state.store.lock().await;
+        store
+            .update_task(&task)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    }
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("task {task_id} cancelled"),
     }))
 }
 
