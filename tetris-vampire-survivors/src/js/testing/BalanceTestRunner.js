@@ -152,6 +152,21 @@ export function generateReport(results) {
 /**
  * Interactive balance tuning helper
  */
+/**
+ * BalanceTuner
+ * Interactive helper for applying balance test recommendations to game configuration.
+ * 
+ * This class analyzes test results and generates specific CONFIG parameter changes
+ * to address identified balance issues. It maintains a history of applied changes
+ * and supports resetting to original values.
+ * 
+ * @example
+ * const tuner = new BalanceTuner();
+ * const suggestions = tuner.suggestChanges(testResults);
+ * tuner.applySuggestion(suggestions[0]);
+ * // Later, reset if needed:
+ * tuner.reset();
+ */
 export class BalanceTuner {
   constructor() {
     this.originalConfig = { ...CONFIG };
@@ -159,7 +174,17 @@ export class BalanceTuner {
   }
   
   /**
-   * Suggest config changes based on test results
+   * Analyze test results and generate configuration change suggestions.
+   * 
+   * Examines each test result category and proposes specific parameter
+   * adjustments to address balance issues.
+   * 
+   * @param {Object} testResults - Full test suite results from GameBalanceTester.runFullTestSuite()
+   * @returns {Array<Object>} Array of suggestion objects containing:
+   *   - parameter: CONFIG parameter name to adjust
+   *   - currentValue: Current value in CONFIG
+   *   - suggestedValue: Recommended new value
+   *   - reason: Human-readable explanation
    */
   suggestChanges(testResults) {
     const suggestions = [];
