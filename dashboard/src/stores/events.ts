@@ -82,7 +82,6 @@ export async function connectSSE() {
   // Load persisted history before opening the live stream
   await loadHistory();
 
-  const store = useEventStore.getState();
   const url = sseUrl();
   console.log('[SSE] connecting to', url);
 

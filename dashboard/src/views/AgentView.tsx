@@ -410,6 +410,7 @@ function AgentCard({
   recentEvents,
   isExpanded,
   onToggle,
+  isHighlighted,
 }: {
   agent: Agent;
   metrics: AgentMetrics | undefined;
@@ -418,6 +419,7 @@ function AgentCard({
   recentEvents: HistoryEvent[];
   isExpanded: boolean;
   onToggle: () => void;
+  isHighlighted?: boolean;
 }) {
   const poolMeta = POOL_META[agent.pool] ?? FALLBACK_POOL_META;
   const isBusy = !!currentTask;
@@ -425,9 +427,11 @@ function AgentCard({
   return (
     <div
       className={`p-3 rounded-lg border transition-all duration-200 cursor-pointer ${poolMeta.bg} ${poolMeta.border} ${
-        isExpanded
-          ? `ring-1 ${poolMeta.ring}`
-          : poolMeta.hoverBorder
+        isHighlighted
+          ? 'ring-2 ring-blue-400 border-blue-400 shadow-lg shadow-blue-500/20'
+          : isExpanded
+            ? `ring-1 ${poolMeta.ring}`
+            : poolMeta.hoverBorder
       }`}
       onClick={onToggle}
     >
@@ -498,7 +502,7 @@ function AgentCard({
 // Main AgentView
 // ---------------------------------------------------------------------------
 
-export function AgentView() {
+export function AgentView({ taskId }: { taskId?: string | null }) {
   const [expandedAgent, setExpandedAgent] = useState<string | null>(null);
 
   // Fetch agents, tasks, and event history on an auto-refresh loop
@@ -597,6 +601,13 @@ export function AgentView() {
 
   const busyAgents = useMemo(() => new Set(agentTaskMap.keys()), [agentTaskMap]);
 
+  // Find the agent assigned to the selected task
+  const selectedTaskAgent = useMemo(() => {
+    if (!taskId || !tasks) return null;
+    const task = tasks.find((t) => t.id === taskId);
+    return task?.agent?.replace(/^@/, '') ?? null;
+  }, [taskId, tasks]);
+
   // Group agents by pool, preserving POOL_ORDER
   const grouped = useMemo(() => {
     const groups: Array<{ pool: string; agents: Agent[] }> = [];
@@ -640,7 +651,10 @@ export function AgentView() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold text-zinc-100">Agents</h2>
+          <h2 className="text-lg font-semibold text-zinc-100">
+            Agents
+            {selectedTaskAgent && <span className="text-xs text-zinc-500 font-normal ml-2">highlighting @{selectedTaskAgent}</span>}
+          </h2>
           <p className="text-xs text-zinc-500 mt-0.5">
             {totalBusy} of {totalAgents} agents active &middot; auto-refreshing every 5s
           </p>
@@ -694,6 +708,7 @@ export function AgentView() {
                   recentEvents={agentEventsMap.get(agent.agent_id) ?? []}
                   isExpanded={expandedAgent === agent.agent_id}
                   onToggle={() => toggleAgent(agent.agent_id)}
+                  isHighlighted={selectedTaskAgent === agent.agent_id}
                 />
               ))}
             </div>

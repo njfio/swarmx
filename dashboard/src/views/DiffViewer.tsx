@@ -1,10 +1,15 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { Task } from '../api/client';
 
-export function DiffViewer() {
-  const [selectedTask, setSelectedTask] = useState<string | null>(null);
+export function DiffViewer({ taskId }: { taskId?: string | null }) {
+  const [selectedTask, setSelectedTask] = useState<string | null>(taskId ?? null);
+
+  // Sync with parent-selected task
+  useEffect(() => {
+    if (taskId) setSelectedTask(taskId);
+  }, [taskId]);
 
   const { data: tasks } = useQuery({
     queryKey: ['tasks'],
