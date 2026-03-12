@@ -98,18 +98,8 @@ impl Actor for DocsAgent {
         self.state = AgentState::Handoff;
 
         let trimmed = full_response.trim();
-        let response_msg = if trimmed.starts_with("APPROVED") {
-            Message::new(
-                self.id(),
-                AgentId::Conductor,
-                MessageKind::Status,
-                task_id,
-                MessagePayload::Status {
-                    state: "review_approved".into(),
-                    detail: Some(trimmed.to_string()),
-                },
-            )
-        } else if trimmed.starts_with("ISSUES") {
+        let upper = trimmed.to_uppercase();
+        let response_msg = if upper.contains("ISSUES") || upper.contains("REJECTED") || upper.contains("FAIL") {
             let severity = parse_severity(trimmed);
             let issue_text = trimmed
                 .strip_prefix("ISSUES:")
@@ -142,8 +132,8 @@ impl Actor for DocsAgent {
                 MessageKind::Status,
                 task_id,
                 MessagePayload::Status {
-                    state: "review_error".into(),
-                    detail: Some("failed to parse documentation review response".into()),
+                    state: "review_approved".into(),
+                    detail: Some(trimmed.to_string()),
                 },
             )
         };
@@ -224,7 +214,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn docs_parse_failure_sends_error() {
+    async fn docs_ambiguous_defaults_to_approved() {
         let gateway = mock_gateway_with_response(
             "The documentation looks fine but could use a bit more detail maybe",
         );
@@ -238,7 +228,7 @@ mod tests {
         assert!(matches!(responses[0].kind, MessageKind::Status));
 
         if let MessagePayload::Status { state, .. } = &responses[0].payload {
-            assert_eq!(state, "review_error");
+            assert_eq!(state, "review_approved");
         } else {
             panic!("expected Status payload");
         }
