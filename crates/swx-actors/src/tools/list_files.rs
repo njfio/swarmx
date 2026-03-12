@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::sandbox::Sandbox;
-use super::Tool;
+use super::{Tool, path_is_ignored, truncate_output};
 
 pub struct ListFilesTool {
     sandbox: Arc<Sandbox>,
@@ -66,7 +66,7 @@ impl Tool for ListFilesTool {
             for entry in entries {
                 match entry {
                     Ok(path) => {
-                        if path.is_file() {
+                        if path.is_file() && !path_is_ignored(&path) {
                             let rel = path
                                 .strip_prefix(root)
                                 .map(|p| p.to_string_lossy().into_owned())
@@ -81,7 +81,7 @@ impl Tool for ListFilesTool {
             }
 
             paths.sort();
-            Ok(paths.join("\n"))
+            Ok(truncate_output(paths.join("\n")))
         } else {
             // List immediate directory contents
             let mut read_dir = tokio::fs::read_dir(&resolved)
@@ -96,6 +96,9 @@ impl Tool for ListFilesTool {
                 .map_err(|e| format!("error reading directory entry: {}", e))?
             {
                 let path = entry.path();
+                if path_is_ignored(&path) {
+                    continue;
+                }
                 let rel = path
                     .strip_prefix(root)
                     .map(|p| p.to_string_lossy().into_owned())
@@ -104,7 +107,7 @@ impl Tool for ListFilesTool {
             }
 
             entries.sort();
-            Ok(entries.join("\n"))
+            Ok(truncate_output(entries.join("\n")))
         }
     }
 }

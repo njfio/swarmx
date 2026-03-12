@@ -120,6 +120,26 @@ export interface BrowseResponse {
   offset: number;
 }
 
+export interface AgentMetrics {
+  agent_id: string;
+  tasks_completed: number;
+  tasks_in_progress: number;
+  tasks_failed: number;
+  total_tasks: number;
+  tokens_used: number;
+  avg_tokens_per_task: number;
+  success_rate: number;
+}
+
+export interface HistoryEvent {
+  agent_id: string;
+  to?: string;
+  state: string;
+  detail?: string;
+  task_id: string;
+  timestamp: string;
+}
+
 export const api = {
   health: () => fetchJson<Health>('/health'),
   listTasks: (state?: string) => {
@@ -143,6 +163,9 @@ export const api = {
       method: 'POST',
     }),
   listAgents: () => fetchJson<Agent[]>('/agents'),
+  getAgentMetrics: (id: string) => fetchJson<AgentMetrics>(`/agents/${id}/metrics`),
+  getEventHistory: (limit = 200) =>
+    fetchJson<HistoryEvent[]>(`/events/history?limit=${limit}`),
   listSkills: () => fetchJson<Skill[]>('/skills'),
   listEvolutions: (status?: string) => {
     const params = status ? `?status=${encodeURIComponent(status)}` : '';
@@ -152,8 +175,18 @@ export const api = {
     fetchJson<{ success: boolean; message: string }>(`/evolutions/${id}/approve`, {
       method: 'POST',
     }),
+  rejectEvolution: (id: string) =>
+    fetchJson<{ success: boolean; message: string }>(`/evolutions/${id}/reject`, {
+      method: 'POST',
+    }),
+  rollbackEvolution: (id: string) =>
+    fetchJson<{ success: boolean; message: string }>(`/evolutions/${id}/rollback`, {
+      method: 'POST',
+    }),
   getTaskDiff: (id: string) => fetchJson<TaskDiff>(`/tasks/${id}/diff`),
   getTaskGraph: () => fetchJson<TaskGraph>('/tasks/graph'),
+  searchMemory: (q: string) =>
+    fetchJson<BrowseResponse>(`/memory/search?q=${encodeURIComponent(q)}`),
   browseMemory: (params?: {
     agent_id?: string;
     project_id?: string;

@@ -1,6 +1,4 @@
 use serde::Serialize;
-use swx_core::agent::AgentId;
-use swx_core::id::TaskId;
 use tokio::sync::broadcast;
 
 /// A live streaming event from agent execution, broadcast to CLI/dashboard/SSE.

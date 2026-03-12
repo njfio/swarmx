@@ -61,6 +61,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/evolutions/{id}/approve", post(approve_evolution))
         // SSE
         .route("/api/events", get(sse_events))
+        .route("/api/events/history", get(events_history))
         .route("/api/events/task/{id}", get(sse_task_events))
         // WebSocket terminal (PRD §8.2)
         .route("/ws/terminal", get(ws_terminal_all))
@@ -442,24 +443,59 @@ async fn get_task_diff(
         }
     };
 
-    // Determine repository root (current working directory or project root)
+    // Determine repository root and worktree path
     let repo_root = std::env::current_dir()
         .map_err(|e| ApiError::internal(format!("cannot determine cwd: {e}")))?;
+    let worktree_dir = repo_root.join(".worktrees").join(task_id.to_string());
 
-    // Compute diff against default branch
-    let diff = swx_git::ops::diff_branch(&repo_root, &branch)
+    // Try committed diff first (branch vs merge-base)
+    let mut diff = swx_git::ops::diff_branch(&repo_root, &branch)
         .await
         .unwrap_or_default();
 
-    let stat = swx_git::ops::diff_branch_stat(&repo_root, &branch)
+    let mut stat = swx_git::ops::diff_branch_stat(&repo_root, &branch)
         .await
         .unwrap_or_default();
 
-    // Count files changed from the stat output (each file line ends with | ...)
-    let files_changed = stat
-        .lines()
-        .filter(|line| line.contains('|'))
-        .count();
+    // If no committed diff, check for uncommitted changes in the worktree
+    if diff.is_empty() && worktree_dir.exists() {
+        // Show all changes: staged + unstaged + untracked
+        let uncommitted = swx_git::ops::git(&worktree_dir, &["diff", "HEAD"])
+            .await
+            .unwrap_or_default();
+        let untracked = swx_git::ops::git(&worktree_dir, &["ls-files", "--others", "--exclude-standard"])
+            .await
+            .unwrap_or_default();
+
+        if !uncommitted.is_empty() || !untracked.is_empty() {
+            let mut parts = Vec::new();
+            if !uncommitted.is_empty() {
+                parts.push(uncommitted);
+            }
+            // Show untracked files as pseudo-diff
+            for file in untracked.lines().filter(|l| !l.is_empty()) {
+                let file_path = worktree_dir.join(file);
+                if let Ok(content) = std::fs::read_to_string(&file_path) {
+                    let lines: Vec<String> = content.lines().map(|l| format!("+{}", l)).collect();
+                    parts.push(format!(
+                        "diff --git a/{f} b/{f}\nnew file mode 100644\n--- /dev/null\n+++ b/{f}\n@@ -0,0 +1,{n} @@\n{body}",
+                        f = file,
+                        n = lines.len(),
+                        body = lines.join("\n"),
+                    ));
+                }
+            }
+            diff = parts.join("\n");
+            stat = format!("(uncommitted changes in worktree)");
+        }
+    }
+
+    // Count files changed from diff output
+    let files_changed = if stat.contains("uncommitted") {
+        diff.lines().filter(|l| l.starts_with("diff --git")).count()
+    } else {
+        stat.lines().filter(|line| line.contains('|')).count()
+    };
 
     Ok(Json(DiffJson {
         task_id: id,
@@ -895,6 +931,32 @@ async fn approve_evolution(
     }))
 }
 
+// ── Event history endpoint ───────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct EventHistoryQuery {
+    task_id: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn events_history(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<EventHistoryQuery>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let limit = params.limit.unwrap_or(200);
+    let store = state.store.lock().await;
+    let events = store
+        .get_recent_status_events(params.task_id.as_deref(), limit)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let json_events: Vec<serde_json::Value> = events
+        .into_iter()
+        .map(|ev| ev.data)
+        .collect();
+
+    Ok(Json(json_events))
+}
+
 // ── SSE endpoints ───────────────────────────────────────────────────
 
 async fn sse_events(
@@ -904,9 +966,31 @@ async fn sse_events(
 
     let stream = async_stream::stream! {
         while let Ok(msg) = rx.recv().await {
+            // Build a rich event with state, detail, from, and to fields
+            let (state_str, detail) = match &msg.payload {
+                MessagePayload::Status { state, detail } => (state.clone(), detail.clone()),
+                MessagePayload::TaskAssign { description, .. } => {
+                    let summary: String = description.chars().take(80).collect();
+                    (format!("task_assigned_to_{}", msg.to), Some(summary))
+                }
+                MessagePayload::Handoff(h) => {
+                    let summary: String = h.summary.chars().take(120).collect();
+                    ("handoff".to_string(), Some(summary))
+                }
+                MessagePayload::Feedback(f) => {
+                    let summary: String = f.description.chars().take(120).collect();
+                    ("feedback".to_string(), Some(summary))
+                }
+                MessagePayload::ReviewRequest { .. } => {
+                    ("review_dispatched".to_string(), Some(format!("sent to @{}", msg.to)))
+                }
+                _ => (format!("{:?}", msg.kind), None),
+            };
             let data = serde_json::json!({
                 "agent_id": msg.from.to_string(),
-                "state": format!("{:?}", msg.kind),
+                "to": msg.to.to_string(),
+                "state": state_str,
+                "detail": detail,
                 "task_id": msg.task_ref.to_string(),
                 "timestamp": msg.timestamp.to_rfc3339(),
             });
@@ -916,7 +1000,11 @@ async fn sse_events(
         }
     };
 
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(std::time::Duration::from_secs(5))
+            .text("ping")
+    )
 }
 
 async fn sse_task_events(
@@ -929,9 +1017,13 @@ async fn sse_task_events(
     let stream = async_stream::stream! {
         while let Ok(msg) = rx.recv().await {
             if msg.task_ref.to_string() == task_id {
+                let state_str = match &msg.payload {
+                    MessagePayload::Status { state, .. } => state.clone(),
+                    _ => format!("{:?}", msg.kind),
+                };
                 let data = serde_json::json!({
                     "agent_id": msg.from.to_string(),
-                    "state": format!("{:?}", msg.kind),
+                    "state": state_str,
                     "task_id": msg.task_ref.to_string(),
                     "timestamp": msg.timestamp.to_rfc3339(),
                 });

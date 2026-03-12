@@ -17,6 +17,54 @@ pub mod command;
 pub mod git;
 pub mod runner;
 
+/// Directories that should always be skipped when listing or searching files.
+/// These are large generated/vendored dirs that blow up LLM context.
+pub const IGNORED_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    ".git",
+    ".worktrees",
+    "dist",
+    "build",
+    ".next",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".tox",
+    "vendor",
+    ".cargo",
+];
+
+/// Max bytes of tool output before truncation (200KB — leaves room in 8MB context).
+pub const MAX_TOOL_OUTPUT_BYTES: usize = 200_000;
+
+/// Check if a path component matches an ignored directory.
+pub fn path_is_ignored(path: &std::path::Path) -> bool {
+    path.components().any(|c| {
+        if let std::path::Component::Normal(s) = c {
+            IGNORED_DIRS.contains(&s.to_str().unwrap_or(""))
+        } else {
+            false
+        }
+    })
+}
+
+/// Truncate tool output if it exceeds the max size, appending a warning.
+pub fn truncate_output(output: String) -> String {
+    if output.len() <= MAX_TOOL_OUTPUT_BYTES {
+        return output;
+    }
+    let truncated = &output[..MAX_TOOL_OUTPUT_BYTES];
+    // Find last newline to avoid cutting mid-line
+    let cut = truncated.rfind('\n').unwrap_or(MAX_TOOL_OUTPUT_BYTES);
+    format!(
+        "{}\n\n... [OUTPUT TRUNCATED — {} bytes total, showing first {}. Use a more specific path or glob to narrow results.]",
+        &output[..cut],
+        output.len(),
+        cut
+    )
+}
+
 /// Trait for all agent tools. Tools return Ok(content) on success or Err(message) on failure.
 #[async_trait]
 pub trait Tool: Send + Sync {

@@ -3,6 +3,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use swx_core::agent::AgentId;
 use swx_core::id::TaskId;
+use swx_core::message::{Message, MessagePayload};
 
 use crate::db::{Store, StoreResult};
 
@@ -56,6 +57,83 @@ impl Store {
         })?
         .filter_map(|r| r.ok())
         .collect();
+        Ok(events)
+    }
+
+    /// Persist a Status message into the events table for dashboard history.
+    /// Uses the FK-free `events` table so it works even if the task hasn't been
+    /// inserted into `tasks` yet.
+    pub fn insert_event_message(&self, msg: &Message) -> StoreResult<i64> {
+        let state_str = match &msg.payload {
+            MessagePayload::Status { state, .. } => state.clone(),
+            _ => format!("{:?}", msg.kind),
+        };
+        let detail = match &msg.payload {
+            MessagePayload::Status { detail, .. } => detail.clone(),
+            _ => None,
+        };
+        let data = serde_json::json!({
+            "agent_id": msg.from.to_string(),
+            "state": state_str,
+            "task_id": msg.task_ref.to_string(),
+            "timestamp": msg.timestamp.to_rfc3339(),
+            "detail": detail,
+        });
+        self.conn.execute(
+            "INSERT INTO events (timestamp, kind, task_id, agent_id, data)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                msg.timestamp.to_rfc3339(),
+                "state_change",
+                msg.task_ref.to_string(),
+                msg.from.to_string(),
+                serde_json::to_string(&data)?,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Load recent state_change events for the dashboard history endpoint.
+    /// Returns events in chronological order (oldest first).
+    /// Optionally filters by task_id.
+    pub fn get_recent_status_events(
+        &self,
+        task_id: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<Event>> {
+        let (sql, params_vec): (&str, Vec<Box<dyn rusqlite::types::ToSql>>) = if let Some(tid) = task_id {
+            (
+                "SELECT id, timestamp, kind, task_id, agent_id, data
+                 FROM events WHERE kind = 'state_change' AND task_id = ?1
+                 ORDER BY id DESC LIMIT ?2",
+                vec![Box::new(tid.to_string()), Box::new(limit as i64)],
+            )
+        } else {
+            (
+                "SELECT id, timestamp, kind, task_id, agent_id, data
+                 FROM events WHERE kind = 'state_change'
+                 ORDER BY id DESC LIMIT ?1",
+                vec![Box::new(limit as i64)],
+            )
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let params_refs: Vec<&dyn rusqlite::types::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+        let events: Vec<Event> = stmt
+            .query_map(params_refs.as_slice(), |row| {
+                Ok(Event {
+                    id: row.get(0)?,
+                    timestamp: row.get(1)?,
+                    kind: row.get(2)?,
+                    task_id: row.get(3)?,
+                    agent_id: row.get(4)?,
+                    data: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        // Reverse so oldest is first (chronological order for the dashboard)
+        let mut events = events;
+        events.reverse();
         Ok(events)
     }
 }

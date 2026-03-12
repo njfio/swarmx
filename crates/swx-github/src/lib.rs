@@ -2,6 +2,8 @@
 //!
 //! Optional feature, enabled via `github_integration = true` in `.swx/project.toml`.
 
+#![allow(dead_code)]
+
 mod client;
 mod pr;
 mod issues;
