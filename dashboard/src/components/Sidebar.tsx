@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Task, type Agent } from '../api/client';
 
 const STATE_COLORS: Record<string, string> = {
@@ -53,6 +54,12 @@ interface SidebarProps {
 }
 
 export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
+  const queryClient = useQueryClient();
+  const [showCreate, setShowCreate] = useState(false);
+  const [newTaskDesc, setNewTaskDesc] = useState('');
+  const [selectedProject, setSelectedProject] = useState('');
+  const [creating, setCreating] = useState(false);
+
   const { data: tasks } = useQuery({
     queryKey: ['tasks'],
     queryFn: () => api.listTasks(),
@@ -63,6 +70,25 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
     queryFn: api.listAgents,
     refetchInterval: 5000,
   });
+  const { data: projects } = useQuery({
+    queryKey: ['projects'],
+    queryFn: api.listProjects,
+  });
+
+  const handleCreateTask = async () => {
+    if (!newTaskDesc.trim()) return;
+    setCreating(true);
+    try {
+      await api.createTask(newTaskDesc, undefined, selectedProject || undefined);
+      setNewTaskDesc('');
+      setShowCreate(false);
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    } catch (e) {
+      console.error('Failed to create task:', e);
+    } finally {
+      setCreating(false);
+    }
+  };
 
   // Build map of which agents are busy on which tasks
   const agentTasks = new Map<string, string>();
@@ -80,9 +106,69 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
 
   return (
     <aside className="w-64 bg-zinc-900 border-r border-zinc-700 overflow-y-auto flex flex-col">
-      <div className="p-3 border-b border-zinc-700">
+      <div className="p-3 border-b border-zinc-700 flex items-center justify-between">
         <h2 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Tasks</h2>
+        <button
+          onClick={() => setShowCreate(!showCreate)}
+          className="text-emerald-400 hover:text-emerald-300 text-lg leading-none"
+          title="New task"
+        >
+          +
+        </button>
       </div>
+
+      {showCreate && (
+        <div className="p-3 border-b border-zinc-700 space-y-2">
+          <textarea
+            value={newTaskDesc}
+            onChange={(e) => setNewTaskDesc(e.target.value)}
+            placeholder="Describe the task..."
+            className="w-full bg-zinc-800 border border-zinc-600 rounded px-2 py-1.5 text-sm text-zinc-200 placeholder-zinc-500 resize-none focus:outline-none focus:border-emerald-500"
+            rows={3}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleCreateTask();
+            }}
+          />
+          {projects && projects.length > 0 ? (
+            <select
+              value={selectedProject}
+              onChange={(e) => setSelectedProject(e.target.value)}
+              className="w-full bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-sm text-zinc-200 focus:outline-none focus:border-emerald-500"
+            >
+              <option value="">Project (daemon default)</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.root_path}>
+                  {p.name} — {p.root_path}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="text"
+              value={selectedProject}
+              onChange={(e) => setSelectedProject(e.target.value)}
+              placeholder="Project path (optional)"
+              className="w-full bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+            />
+          )}
+          <div className="flex gap-2">
+            <button
+              onClick={handleCreateTask}
+              disabled={!newTaskDesc.trim() || creating}
+              className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:bg-zinc-700 disabled:text-zinc-500 text-white text-xs py-1.5 rounded transition-colors"
+            >
+              {creating ? 'Creating...' : 'Create Task'}
+            </button>
+            <button
+              onClick={() => { setShowCreate(false); setNewTaskDesc(''); }}
+              className="px-2 text-zinc-500 hover:text-zinc-300 text-xs"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto">
         {tasks?.length === 0 && (
           <p className="p-3 text-xs text-zinc-500">No tasks</p>

@@ -140,8 +140,17 @@ export interface HistoryEvent {
   timestamp: string;
 }
 
+export interface Project {
+  id: string;
+  name: string;
+  root_path: string;
+  languages: string[];
+  created_at: string;
+}
+
 export const api = {
   health: () => fetchJson<Health>('/health'),
+  listProjects: () => fetchJson<Project[]>('/projects'),
   listTasks: (state?: string) => {
     const params = state ? `?state=${encodeURIComponent(state)}` : '';
     return fetchJson<Task[]>(`/tasks${params}`);
