@@ -58,11 +58,11 @@ function App() {
           {/* Content area */}
           <div className="flex flex-1 overflow-hidden">
             <div className="flex-1 overflow-y-auto">
-              {activeTab === 'timeline' && <Timeline />}
-              {activeTab === 'agents' && <AgentView />}
-              {activeTab === 'graph' && <TaskGraphView />}
-              {activeTab === 'diff' && <DiffViewer />}
-              {activeTab === 'memory' && <MemoryBrowser />}
+              {activeTab === 'timeline' && <Timeline taskId={selectedTask} />}
+              {activeTab === 'agents' && <AgentView taskId={selectedTask} />}
+              {activeTab === 'graph' && <TaskGraphView taskId={selectedTask} />}
+              {activeTab === 'diff' && <DiffViewer taskId={selectedTask} />}
+              {activeTab === 'memory' && <MemoryBrowser taskId={selectedTask} />}
               {activeTab === 'skills' && <SkillsView />}
               {activeTab === 'evolutions' && <EvolutionView />}
             </div>

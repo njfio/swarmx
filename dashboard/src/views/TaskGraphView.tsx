@@ -818,9 +818,14 @@ function DagGraphView({
 
 // ── Main Export ──────────────────────────────────────────────────────────────
 
-export function TaskGraphView() {
+export function TaskGraphView({ taskId }: { taskId?: string | null }) {
   const [viewMode, setViewMode] = useState<'pipeline' | 'graph'>('pipeline');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(taskId ?? null);
+
+  // Sync with parent-selected task
+  useEffect(() => {
+    if (taskId) setSelectedId(taskId);
+  }, [taskId]);
 
   const { data: graph, isLoading: graphLoading } = useQuery({
     queryKey: ['task-graph'],

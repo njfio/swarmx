@@ -541,7 +541,7 @@ function EmptyState({ hasFilters }: { hasFilters: boolean }) {
 
 // ── Main Component ─────────────────────────────────────────────────────
 
-export function MemoryBrowser() {
+export function MemoryBrowser({ taskId }: { taskId?: string | null }) {
   const [agentFilter, setAgentFilter] = useState('');
   const [projectFilter, setProjectFilter] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState('');
@@ -553,7 +553,7 @@ export function MemoryBrowser() {
   const pageSize = 20;
 
   // Debounce search input
-  const searchTimer = useRef<ReturnType<typeof setTimeout>>();
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     clearTimeout(searchTimer.current);
     searchTimer.current = setTimeout(() => {
@@ -610,8 +610,9 @@ export function MemoryBrowser() {
   });
 
   const activeQuery = isSearchMode ? searchQueryResult : browseQuery;
-  const episodes = activeQuery.data?.episodes || [];
-  const total = activeQuery.data?.total || 0;
+  const allEpisodes = activeQuery.data?.episodes || [];
+  const episodes = taskId ? allEpisodes.filter((ep) => ep.task_id === taskId) : allEpisodes;
+  const total = taskId ? episodes.length : (activeQuery.data?.total || 0);
   const isLoading = activeQuery.isLoading;
   const totalPages = Math.ceil(total / pageSize);
 
@@ -640,6 +641,7 @@ export function MemoryBrowser() {
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-lg font-semibold text-zinc-100">
           Memory Browser
+          {taskId && <span className="text-xs text-zinc-500 font-normal ml-2">filtered by task</span>}
         </h2>
         <div className="flex items-center gap-2">
           {/* View mode toggle */}

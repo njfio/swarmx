@@ -62,20 +62,24 @@ function describeEvent(event: SseEvent): string {
   }
 }
 
-export function Timeline() {
-  const events = useEventStore((s) => s.events);
+export function Timeline({ taskId }: { taskId?: string | null }) {
+  const allEvents = useEventStore((s) => s.events);
+  const events = taskId ? allEvents.filter((e) => e.task_id === taskId) : allEvents;
 
   if (events.length === 0) {
     return (
       <div className="p-4 text-zinc-500">
-        No events yet. Events will appear here when tasks are running.
+        {taskId ? 'No events for this task yet.' : 'No events yet. Events will appear here when tasks are running.'}
       </div>
     );
   }
 
   return (
     <div className="p-4 overflow-y-auto">
-      <h2 className="text-lg font-semibold text-zinc-100 mb-3">Event Timeline</h2>
+      <h2 className="text-lg font-semibold text-zinc-100 mb-3">
+        Event Timeline
+        {taskId && <span className="text-xs text-zinc-500 font-normal ml-2">filtered by task</span>}
+      </h2>
       <div className="space-y-0.5">
         {[...events].reverse().map((event: SseEvent, i: number) => {
           const style = getStyle(event.state);
