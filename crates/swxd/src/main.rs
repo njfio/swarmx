@@ -30,6 +30,7 @@ use swx_actors::agents::merger::MergerAgent;
 use swx_actors::conductor::Conductor;
 use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
+use swx_actors::recovery;
 use swx_core::agent::AgentId;
 use swx_core::config::{ConductorConfig, ProjectFile};
 use swx_core::id::{ProjectId, TaskId};
@@ -1158,6 +1159,25 @@ async fn main() -> anyhow::Result<()> {
         AgentId::SkillEvolver,
         AgentId::ScaffoldEvolver,
     ]);
+
+    // Crash recovery: re-dispatch in-flight tasks from previous run
+    let (recovery_report, recovery_messages) = recovery::recover_tasks(&shared_store);
+    if recovery_report.found > 0 {
+        info!(
+            found = recovery_report.found,
+            recovered = recovery_report.recovered,
+            skipped = recovery_report.skipped,
+            "crash recovery complete"
+        );
+        let recovery_tx = conductor_tx.clone();
+        tokio::spawn(async move {
+            for msg in recovery_messages {
+                if let Err(e) = recovery_tx.send(msg).await {
+                    warn!(error = %e, "failed to send recovery message");
+                }
+            }
+        });
+    }
 
     tokio::spawn(async move {
         conductor.run().await;
