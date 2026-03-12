@@ -171,6 +171,23 @@ export const api = {
     fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/approve`, {
       method: 'POST',
     }),
+  pauseTask: (id: string) =>
+    fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/pause`, {
+      method: 'POST',
+    }),
+  resumeTask: (id: string) =>
+    fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/resume`, {
+      method: 'POST',
+    }),
+  cancelTask: (id: string) =>
+    fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/cancel`, {
+      method: 'POST',
+    }),
+  sendFeedback: (id: string, message: string) =>
+    fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
   listAgents: () => fetchJson<Agent[]>('/agents'),
   getAgentMetrics: (id: string) => fetchJson<AgentMetrics>(`/agents/${id}/metrics`),
   getEventHistory: (limit = 200) =>
