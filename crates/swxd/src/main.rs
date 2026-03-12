@@ -1160,24 +1160,28 @@ async fn main() -> anyhow::Result<()> {
         AgentId::ScaffoldEvolver,
     ]);
 
-    // Crash recovery: re-dispatch in-flight tasks from previous run
-    let (recovery_report, recovery_messages) = recovery::recover_tasks(&shared_store);
-    if recovery_report.found > 0 {
-        info!(
-            found = recovery_report.found,
-            recovered = recovery_report.recovered,
-            skipped = recovery_report.skipped,
-            "crash recovery complete"
-        );
-        let recovery_tx = conductor_tx.clone();
-        tokio::spawn(async move {
-            for msg in recovery_messages {
+    // Crash recovery: re-dispatch in-flight tasks from previous run.
+    // Must use spawn_blocking because recover_tasks uses blocking_lock().
+    let recovery_store = shared_store.clone();
+    let recovery_tx = conductor_tx.clone();
+    tokio::spawn(async move {
+        let (report, messages) = tokio::task::spawn_blocking(move || {
+            recovery::recover_tasks(&recovery_store)
+        }).await.unwrap();
+        if report.found > 0 {
+            info!(
+                found = report.found,
+                recovered = report.recovered,
+                skipped = report.skipped,
+                "crash recovery complete"
+            );
+            for msg in messages {
                 if let Err(e) = recovery_tx.send(msg).await {
                     warn!(error = %e, "failed to send recovery message");
                 }
             }
-        });
-    }
+        }
+    });
 
     tokio::spawn(async move {
         conductor.run().await;
