@@ -5,7 +5,7 @@
 
 import { NeuralNetwork } from './NeuralNetwork.js';
 import { ReplayBuffer, PrioritizedReplayBuffer } from './ReplayBuffer.js';
-import { CONFIG } from '../js/config.js';
+import { CONFIG } from '../config.js';
 
 export class DQN {
   constructor(stateSize, actionSize, config = {}) {
