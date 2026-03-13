@@ -15,7 +15,7 @@
  */
 
 import { EventBus } from '../utils/EventBus';
-import { DEFAULT_CONFIG } from '../config/game.config';
+import { DUNGEON_DEFAULTS } from '../config/dungeon.constants';
 
 // ============ Types ============
 
@@ -141,16 +141,18 @@ export class DungeonGenerator {
   private layout: DungeonLayout | null = null;
   private rng: () => number;
   private nodeCounter: number = 0;
+  private generateAttempts: number = 0;
+  private static readonly MAX_GENERATE_ATTEMPTS = 10;
   
   constructor(config?: Partial<DungeonConfig>) {
     this.config = {
       width: config?.width || 80,
       height: config?.height || 60,
-      minRooms: config?.minRooms || DEFAULT_CONFIG.dungeon.minRooms,
-      maxRooms: config?.maxRooms || DEFAULT_CONFIG.dungeon.maxRooms,
-      minRoomSize: config?.minRoomSize || DEFAULT_CONFIG.dungeon.roomMinWidth,
-      maxRoomSize: config?.maxRoomSize || DEFAULT_CONFIG.dungeon.roomMaxWidth,
-      corridorWidth: config?.corridorWidth || DEFAULT_CONFIG.dungeon.corridorWidth,
+      minRooms: config?.minRooms || DUNGEON_DEFAULTS.minRooms,
+      maxRooms: config?.maxRooms || DUNGEON_DEFAULTS.maxRooms,
+      minRoomSize: config?.minRoomSize || DUNGEON_DEFAULTS.roomMinWidth,
+      maxRoomSize: config?.maxRoomSize || DUNGEON_DEFAULTS.roomMaxWidth,
+      corridorWidth: config?.corridorWidth || DUNGEON_DEFAULTS.corridorWidth,
       floorLevel: config?.floorLevel || 1,
       seed: config?.seed,
     };
@@ -165,6 +167,15 @@ export class DungeonGenerator {
   generate(): DungeonLayout {
     console.log(`[DungeonGenerator] Generating floor ${this.config.floorLevel}...`);
     
+    // Reset state for fresh generation
+    this.nodeCounter = 0;
+    this.generateAttempts++;
+    
+    if (this.generateAttempts > DungeonGenerator.MAX_GENERATE_ATTEMPTS) {
+      console.error('[DungeonGenerator] Max generation attempts reached, using simple layout');
+      return this.generateSimpleLayout();
+    }
+    
     // Initialize tile map
     const tiles = this.initializeTiles();
     
@@ -175,7 +186,7 @@ export class DungeonGenerator {
     // Validate room count
     if (rooms.length < this.config.minRooms) {
       console.warn(`[DungeonGenerator] Only generated ${rooms.length} rooms, minimum is ${this.config.minRooms}`);
-      // Could implement retry logic here
+      return this.generate();
     }
     
     // Assign room types
@@ -226,8 +237,11 @@ export class DungeonGenerator {
     // Validate the layout
     if (!this.validateLayout(this.layout)) {
       console.error('[DungeonGenerator] Layout validation failed, regenerating...');
-      return this.generate(); // Recursive retry
+      return this.generate(); // Recursive retry (limited by MAX_GENERATE_ATTEMPTS)
     }
+    
+    // Reset attempt counter on success
+    this.generateAttempts = 0;
     
     // Emit event
     EventBus.emit('dungeon:generated', {
@@ -283,9 +297,9 @@ export class DungeonGenerator {
   private buildBSPTree(x: number, y: number, width: number, height: number): BSPNode {
     const node: BSPNode = { x, y, width, height };
     
-    // Stop recursion if node is small enough or we have enough rooms
-    const minSplitSize = this.config.maxRoomSize + 6; // Room size + padding
-    if (width < minSplitSize * 2 && height < minSplitSize * 2) {
+    // Stop recursion if node is too small for splitting
+    const minNodeSize = 15; // Minimum node size for splitting
+    if (width < minNodeSize || height < minNodeSize) {
       return node;
     }
     
@@ -299,15 +313,16 @@ export class DungeonGenerator {
       splitHorizontal = this.rng() > 0.5;
     }
     
-    // Perform the split
-    if (splitHorizontal && height >= minSplitSize * 2) {
+    // Perform the split if there's enough space
+    const minSplitSize = 8; // Minimum size for child nodes
+    if (splitHorizontal && height >= 2 * minSplitSize) {
       const splitY = this.randInt(
         y + minSplitSize,
         y + height - minSplitSize
       );
       node.left = this.buildBSPTree(x, y, width, splitY - y);
       node.right = this.buildBSPTree(x, splitY, width, y + height - splitY);
-    } else if (!splitHorizontal && width >= minSplitSize * 2) {
+    } else if (!splitHorizontal && width >= 2 * minSplitSize) {
       const splitX = this.randInt(
         x + minSplitSize,
         x + width - minSplitSize
@@ -327,14 +342,28 @@ export class DungeonGenerator {
     
     if (!node.left && !node.right) {
       // Leaf node - create a room
+      // Ensure we have enough space for a valid room
+      const availableWidth = node.width - 4; // 2 tiles padding on each side
+      const availableHeight = node.height - 4;
+      
+      if (availableWidth < this.config.minRoomSize || availableHeight < this.config.minRoomSize) {
+        // Node too small for a valid room
+        return rooms;
+      }
+      
       const roomWidth = this.randInt(
-        Math.min(this.config.minRoomSize, node.width - 4),
-        Math.min(this.config.maxRoomSize, node.width - 2)
+        Math.min(this.config.minRoomSize, availableWidth),
+        Math.min(this.config.maxRoomSize, availableWidth)
       );
       const roomHeight = this.randInt(
-        Math.min(this.config.minRoomSize, node.height - 4),
-        Math.min(this.config.maxRoomSize, node.height - 2)
+        Math.min(this.config.minRoomSize, availableHeight),
+        Math.min(this.config.maxRoomSize, availableHeight)
       );
+      
+      // Validate room dimensions
+      if (roomWidth < 3 || roomHeight < 3) {
+        return rooms;
+      }
       
       // Center the room in the node
       const roomX = node.x + Math.floor((node.width - roomWidth) / 2);
@@ -394,7 +423,7 @@ export class DungeonGenerator {
     rooms[exitIdx].type = RoomType.EXIT;
     
     // Assign boss room (furthest from start, not exit)
-    const isBossFloor = floorLevel % DEFAULT_CONFIG.dungeon.bossEveryNLevels === 0;
+    const isBossFloor = floorLevel % DUNGEON_DEFAULTS.bossEveryNLevels === 0;
     if (isBossFloor && rooms.length >= 3) {
       let maxDistFromStart = 0;
       let bossIdx = -1;
@@ -617,7 +646,7 @@ export class DungeonGenerator {
    */
   private spawnEnemies(rooms: Room[], floorLevel: number): void {
     const baseEnemyCount = 2;
-    const difficultyScale = 1 + (floorLevel - 1) * DEFAULT_CONFIG.dungeon.levelDifficultyMultiplier;
+    const difficultyScale = 1 + (floorLevel - 1) * DUNGEON_DEFAULTS.levelDifficultyMultiplier;
     
     for (const room of rooms) {
       if (room.type === RoomType.START || room.type === RoomType.EXIT) {
@@ -625,7 +654,7 @@ export class DungeonGenerator {
       }
       
       // Skip some rooms randomly
-      if (this.rng() > DEFAULT_CONFIG.dungeon.enemySpawnChance) {
+      if (this.rng() > DUNGEON_DEFAULTS.enemySpawnChance) {
         continue;
       }
       
@@ -690,7 +719,7 @@ export class DungeonGenerator {
       }
       
       // Other rooms have random items
-      if (this.rng() > DEFAULT_CONFIG.dungeon.itemSpawnChance) {
+      if (this.rng() > DUNGEON_DEFAULTS.itemSpawnChance) {
         continue;
       }
       
@@ -901,5 +930,120 @@ export class DungeonGenerator {
     }
     
     return visibility;
+  }
+  
+  /**
+   * Generate a simple fallback layout when BSP fails
+   * Creates a basic grid of rectangular rooms connected by corridors
+   */
+  private generateSimpleLayout(): DungeonLayout {
+    console.log('[DungeonGenerator] Using simple fallback layout');
+    
+    const tiles = this.initializeTiles();
+    const rooms: Room[] = [];
+    const corridors: Corridor[] = [];
+    
+    // Create a simple 2x2 grid of rooms
+    const roomWidth = Math.floor(this.config.width / 3);
+    const roomHeight = Math.floor(this.config.height / 3);
+    const positions = [
+      { gx: 0, gy: 0 }, { gx: 1, gy: 0 },
+      { gx: 0, gy: 1 }, { gx: 1, gy: 1 }
+    ];
+    
+    for (let i = 0; i < positions.length; i++) {
+      const pos = positions[i];
+      const roomX = pos.gx * roomWidth + 5;
+      const roomY = pos.gy * roomHeight + 5;
+      const rw = roomWidth - 10;
+      const rh = roomHeight - 10;
+      
+      if (rw >= 5 && rh >= 5) {
+        const room: Room = {
+          id: `room_${i}`,
+          x: roomX,
+          y: roomY,
+          width: rw,
+          height: rh,
+          type: RoomType.NORMAL,
+          center: { x: roomX + Math.floor(rw / 2), y: roomY + Math.floor(rh / 2) },
+          connected: false,
+          enemies: [],
+          items: [],
+          visited: false
+        };
+        rooms.push(room);
+      }
+    }
+    
+    // Must have at least 2 rooms
+    if (rooms.length < 2) {
+      // Create 2 rooms in the middle
+      const midX = Math.floor(this.config.width / 2);
+      const midY = Math.floor(this.config.height / 2);
+      
+      rooms.length = 0;
+      rooms.push({
+        id: 'room_0',
+        x: 5, y: midY - 10,
+        width: 20, height: 20,
+        type: RoomType.NORMAL,
+        center: { x: 15, y: midY },
+        connected: false,
+        enemies: [], items: [], visited: false
+      });
+      rooms.push({
+        id: 'room_1',
+        x: this.config.width - 25, y: midY - 10,
+        width: 20, height: 20,
+        type: RoomType.NORMAL,
+        center: { x: this.config.width - 15, y: midY },
+        connected: false,
+        enemies: [], items: [], visited: false
+      });
+    }
+    
+    // Assign start and exit
+    rooms[0].type = RoomType.START;
+    rooms[rooms.length - 1].type = RoomType.EXIT;
+    
+    // Place rooms on tiles
+    this.placeRoomsOnTiles(tiles, rooms);
+    
+    // Connect rooms with simple corridors
+    for (let i = 0; i < rooms.length - 1; i++) {
+      const corridor = this.createCorridor(rooms[i].center, rooms[i + 1].center);
+      corridors.push(corridor);
+      rooms[i].connected = true;
+      rooms[i + 1].connected = true;
+    }
+    
+    // Place corridors
+    this.placeCorridorsOnTiles(tiles, corridors);
+    
+    // Add walls
+    this.addWalls(tiles);
+    
+    // Place special tiles
+    this.placeSpecialTiles(tiles, rooms);
+    
+    const startRoom = rooms.find(r => r.type === RoomType.START)!;
+    const exitRoom = rooms.find(r => r.type === RoomType.EXIT)!;
+    
+    this.layout = {
+      tiles,
+      rooms,
+      corridors,
+      startRoom,
+      exitRoom,
+      spawnPoint: { ...startRoom.center },
+      exitPoint: { ...exitRoom.center },
+      width: this.config.width,
+      height: this.config.height,
+      floor: this.config.floorLevel,
+      seed: this.config.seed || Date.now()
+    };
+    
+    return this.layout;
   }
 }
