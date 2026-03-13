@@ -135,6 +135,11 @@ impl Task {
     }
 
     pub fn transition(&mut self, new_state: TaskState) -> Result<(), TaskTransitionError> {
+        // Idempotent: if already in the target state, treat as no-op.
+        // This prevents errors from duplicate fan-out completions and race conditions.
+        if std::mem::discriminant(&self.state) == std::mem::discriminant(&new_state) {
+            return Ok(());
+        }
         if !self.state.can_transition_to(&new_state) {
             return Err(TaskTransitionError {
                 from: self.state.clone(),
