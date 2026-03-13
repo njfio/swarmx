@@ -1117,6 +1117,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Evolution agents: Reflection, SkillEvolver, ScaffoldEvolver
     let evolution_config = swx_core::config::EvolutionConfig::default();
+    conductor.set_evolution_config(evolution_config.clone());
 
     match swx_actors::evolve::ReflectionAgent::new(gateway.clone(), shared_store.clone()) {
         Ok(reflection) => {
@@ -1146,7 +1147,7 @@ async fn main() -> anyhow::Result<()> {
     match swx_actors::evolve::ScaffoldEvolver::new(
         gateway.clone(),
         shared_store.clone(),
-        scaffolds_path,
+        scaffolds_path.clone(),
         evolution_config,
     ) {
         Ok(scaffold_evolver) => {
@@ -1155,6 +1156,10 @@ async fn main() -> anyhow::Result<()> {
         }
         Err(e) => warn!(error = %e, "failed to create ScaffoldEvolver — scaffold evolution disabled"),
     }
+
+    // Wire evolution paths into conductor for apply/rollback operations
+    conductor.set_skills_root(global_skills_path.to_path_buf());
+    conductor.set_scaffolds_root(scaffolds_path.clone());
 
     info!("agents registered");
 
