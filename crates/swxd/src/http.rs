@@ -23,6 +23,11 @@ use swx_actors::streaming::StreamFanOut;
 use swx_llm::gateway::LlmGateway;
 use swx_store::db::Store;
 
+/// Strip the leading '@' from agent ID strings for consistent API output.
+fn strip_at(s: &str) -> String {
+    s.strip_prefix('@').unwrap_or(s).to_string()
+}
+
 /// Shared application state for the HTTP API.
 #[allow(dead_code)]
 pub struct AppState {
@@ -129,7 +134,7 @@ fn task_to_json(task: &Task) -> TaskJson {
         title: task.title.clone(),
         description: task.description.clone(),
         state: state_label(&task.state),
-        agent: task.agent.map(|a| a.to_string()),
+        agent: task.agent.map(|a| strip_at(&a.to_string())),
         parent_id: task.parent_id.map(|id| id.to_string()),
         tokens_used: task.tokens_used,
         created_at: task.created_at.to_rfc3339(),
@@ -939,7 +944,7 @@ async fn task_graph(
             id: t.id.to_string(),
             title: t.title.clone(),
             state: state_label(&t.state),
-            agent: t.agent.map(|a| a.to_string()),
+            agent: t.agent.map(|a| strip_at(&a.to_string())),
         })
         .collect();
 
@@ -977,9 +982,15 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>>
     let agents = state
         .registered_agents
         .iter()
-        .map(|id| AgentJson {
-            agent_id: id.to_string(),
-            pool: format!("{:?}", id.pool()).to_lowercase(),
+        .map(|id| {
+            // Strip '@' prefix so IDs are bare names ("backend", not "@backend").
+            // This keeps them consistent with the metrics endpoint path parameter.
+            let name = id.to_string();
+            let name = name.strip_prefix('@').unwrap_or(&name).to_string();
+            AgentJson {
+                agent_id: name,
+                pool: format!("{:?}", id.pool()).to_lowercase(),
+            }
         })
         .collect();
     Json(agents)
@@ -1256,7 +1267,18 @@ async fn events_history(
 
     let json_events: Vec<serde_json::Value> = events
         .into_iter()
-        .map(|ev| ev.data)
+        .map(|ev| {
+            let mut data = ev.data;
+            // Normalize agent IDs: strip '@' prefix for consistency with /api/agents
+            if let Some(obj) = data.as_object_mut() {
+                if let Some(serde_json::Value::String(aid)) = obj.get_mut("agent_id") {
+                    if let Some(stripped) = aid.strip_prefix('@') {
+                        *aid = stripped.to_string();
+                    }
+                }
+            }
+            data
+        })
         .collect();
 
     Ok(Json(json_events))
@@ -1292,8 +1314,8 @@ async fn sse_events(
                 _ => (format!("{:?}", msg.kind), None),
             };
             let data = serde_json::json!({
-                "agent_id": msg.from.to_string(),
-                "to": msg.to.to_string(),
+                "agent_id": strip_at(&msg.from.to_string()),
+                "to": strip_at(&msg.to.to_string()),
                 "state": state_str,
                 "detail": detail,
                 "task_id": msg.task_ref.to_string(),
@@ -1329,7 +1351,7 @@ async fn sse_task_events(
                     _ => format!("{:?}", msg.kind),
                 };
                 let data = serde_json::json!({
-                    "agent_id": msg.from.to_string(),
+                    "agent_id": strip_at(&msg.from.to_string()),
                     "state": state_str,
                     "task_id": msg.task_ref.to_string(),
                     "timestamp": msg.timestamp.to_rfc3339(),
