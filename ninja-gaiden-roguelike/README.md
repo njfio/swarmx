@@ -8,6 +8,20 @@
 
 ![Game Screenshot](docs/images/screenshot.png)
 
+## 📚 Table of Contents
+
+- [Game Features](#-game-features)
+- [Quick Start](#-quick-start)
+- [Controls](#-controls)
+- [Project Structure](#-project-structure)
+- [Architecture](#-architecture)
+- [AI System](#-ai-system)
+- [Development](#-development)
+- [Documentation](#-documentation)
+- [Testing](#-testing)
+- [Technical Details](#-technical-details)
+- [Contributing](#-contributing)
+
 ## 🎮 Game Features
 
 ### Core Gameplay
@@ -20,7 +34,7 @@
 - **Reinforcement Learning**: AI learns to play using Q-Learning with experience replay
 - **Pure JavaScript Neural Network**: No TensorFlow.js dependency - lightweight implementation
 - **Real-time Training**: Watch the AI improve over multiple games
-- **Model Persistence**: AI learns between sessions using localStorage
+- **Model Persistence**: AI learns between sessions using IndexedDB
 - **AI Dashboard**: Visualize learning metrics and performance
 
 ### Technical Highlights
@@ -70,8 +84,8 @@ Output will be in the `dist/` directory. Deploy this folder to any static hostin
 | `Z` or `J` | Melee attack |
 | `X` or `K` | Throw shuriken |
 | `Shift` | Dodge roll |
-| `A` (in game) | Toggle AI control |
-| `F1` (in menu) | Start with AI mode |
+| `F1` (in game) | Toggle AI control |
+| `F2` (in game) | Open AI Dashboard |
 | `Enter` | Confirm/Restart |
 | `ESC` or `P` | Pause/Menu |
 
@@ -83,8 +97,7 @@ ninja-gaiden-roguelike/
 │   ├── main.ts                 # Entry point, Phaser configuration
 │   ├── config/
 │   │   ├── game.config.ts      # Game constants and settings
-│   │   ├── dungeon.config.ts   # Dungeon generation parameters
-│   │   └── ai.config.ts        # AI hyperparameters
+│   │   └── ai.config.ts        # AI hyperparameters and types
 │   ├── scenes/
 │   │   ├── BootScene.ts        # Asset generation (first scene)
 │   │   ├── PreloadScene.ts     # Loading screen
@@ -101,16 +114,20 @@ ninja-gaiden-roguelike/
 │   │   ├── ExperienceReplay.ts # Experience buffer
 │   │   ├── StateEncoder.ts     # Game state to features
 │   │   ├── RewardSystem.ts     # Reward calculation
-│   │   └── ModelPersistence.ts # Save/load models
+│   │   └── ModelPersistence.ts # Save/load models (IndexedDB)
 │   └── utils/                  # Utility functions
 ├── docs/                       # Documentation
-│   ├── API.md                  # AI system API reference
+│   ├── AI_SYSTEM.md            # Complete AI system guide
+│   ├── API.md                  # API reference
 │   ├── ARCHITECTURE.md         # System design details
-│   ├── IMPLEMENTATION.md       # Technical implementation
+│   ├── IMPLEMENTATION.md       # Technical decisions
 │   └── TROUBLESHOOTING.md      # Common issues
+├── tests/                      # Test files
+│   ├── core.test.ts            # Core functionality tests
+│   ├── edge-cases.test.ts      # Edge case handling tests
+│   └── setup.ts                # Test configuration
 ├── public/
 │   └── index.html              # HTML template
-├── tests/                      # Test files
 ├── package.json
 ├── tsconfig.json
 └── vite.config.ts
@@ -158,7 +175,7 @@ ninja-gaiden-roguelike/
 ```
 ┌─────────────┐     ┌──────────────┐     ┌─────────────┐
 │ Game State  │────→│State Encoder │────→│  Q-Network  │
-│  (22 dims)  │     │  (normalize) │     │ (neural net)│
+│  (18 dims)  │     │  (normalize) │     │ (neural net)│
 └─────────────┘     └──────────────┘     └─────────────┘
                                                │
                                                ▼
@@ -180,26 +197,25 @@ ninja-gaiden-roguelike/
 
 The AI uses **Deep Q-Learning** with the following components:
 
-1. **State Representation** (22 features)
-   - Player position, health, velocity
-   - Nearest enemy distance and direction
-   - Nearest item location
-   - Room exit information
-   - Danger indicators (projectiles)
+1. **State Representation** (18 features)
+   - Player position (2), velocity (2), health (1), state flags (3)
+   - Nearest enemy distance (1), health (1), direction (2)
+   - Nearest item distance (1), direction (1)
+   - Room state: cleared (1), combo (1), cooldowns (2)
 
 2. **Action Space** (14 discrete actions)
    - Movement (idle, left, right)
-   - Jump variants
-   - Attack combinations
-   - Special moves (shuriken)
+   - Jump variants (jump, jump+left, jump+right)
+   - Attack combinations (attack, attack+left, attack+right)
+   - Special moves (shuriken, shuriken+left, shuriken+right)
+   - Aerial attacks (jump+attack, jump+special)
 
 3. **Reward Function**
    ```typescript
    REWARDS = {
      ENEMY_KILL: 100,      // Defeating enemies
-     BOSS_KILL: 500,       // Boss defeats
      ROOM_CLEAR: 200,      // Clearing a room
-     LEVEL_COMPLETE: 500,  // Reaching exit
+     REACH_EXIT: 500,      // Reaching exit
      ITEM_COLLECT: 50,     // Picking up items
      COMBO_HIT: 25,        // Successful combos
      DAMAGE_TAKEN: -20,    // Taking damage
@@ -241,7 +257,9 @@ The AI uses **Deep Q-Learning** with the following components:
 | `npm run build` | Build for production |
 | `npm run preview` | Preview production build locally |
 | `npm run lint` | Run ESLint |
+| `npm run typecheck` | Run TypeScript type checking |
 | `npm test` | Run tests with Vitest |
+| `npm run test:ui` | Run tests with UI dashboard |
 
 ### Configuration
 
@@ -285,10 +303,62 @@ EXPLORATION_RATE: 1.0,
 
 ## 📚 Documentation
 
+- **[AI System Guide](docs/AI_SYSTEM.md)** - Complete explanation of the reinforcement learning AI
 - **[API Reference](docs/API.md)** - Detailed AI system API
 - **[Architecture](docs/ARCHITECTURE.md)** - System design details
 - **[Implementation](docs/IMPLEMENTATION.md)** - Technical decisions
 - **[Troubleshooting](docs/TROUBLESHOOTING.md)** - Common issues
+
+## 🧪 Testing
+
+### Running Tests
+
+```bash
+# Run all tests
+npm test
+
+# Run tests with UI
+npm run test:ui
+
+# Run specific test file
+npm test -- core.test.ts
+
+# Run with coverage
+npm test -- --coverage
+```
+
+### Test Structure
+
+```
+tests/
+├── core.test.ts          # Core game configuration and scene tests
+├── edge-cases.test.ts    # Edge case and error handling tests
+└── setup.ts              # Test environment setup
+```
+
+### Test Coverage Goals
+
+| Component | Target Coverage |
+|-----------|----------------|
+| Configuration | 100% |
+| AI System | 85%+ |
+| Dungeon Generation | 80%+ |
+| Combat Calculations | 90%+ |
+
+### Writing Tests
+
+Tests use Vitest. Example:
+
+```typescript
+import { describe, it, expect } from 'vitest';
+import { DEFAULT_CONFIG } from '../src/config/game.config';
+
+describe('Player Config', () => {
+  it('should have positive move speed', () => {
+    expect(DEFAULT_CONFIG.player.moveSpeed).toBeGreaterThan(0);
+  });
+});
+```
 
 ## 🎨 Graphics
 
@@ -296,9 +366,9 @@ All sprites are generated programmatically using Phaser's Graphics API:
 
 | Asset | Size | Description |
 |-------|------|-------------|
-| Player | 16x24 px | Ninja with idle, run, jump, attack, death animations |
+| Player | 32x32 px | Ninja with idle, run, jump, attack, death animations |
 | Enemies | 24-64 px | Grunt, Ranged, Flying, Boss variants |
-| Tiles | 16x16 px | Walls, floors, platforms |
+| Tiles | 32x32 px | Walls, floors, platforms |
 | Items | 16x16 px | Health, power-ups, treasure |
 | Particles | 4-8 px | Hit sparks, explosions, effects |
 
@@ -312,6 +382,7 @@ All sprites are generated programmatically using Phaser's Graphics API:
 | Language | TypeScript 5.3+ | Type-safe development |
 | Build Tool | Vite 5.0+ | Fast development and bundling |
 | AI/ML | Custom Q-Network | Browser-native reinforcement learning |
+| Storage | IndexedDB | Model persistence |
 | Testing | Vitest | Unit testing framework |
 
 ### Performance Targets
