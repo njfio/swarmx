@@ -753,8 +753,10 @@ describe('Configuration Consistency', () => {
     // Death should be the worst outcome
     expect(AI_TRAINING_BALANCE.rewardDeath).toBeLessThan(AI_TRAINING_BALANCE.rewardDamageTaken);
     
-    // Reaching exit should be best outcome
-    expect(AI_TRAINING_BALANCE.rewardReachExit).toBeGreaterThan(AI_TRAINING_BALANCE.rewardEnemyKill);
-    expect(AI_TRAINING_BALANCE.rewardReachExit).toBeGreaterThan(AI_TRAINING_BALANCE.rewardRoomClear);
+    // Clearing a floor should be better than killing an enemy
+    expect(AI_TRAINING_BALANCE.rewardFloorClear).toBeGreaterThan(AI_TRAINING_BALANCE.rewardEnemyKill);
+    
+    // Clearing a floor should be better than clearing a room
+    expect(AI_TRAINING_BALANCE.rewardFloorClear).toBeGreaterThan(AI_TRAINING_BALANCE.rewardRoomClear);
   });
 });

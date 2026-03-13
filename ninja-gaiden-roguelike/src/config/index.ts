@@ -117,3 +117,24 @@ export {
 export type {
   ExtendedAIConfig,
 } from './ai.defaults';
+
+// Accessibility configuration
+export {
+  ColorblindMode,
+  DEFAULT_ACCESSIBILITY_SETTINGS,
+  ACCESSIBILITY_CONSTRAINTS,
+  SCREEN_READER_MESSAGES,
+  DEFAULT_VISUAL_QUALITY,
+  QUALITY_PRESETS,
+  COLORBLIND_FILTERS,
+  DEFAULT_CONTROL_REMAPPING,
+  HIGH_CONTRAST_COLORS,
+  TEXT_SCALES,
+  REDUCED_MOTION_SETTINGS,
+} from './accessibility';
+
+export type {
+  AccessibilitySettings,
+  VisualQualitySettings,
+  ControlRemapping,
+} from './accessibility';
