@@ -148,6 +148,7 @@ export interface HistoryEvent {
   detail?: string;
   task_id: string;
   timestamp: string;
+  kind?: string;
 }
 
 export interface Project {

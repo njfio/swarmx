@@ -74,10 +74,12 @@ impl Store {
         };
         let data = serde_json::json!({
             "agent_id": msg.from.to_string(),
+            "to": msg.to.to_string(),
             "state": state_str,
             "task_id": msg.task_ref.to_string(),
             "timestamp": msg.timestamp.to_rfc3339(),
             "detail": detail,
+            "kind": format!("{:?}", msg.kind),
         });
         self.conn.execute(
             "INSERT INTO events (timestamp, kind, task_id, agent_id, data)

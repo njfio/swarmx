@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Agent, type AgentMetrics, type Task, type HistoryEvent } from '../api/client';
 
@@ -17,7 +17,7 @@ const POOL_ORDER = [
 
 const POOL_META: Record<
   string,
-  { label: string; description: string; accent: string; bg: string; border: string; text: string; ring: string; hoverBorder: string }
+  { label: string; description: string; accent: string; bg: string; border: string; text: string; ring: string; hoverBorder: string; dotColor: string }
 > = {
   orchestration: {
     label: 'Orchestration',
@@ -28,6 +28,7 @@ const POOL_META: Record<
     text: 'text-amber-400',
     ring: 'ring-amber-500/20',
     hoverBorder: 'hover:border-amber-500/50',
+    dotColor: '#f59e0b',
   },
   planning: {
     label: 'Planning',
@@ -38,6 +39,7 @@ const POOL_META: Record<
     text: 'text-blue-400',
     ring: 'ring-blue-500/20',
     hoverBorder: 'hover:border-blue-500/50',
+    dotColor: '#60a5fa',
   },
   execution: {
     label: 'Execution',
@@ -48,6 +50,7 @@ const POOL_META: Record<
     text: 'text-emerald-400',
     ring: 'ring-emerald-500/20',
     hoverBorder: 'hover:border-emerald-500/50',
+    dotColor: '#34d399',
   },
   specialist: {
     label: 'Specialist',
@@ -58,6 +61,7 @@ const POOL_META: Record<
     text: 'text-purple-400',
     ring: 'ring-purple-500/20',
     hoverBorder: 'hover:border-purple-500/50',
+    dotColor: '#c084fc',
   },
   assurance: {
     label: 'Assurance',
@@ -68,6 +72,7 @@ const POOL_META: Record<
     text: 'text-cyan-400',
     ring: 'ring-cyan-500/20',
     hoverBorder: 'hover:border-cyan-500/50',
+    dotColor: '#22d3ee',
   },
   delivery: {
     label: 'Delivery',
@@ -78,6 +83,7 @@ const POOL_META: Record<
     text: 'text-orange-400',
     ring: 'ring-orange-500/20',
     hoverBorder: 'hover:border-orange-500/50',
+    dotColor: '#fb923c',
   },
 };
 
@@ -90,6 +96,7 @@ const FALLBACK_POOL_META = {
   text: 'text-zinc-400',
   ring: 'ring-zinc-500/20',
   hoverBorder: 'hover:border-zinc-500/50',
+  dotColor: '#71717a',
 };
 
 const ACTIVE_TASK_STATES = new Set([
@@ -100,7 +107,23 @@ const ACTIVE_TASK_STATES = new Set([
   'planning_started',
 ]);
 
+// Pipeline stages for progress indicator
+const PIPELINE_STAGES = [
+  { key: 'created', label: 'Created', short: 'CRE' },
+  { key: 'assigned', label: 'Assigned', short: 'ASN' },
+  { key: 'in_progress', label: 'Working', short: 'WRK' },
+  { key: 'in_review', label: 'Review', short: 'REV' },
+  { key: 'approved', label: 'Approved', short: 'APR' },
+  { key: 'merged', label: 'Merged', short: 'MRG' },
+  { key: 'verified', label: 'Verified', short: 'VER' },
+  { key: 'closed', label: 'Closed', short: 'CLS' },
+];
+
 const REFETCH_INTERVAL = 5_000;
+
+type FilterMode = 'all' | 'busy' | 'idle';
+type SortMode = 'name' | 'tasks' | 'tokens' | 'rate';
+type ViewTab = 'grid' | 'heatmap' | 'comms';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -114,6 +137,8 @@ function parseTaskState(state: string): string {
   } catch {
     /* ignore */
   }
+  // Handle amending_N variants
+  if (state.startsWith('amending_')) return 'amending';
   return state.toLowerCase();
 }
 
@@ -138,12 +163,56 @@ function relativeTime(iso: string): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
+function relativeTimeSince(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const secs = Math.floor(diff / 1000);
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+function burnRate(task: Task): string {
+  const elapsed = (Date.now() - new Date(task.created_at).getTime()) / 60_000; // minutes
+  if (elapsed < 1) return '--';
+  const rate = task.tokens_used / elapsed;
+  if (rate >= 1000) return `${(rate / 1000).toFixed(1)}k/m`;
+  return `${Math.round(rate)}/m`;
+}
+
+function stageIndex(state: string): number {
+  const s = parseTaskState(state);
+  // Map amending to in_progress equivalent
+  if (s === 'amending') return 2;
+  const idx = PIPELINE_STAGES.findIndex((st) => st.key === s);
+  return idx >= 0 ? idx : -1;
+}
+
+function countAmendAttempts(events: HistoryEvent[]): number {
+  return events.filter((ev) => ev.state.startsWith('amending')).length;
+}
+
+const STATE_COLOR: Record<string, string> = {
+  in_progress: 'text-amber-400',
+  in_review: 'text-purple-400',
+  approved: 'text-emerald-400',
+  merged: 'text-green-400',
+  closed: 'text-zinc-500',
+  cancelled: 'text-red-400',
+  verified: 'text-green-300',
+  created: 'text-zinc-400',
+  assigned: 'text-blue-400',
+  amending: 'text-yellow-400',
+  blocked: 'text-orange-400',
+};
+
 // ---------------------------------------------------------------------------
-// Activity sparkline (pure CSS/div, no external lib)
+// Activity sparkline (pure CSS/div)
 // ---------------------------------------------------------------------------
 
 function ActivitySparkline({ events, accent }: { events: HistoryEvent[]; accent: string }) {
-  // Bucket the last 30 minutes into 15 bins (2 min each)
   const now = Date.now();
   const bucketMs = 2 * 60 * 1000;
   const bucketCount = 15;
@@ -183,6 +252,37 @@ function ActivitySparkline({ events, accent }: { events: HistoryEvent[]; accent:
 }
 
 // ---------------------------------------------------------------------------
+// Pipeline progress indicator
+// ---------------------------------------------------------------------------
+
+function PipelineProgress({ task }: { task: Task }) {
+  const idx = stageIndex(task.state);
+  return (
+    <div className="flex items-center gap-0.5" title={`Stage: ${parseTaskState(task.state)}`}>
+      {PIPELINE_STAGES.map((stage, i) => {
+        const isActive = i === idx;
+        const isPast = i < idx;
+        return (
+          <div
+            key={stage.key}
+            className={`h-1.5 rounded-full transition-all ${
+              i < 3 ? 'w-3' : 'w-2'
+            } ${
+              isActive
+                ? 'bg-amber-400 animate-pulse'
+                : isPast
+                  ? 'bg-emerald-500'
+                  : 'bg-zinc-700'
+            }`}
+            title={stage.label}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Status indicator
 // ---------------------------------------------------------------------------
 
@@ -199,6 +299,324 @@ function StatusDot({ busy }: { busy: boolean }) {
 }
 
 // ---------------------------------------------------------------------------
+// Pool Health Heatmap
+// ---------------------------------------------------------------------------
+
+function PoolHeatmap({
+  grouped,
+  metricsMap,
+  busyAgents,
+  agentTaskMap,
+  agentEventsMap,
+}: {
+  grouped: Array<{ pool: string; agents: Agent[] }>;
+  metricsMap: Map<string, AgentMetrics>;
+  busyAgents: Set<string>;
+  agentTaskMap: Map<string, Task>;
+  agentEventsMap: Map<string, HistoryEvent[]>;
+}) {
+  return (
+    <div className="bg-zinc-900/50 border border-zinc-800 rounded-lg p-4">
+      <h3 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-3">Pool Health Overview</h3>
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        {grouped.map(({ pool, agents }) => {
+          const meta = POOL_META[pool] ?? FALLBACK_POOL_META;
+          const busyCount = agents.filter((a) => busyAgents.has(a.agent_id)).length;
+          const utilization = agents.length > 0 ? busyCount / agents.length : 0;
+          const totalTokens = agents.reduce((sum, a) => sum + (metricsMap.get(a.agent_id)?.tokens_used ?? 0), 0);
+          const totalTasks = agents.reduce((sum, a) => sum + (metricsMap.get(a.agent_id)?.total_tasks ?? 0), 0);
+          const totalEvents = agents.reduce((sum, a) => sum + (agentEventsMap.get(a.agent_id)?.length ?? 0), 0);
+
+          // Heat color based on utilization
+          const heatBg = utilization >= 0.75
+            ? 'bg-red-500/20 border-red-500/40'
+            : utilization >= 0.5
+              ? 'bg-amber-500/15 border-amber-500/30'
+              : utilization > 0
+                ? 'bg-emerald-500/10 border-emerald-500/30'
+                : 'bg-zinc-800/50 border-zinc-700/50';
+
+          return (
+            <div key={pool} className={`rounded-lg border p-3 ${heatBg}`}>
+              <div className={`text-xs font-semibold ${meta.text} mb-2`}>{meta.label}</div>
+              {/* Utilization bar */}
+              <div className="h-2 rounded-full bg-zinc-800 mb-2">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    utilization >= 0.75 ? 'bg-red-400' : utilization >= 0.5 ? 'bg-amber-400' : 'bg-emerald-400'
+                  }`}
+                  style={{ width: `${Math.max(utilization * 100, utilization > 0 ? 8 : 0)}%` }}
+                />
+              </div>
+              {/* Agent dots */}
+              <div className="flex gap-1 mb-2">
+                {agents.map((a) => {
+                  const isBusy = busyAgents.has(a.agent_id);
+                  const task = agentTaskMap.get(a.agent_id);
+                  return (
+                    <div
+                      key={a.agent_id}
+                      className={`w-3 h-3 rounded-full border ${
+                        isBusy
+                          ? 'bg-amber-400 border-amber-500 animate-pulse'
+                          : 'bg-zinc-700 border-zinc-600'
+                      }`}
+                      title={`@${a.agent_id}${task ? `: ${task.title}` : ''}`}
+                    />
+                  );
+                })}
+              </div>
+              {/* Stats */}
+              <div className="space-y-0.5 text-[10px] text-zinc-500">
+                <div>{busyCount}/{agents.length} busy</div>
+                <div>{totalTasks} tasks</div>
+                {totalTokens > 0 && <div>{formatTokens(totalTokens)} tok</div>}
+                {totalEvents > 0 && <div>{totalEvents} events</div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Communication Graph (SVG)
+// ---------------------------------------------------------------------------
+
+function CommunicationGraph({
+  agents,
+  eventHistory,
+}: {
+  agents: Agent[];
+  eventHistory: HistoryEvent[];
+}) {
+  // Build edge weights from events
+  const edges = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ev of eventHistory) {
+      const from = ev.agent_id?.replace(/^@/, '');
+      const to = ev.to?.replace(/^@/, '');
+      if (from && to && from !== to) {
+        const key = `${from}→${to}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([key, count]) => {
+        const [from, to] = key.split('→');
+        return { from, to, count };
+      })
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 30); // Top 30 edges
+  }, [eventHistory]);
+
+  // Layout agents in a circle
+  const agentList = useMemo(() => agents.map((a) => a.agent_id), [agents]);
+  const agentPoolMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const a of agents) m.set(a.agent_id, a.pool);
+    return m;
+  }, [agents]);
+
+  const cx = 300, cy = 220, radius = 180;
+  const positions = useMemo(() => {
+    const pos = new Map<string, { x: number; y: number }>();
+    agentList.forEach((id, i) => {
+      const angle = (i / agentList.length) * 2 * Math.PI - Math.PI / 2;
+      pos.set(id, {
+        x: cx + Math.cos(angle) * radius,
+        y: cy + Math.sin(angle) * radius,
+      });
+    });
+    return pos;
+  }, [agentList]);
+
+  const maxWeight = Math.max(...edges.map((e) => e.count), 1);
+
+  if (agents.length === 0) {
+    return <div className="flex items-center justify-center h-64 text-zinc-500 text-sm">No agents to display</div>;
+  }
+
+  return (
+    <div className="bg-zinc-900/50 border border-zinc-800 rounded-lg p-4">
+      <h3 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-3">Agent Communication</h3>
+      <div className="flex justify-center overflow-auto">
+        <svg width={600} height={440} className="select-none">
+          {/* Edges */}
+          {edges.map((edge, i) => {
+            const from = positions.get(edge.from);
+            const to = positions.get(edge.to);
+            if (!from || !to) return null;
+            const opacity = 0.15 + (edge.count / maxWeight) * 0.65;
+            const width = 0.5 + (edge.count / maxWeight) * 3;
+            // Curve the line slightly to show direction
+            const midX = (from.x + to.x) / 2 + (to.y - from.y) * 0.15;
+            const midY = (from.y + to.y) / 2 - (to.x - from.x) * 0.15;
+            return (
+              <path
+                key={i}
+                d={`M ${from.x} ${from.y} Q ${midX} ${midY} ${to.x} ${to.y}`}
+                fill="none"
+                stroke="#60a5fa"
+                strokeWidth={width}
+                opacity={opacity}
+              />
+            );
+          })}
+          {/* Nodes */}
+          {agentList.map((id) => {
+            const pos = positions.get(id);
+            if (!pos) return null;
+            const pool = agentPoolMap.get(id) ?? '';
+            const meta = POOL_META[pool] ?? FALLBACK_POOL_META;
+            return (
+              <g key={id}>
+                <circle cx={pos.x} cy={pos.y} r={10} fill={meta.dotColor} opacity={0.9} />
+                <text
+                  x={pos.x}
+                  y={pos.y + 22}
+                  textAnchor="middle"
+                  fill="#a1a1aa"
+                  fontSize={9}
+                  fontFamily="ui-monospace, monospace"
+                >
+                  @{id}
+                </text>
+              </g>
+            );
+          })}
+          {/* Edge labels for top edges */}
+          {edges.slice(0, 10).map((edge, i) => {
+            const from = positions.get(edge.from);
+            const to = positions.get(edge.to);
+            if (!from || !to) return null;
+            const midX = (from.x + to.x) / 2 + (to.y - from.y) * 0.15;
+            const midY = (from.y + to.y) / 2 - (to.x - from.x) * 0.15;
+            return (
+              <text
+                key={`label-${i}`}
+                x={midX}
+                y={midY - 5}
+                textAnchor="middle"
+                fill="#71717a"
+                fontSize={8}
+              >
+                {edge.count}
+              </text>
+            );
+          })}
+        </svg>
+      </div>
+      {/* Legend */}
+      <div className="flex flex-wrap gap-3 mt-2 justify-center">
+        {POOL_ORDER.map((pool) => {
+          const meta = POOL_META[pool];
+          if (!meta) return null;
+          return (
+            <div key={pool} className="flex items-center gap-1 text-[10px]">
+              <div className="w-2 h-2 rounded-full" style={{ backgroundColor: meta.dotColor }} />
+              <span className="text-zinc-500">{meta.label}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Agent Log Stream
+// ---------------------------------------------------------------------------
+
+function AgentLogStream({ agentId, taskId }: { agentId: string; taskId?: string }) {
+  const [events, setEvents] = useState<HistoryEvent[]>([]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Connect to SSE for task events
+  useEffect(() => {
+    if (!taskId) return;
+    const es = new EventSource(`/api/events/task/${taskId}`);
+    es.addEventListener('task_event', (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        setEvents((prev) => [...prev.slice(-99), data]);
+      } catch { /* ignore */ }
+    });
+    return () => es.close();
+  }, [taskId]);
+
+  // Auto-scroll
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+  }, [events.length]);
+
+  // Also fetch recent history for this agent
+  const { data: history } = useQuery({
+    queryKey: ['agent-events', agentId],
+    queryFn: () => api.getEventHistory(50),
+    refetchInterval: 10_000,
+  });
+
+  const filtered = useMemo(() => {
+    const hist = (history ?? []).filter((ev) => ev.agent_id === agentId || ev.to === agentId);
+    // Merge with live events, deduplicate by timestamp+state
+    const seen = new Set(events.map((e) => `${e.timestamp}:${e.state}`));
+    const merged = [...hist.filter((h) => !seen.has(`${h.timestamp}:${h.state}`)), ...events];
+    return merged.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()).slice(-50);
+  }, [history, events, agentId]);
+
+  return (
+    <div className="mt-3 pt-3 border-t border-zinc-700/50">
+      <div className="flex items-center justify-between mb-2">
+        <h4 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+          Live Activity Stream
+        </h4>
+        {taskId && (
+          <span className="flex items-center gap-1 text-[10px] text-zinc-600">
+            <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
+            streaming task {taskId.slice(0, 8)}
+          </span>
+        )}
+      </div>
+      <div
+        ref={scrollRef}
+        className="max-h-48 overflow-y-auto space-y-0.5 font-mono text-[11px]"
+      >
+        {filtered.length === 0 && (
+          <div className="text-zinc-600 text-center py-3">No events yet</div>
+        )}
+        {filtered.map((ev, i) => {
+          const isIncoming = ev.to === agentId;
+          return (
+            <div
+              key={`${ev.timestamp}-${i}`}
+              className={`flex items-start gap-2 px-2 py-0.5 rounded ${
+                isIncoming ? 'bg-blue-500/5' : 'bg-zinc-800/30'
+              }`}
+            >
+              <span className="text-zinc-600 whitespace-nowrap shrink-0">
+                {new Date(ev.timestamp).toLocaleTimeString()}
+              </span>
+              <span className={isIncoming ? 'text-blue-400' : 'text-amber-400'}>
+                {isIncoming ? '←' : '→'}
+              </span>
+              <span className={STATE_COLOR[ev.state] ?? 'text-zinc-400'}>
+                {ev.state.replace(/_/g, ' ')}
+              </span>
+              {ev.detail && (
+                <span className="text-zinc-600 truncate">{ev.detail}</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Pool summary bar
 // ---------------------------------------------------------------------------
 
@@ -211,18 +629,9 @@ function PoolSummary({
   metricsMap: Map<string, AgentMetrics>;
   busyAgents: Set<string>;
 }) {
-  const totalTasks = agents.reduce((sum, a) => {
-    const m = metricsMap.get(a.agent_id);
-    return sum + (m?.total_tasks ?? 0);
-  }, 0);
-  const totalCompleted = agents.reduce((sum, a) => {
-    const m = metricsMap.get(a.agent_id);
-    return sum + (m?.tasks_completed ?? 0);
-  }, 0);
-  const totalTokens = agents.reduce((sum, a) => {
-    const m = metricsMap.get(a.agent_id);
-    return sum + (m?.tokens_used ?? 0);
-  }, 0);
+  const totalTasks = agents.reduce((sum, a) => sum + (metricsMap.get(a.agent_id)?.total_tasks ?? 0), 0);
+  const totalCompleted = agents.reduce((sum, a) => sum + (metricsMap.get(a.agent_id)?.tasks_completed ?? 0), 0);
+  const totalTokens = agents.reduce((sum, a) => sum + (metricsMap.get(a.agent_id)?.tokens_used ?? 0), 0);
   const rates = agents
     .map((a) => metricsMap.get(a.agent_id)?.success_rate)
     .filter((r): r is number => r != null && !isNaN(r));
@@ -261,27 +670,19 @@ function AgentDetail({
   currentTask,
   recentTasks,
   recentEvents,
-  poolAccent,
 }: {
   agent: Agent;
   metrics: AgentMetrics | undefined;
   currentTask: Task | undefined;
   recentTasks: Task[];
   recentEvents: HistoryEvent[];
-  poolAccent: string;
 }) {
-  void poolAccent; // reserved for future accent-colored elements
-  const stateColor: Record<string, string> = {
-    in_progress: 'text-amber-400',
-    in_review: 'text-purple-400',
-    approved: 'text-emerald-400',
-    merged: 'text-green-400',
-    closed: 'text-zinc-500',
-    cancelled: 'text-red-400',
-    verified: 'text-green-300',
-    created: 'text-zinc-400',
-    assigned: 'text-blue-400',
-  };
+  const amendAttempts = useMemo(() => {
+    if (!currentTask) return 0;
+    return countAmendAttempts(
+      recentEvents.filter((ev) => ev.task_id === currentTask.id),
+    );
+  }, [currentTask, recentEvents]);
 
   return (
     <div className="mt-3 pt-3 border-t border-zinc-700/50 space-y-4">
@@ -299,32 +700,51 @@ function AgentDetail({
         </div>
       )}
 
-      {/* Current task */}
+      {/* Current task with progress */}
       {currentTask && (
         <div>
           <h4 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-1.5">
             Current Task
           </h4>
-          <div className="p-2 rounded bg-zinc-800/80 border border-zinc-700/50">
+          <div className="p-2.5 rounded bg-zinc-800/80 border border-zinc-700/50">
             <div className="text-sm text-zinc-200 truncate">{currentTask.title}</div>
-            <div className="flex items-center gap-2 mt-1 text-xs">
-              <span className={stateColor[parseTaskState(currentTask.state)] ?? 'text-zinc-500'}>
+            <div className="flex items-center gap-3 mt-2">
+              <PipelineProgress task={currentTask} />
+              <span className={`text-xs ${STATE_COLOR[parseTaskState(currentTask.state)] ?? 'text-zinc-500'}`}>
                 {parseTaskState(currentTask.state).replace(/_/g, ' ')}
               </span>
-              <span className="text-zinc-600">
-                {formatTokens(currentTask.tokens_used)} tokens
-              </span>
-              <span className="text-zinc-600">{relativeTime(currentTask.updated_at)}</span>
+            </div>
+            <div className="flex items-center gap-3 mt-1.5 text-xs text-zinc-500">
+              <span title="Token burn rate">{burnRate(currentTask)} tok</span>
+              <span>{formatTokens(currentTask.tokens_used)} total</span>
+              <span>{relativeTime(currentTask.updated_at)}</span>
+              {amendAttempts > 0 && (
+                <span className="text-yellow-400" title="Amend attempts">
+                  {amendAttempts} amend{amendAttempts > 1 ? 's' : ''}
+                </span>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Recent task history */}
+      {/* Recent task history with mini success chart */}
       {recentTasks.length > 0 && (
         <div>
           <h4 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-1.5">
             Recent Tasks
+            {/* Mini success/fail indicators */}
+            <span className="ml-2 inline-flex gap-0.5">
+              {recentTasks.slice(0, 10).map((task, i) => {
+                const s = parseTaskState(task.state);
+                const color = ['merged', 'verified', 'closed'].includes(s)
+                  ? 'bg-emerald-400'
+                  : s === 'cancelled'
+                    ? 'bg-red-400'
+                    : 'bg-zinc-600';
+                return <span key={i} className={`w-1.5 h-1.5 rounded-full ${color}`} title={`${task.title}: ${s}`} />;
+              })}
+            </span>
           </h4>
           <div className="space-y-1">
             {recentTasks.slice(0, 5).map((task) => (
@@ -334,7 +754,7 @@ function AgentDetail({
               >
                 <span
                   className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                    parseTaskState(task.state) === 'merged' || parseTaskState(task.state) === 'verified' || parseTaskState(task.state) === 'closed'
+                    ['merged', 'verified', 'closed'].includes(parseTaskState(task.state))
                       ? 'bg-emerald-500'
                       : parseTaskState(task.state) === 'cancelled'
                         ? 'bg-red-500'
@@ -342,7 +762,7 @@ function AgentDetail({
                   }`}
                 />
                 <span className="text-zinc-300 truncate flex-1">{task.title}</span>
-                <span className={stateColor[parseTaskState(task.state)] ?? 'text-zinc-500'}>
+                <span className={STATE_COLOR[parseTaskState(task.state)] ?? 'text-zinc-500'}>
                   {parseTaskState(task.state).replace(/_/g, ' ')}
                 </span>
                 <span className="text-zinc-600 whitespace-nowrap">{relativeTime(task.updated_at)}</span>
@@ -352,32 +772,11 @@ function AgentDetail({
         </div>
       )}
 
-      {/* Recent events */}
-      {recentEvents.length > 0 && (
-        <div>
-          <h4 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-1.5">
-            Recent Activity
-          </h4>
-          <div className="space-y-0.5 max-h-40 overflow-y-auto">
-            {recentEvents.slice(0, 10).map((ev, i) => (
-              <div
-                key={`${ev.timestamp}-${ev.state}-${i}`}
-                className="flex items-center gap-2 text-xs px-2 py-1 rounded hover:bg-zinc-800/30"
-              >
-                <span className="text-zinc-600 font-mono whitespace-nowrap">
-                  {new Date(ev.timestamp).toLocaleTimeString()}
-                </span>
-                <span className="text-zinc-400">
-                  {ev.state.replace(/_/g, ' ')}
-                </span>
-                {ev.detail && (
-                  <span className="text-zinc-500 truncate flex-1">{ev.detail}</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* Agent Log Stream */}
+      <AgentLogStream
+        agentId={agent.agent_id}
+        taskId={currentTask?.id}
+      />
 
       {/* Empty state */}
       {!metrics && recentTasks.length === 0 && recentEvents.length === 0 && (
@@ -408,6 +807,7 @@ function AgentCard({
   currentTask,
   recentTasks,
   recentEvents,
+  lastActive,
   isExpanded,
   onToggle,
   isHighlighted,
@@ -417,6 +817,7 @@ function AgentCard({
   currentTask: Task | undefined;
   recentTasks: Task[];
   recentEvents: HistoryEvent[];
+  lastActive: string | null;
   isExpanded: boolean;
   onToggle: () => void;
   isHighlighted?: boolean;
@@ -449,7 +850,7 @@ function AgentCard({
                 : 'bg-zinc-700/50 text-zinc-500'
             }`}
           >
-            {isBusy ? 'busy' : 'idle'}
+            {isBusy ? 'busy' : lastActive ? `idle ${relativeTimeSince(lastActive)}` : 'idle'}
           </span>
         </div>
         <div className="flex items-center gap-3">
@@ -467,15 +868,22 @@ function AgentCard({
         </div>
       </div>
 
-      {/* Current task summary (collapsed view) */}
+      {/* Current task summary with progress (collapsed view) */}
       {!isExpanded && currentTask && (
-        <div className="mt-1.5 pl-[18px]">
-          <div className="text-xs text-zinc-400 truncate">{currentTask.title}</div>
+        <div className="mt-1.5 pl-[18px] space-y-1">
+          <div className="flex items-center gap-2">
+            <PipelineProgress task={currentTask} />
+            <span className="text-xs text-zinc-400 truncate">{currentTask.title}</span>
+          </div>
+          <div className="flex items-center gap-3 text-[10px] text-zinc-600">
+            <span>{burnRate(currentTask)} tok</span>
+            <span>{formatTokens(currentTask.tokens_used)} total</span>
+          </div>
         </div>
       )}
 
-      {/* Compact metrics row (collapsed view) */}
-      {!isExpanded && metrics && metrics.total_tasks > 0 && (
+      {/* Compact metrics row (collapsed, mobile) */}
+      {!isExpanded && !currentTask && metrics && metrics.total_tasks > 0 && (
         <div className="mt-1.5 pl-[18px] flex items-center gap-3 text-xs text-zinc-500 sm:hidden">
           <span>{metrics.tasks_completed} done</span>
           <span>{formatRate(metrics.success_rate)}</span>
@@ -491,9 +899,103 @@ function AgentCard({
           currentTask={currentTask}
           recentTasks={recentTasks}
           recentEvents={recentEvents}
-          poolAccent={poolMeta.accent}
         />
       )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Filter/Sort toolbar
+// ---------------------------------------------------------------------------
+
+function Toolbar({
+  filter,
+  setFilter,
+  sort,
+  setSort,
+  viewTab,
+  setViewTab,
+  busyCount,
+  totalCount,
+}: {
+  filter: FilterMode;
+  setFilter: (f: FilterMode) => void;
+  sort: SortMode;
+  setSort: (s: SortMode) => void;
+  viewTab: ViewTab;
+  setViewTab: (t: ViewTab) => void;
+  busyCount: number;
+  totalCount: number;
+}) {
+  return (
+    <div className="flex items-center justify-between flex-wrap gap-2">
+      <div className="flex items-center gap-2">
+        {/* View tabs */}
+        <div className="flex bg-zinc-800 rounded-lg p-0.5">
+          {[
+            { key: 'grid' as ViewTab, label: 'Grid' },
+            { key: 'heatmap' as ViewTab, label: 'Heatmap' },
+            { key: 'comms' as ViewTab, label: 'Comms' },
+          ].map((tab) => (
+            <button
+              key={tab.key}
+              onClick={() => setViewTab(tab.key)}
+              className={`px-3 py-1 text-xs rounded-md transition-colors ${
+                viewTab === tab.key
+                  ? 'bg-zinc-700 text-zinc-100 shadow-sm'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Filter */}
+        <div className="flex bg-zinc-800 rounded-lg p-0.5 ml-2">
+          {[
+            { key: 'all' as FilterMode, label: `All (${totalCount})` },
+            { key: 'busy' as FilterMode, label: `Busy (${busyCount})` },
+            { key: 'idle' as FilterMode, label: `Idle (${totalCount - busyCount})` },
+          ].map((f) => (
+            <button
+              key={f.key}
+              onClick={() => setFilter(f.key)}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+                filter === f.key
+                  ? 'bg-zinc-700 text-zinc-100 shadow-sm'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Sort */}
+      <div className="flex items-center gap-1 text-xs text-zinc-500">
+        <span>Sort:</span>
+        {[
+          { key: 'name' as SortMode, label: 'Name' },
+          { key: 'tasks' as SortMode, label: 'Tasks' },
+          { key: 'tokens' as SortMode, label: 'Tokens' },
+          { key: 'rate' as SortMode, label: 'Success' },
+        ].map((s) => (
+          <button
+            key={s.key}
+            onClick={() => setSort(s.key)}
+            className={`px-2 py-0.5 rounded transition-colors ${
+              sort === s.key
+                ? 'bg-zinc-700 text-zinc-200'
+                : 'hover:text-zinc-300'
+            }`}
+          >
+            {s.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -504,6 +1006,9 @@ function AgentCard({
 
 export function AgentView({ taskId }: { taskId?: string | null }) {
   const [expandedAgent, setExpandedAgent] = useState<string | null>(null);
+  const [filter, setFilter] = useState<FilterMode>('all');
+  const [sort, setSort] = useState<SortMode>('name');
+  const [viewTab, setViewTab] = useState<ViewTab>('grid');
 
   // Fetch agents, tasks, and event history on an auto-refresh loop
   const { data: agents } = useQuery({
@@ -520,12 +1025,10 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
 
   const { data: eventHistory } = useQuery({
     queryKey: ['event-history'],
-    queryFn: () => api.getEventHistory(200),
+    queryFn: () => api.getEventHistory(500),
     refetchInterval: REFETCH_INTERVAL,
   });
 
-  // Fetch metrics for all agents. useQueries alternative: just fetch individually
-  // and combine them into a map. We use a single query that fetches all in parallel.
   const agentIds = useMemo(() => (agents ?? []).map((a) => a.agent_id), [agents]);
 
   const { data: allMetrics } = useQuery({
@@ -539,7 +1042,7 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
         .filter((r): r is PromiseFulfilledResult<AgentMetrics> => r.status === 'fulfilled')
         .map((r) => r.value);
     },
-    refetchInterval: 30_000, // less aggressive than main polling — metrics are slow-changing
+    refetchInterval: 30_000,
     enabled: agentIds.length > 0,
     retry: false,
   });
@@ -578,7 +1081,6 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
         }
       }
     }
-    // Sort each list by updated_at descending
     for (const [, list] of map) {
       list.sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
     }
@@ -588,27 +1090,38 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
   const agentEventsMap = useMemo(() => {
     const map = new Map<string, HistoryEvent[]>();
     for (const ev of eventHistory ?? []) {
-      const list = map.get(ev.agent_id) ?? [];
+      const id = ev.agent_id?.replace(/^@/, '');
+      if (!id) continue;
+      const list = map.get(id) ?? [];
       list.push(ev);
-      map.set(ev.agent_id, list);
+      map.set(id, list);
     }
-    // Sort descending by timestamp
     for (const [, list] of map) {
       list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
     }
     return map;
   }, [eventHistory]);
 
+  // Last active timestamp per agent
+  const lastActiveMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [agentId, events] of agentEventsMap) {
+      if (events.length > 0) {
+        map.set(agentId, events[0].timestamp); // already sorted desc
+      }
+    }
+    return map;
+  }, [agentEventsMap]);
+
   const busyAgents = useMemo(() => new Set(agentTaskMap.keys()), [agentTaskMap]);
 
-  // Find the agent assigned to the selected task
   const selectedTaskAgent = useMemo(() => {
     if (!taskId || !tasks) return null;
     const task = tasks.find((t) => t.id === taskId);
     return task?.agent?.replace(/^@/, '') ?? null;
   }, [taskId, tasks]);
 
-  // Group agents by pool, preserving POOL_ORDER
+  // Group agents by pool
   const grouped = useMemo(() => {
     const groups: Array<{ pool: string; agents: Agent[] }> = [];
     const poolMap = new Map<string, Agent[]>();
@@ -619,7 +1132,6 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
       poolMap.set(agent.pool, list);
     }
 
-    // First add pools in defined order
     for (const pool of POOL_ORDER) {
       const poolAgents = poolMap.get(pool);
       if (poolAgents) {
@@ -627,13 +1139,42 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
         poolMap.delete(pool);
       }
     }
-    // Then any remaining pools
     for (const [pool, poolAgents] of poolMap) {
       groups.push({ pool, agents: poolAgents });
     }
 
     return groups;
   }, [agents]);
+
+  // Filtered and sorted grouped agents
+  const filteredGrouped = useMemo(() => {
+    return grouped.map(({ pool, agents: poolAgents }) => {
+      let filtered_agents = poolAgents;
+
+      // Filter
+      if (filter === 'busy') {
+        filtered_agents = filtered_agents.filter((a) => busyAgents.has(a.agent_id));
+      } else if (filter === 'idle') {
+        filtered_agents = filtered_agents.filter((a) => !busyAgents.has(a.agent_id));
+      }
+
+      // Sort
+      filtered_agents = [...filtered_agents].sort((a, b) => {
+        switch (sort) {
+          case 'tasks':
+            return (metricsMap.get(b.agent_id)?.total_tasks ?? 0) - (metricsMap.get(a.agent_id)?.total_tasks ?? 0);
+          case 'tokens':
+            return (metricsMap.get(b.agent_id)?.tokens_used ?? 0) - (metricsMap.get(a.agent_id)?.tokens_used ?? 0);
+          case 'rate':
+            return (metricsMap.get(b.agent_id)?.success_rate ?? 0) - (metricsMap.get(a.agent_id)?.success_rate ?? 0);
+          default:
+            return a.agent_id.localeCompare(b.agent_id);
+        }
+      });
+
+      return { pool, agents: filtered_agents };
+    }).filter(({ agents: a }) => a.length > 0);
+  }, [grouped, filter, sort, busyAgents, metricsMap]);
 
   const toggleAgent = useCallback(
     (agentId: string) => {
@@ -642,12 +1183,11 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
     [],
   );
 
-  // Overall summary
   const totalAgents = agents?.length ?? 0;
   const totalBusy = busyAgents.size;
 
   return (
-    <div className="p-4 space-y-6 overflow-y-auto">
+    <div className="p-4 space-y-4 overflow-y-auto">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
@@ -674,17 +1214,44 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
         </div>
       </div>
 
-      {/* Pool sections */}
-      {grouped.map(({ pool, agents: poolAgents }) => {
+      {/* Toolbar */}
+      <Toolbar
+        filter={filter}
+        setFilter={setFilter}
+        sort={sort}
+        setSort={setSort}
+        viewTab={viewTab}
+        setViewTab={setViewTab}
+        busyCount={totalBusy}
+        totalCount={totalAgents}
+      />
+
+      {/* Views */}
+      {viewTab === 'heatmap' && (
+        <PoolHeatmap
+          grouped={grouped}
+          metricsMap={metricsMap}
+          busyAgents={busyAgents}
+          agentTaskMap={agentTaskMap}
+          agentEventsMap={agentEventsMap}
+        />
+      )}
+
+      {viewTab === 'comms' && (
+        <CommunicationGraph
+          agents={agents ?? []}
+          eventHistory={eventHistory ?? []}
+        />
+      )}
+
+      {/* Grid view (default) — also shown below heatmap/comms */}
+      {filteredGrouped.map(({ pool, agents: poolAgents }) => {
         const meta = POOL_META[pool] ?? FALLBACK_POOL_META;
         return (
           <div key={pool}>
-            {/* Pool header */}
             <div className="flex items-center justify-between mb-2">
               <div>
-                <h3
-                  className={`text-xs font-semibold uppercase tracking-wider ${meta.text}`}
-                >
+                <h3 className={`text-xs font-semibold uppercase tracking-wider ${meta.text}`}>
                   {meta.label}
                 </h3>
                 <p className="text-xs text-zinc-600 mt-0.5">{meta.description}</p>
@@ -696,7 +1263,6 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
               />
             </div>
 
-            {/* Agent cards grid */}
             <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-2">
               {poolAgents.map((agent) => (
                 <AgentCard
@@ -706,6 +1272,7 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
                   currentTask={agentTaskMap.get(agent.agent_id)}
                   recentTasks={agentHistoryMap.get(agent.agent_id) ?? []}
                   recentEvents={agentEventsMap.get(agent.agent_id) ?? []}
+                  lastActive={lastActiveMap.get(agent.agent_id) ?? null}
                   isExpanded={expandedAgent === agent.agent_id}
                   onToggle={() => toggleAgent(agent.agent_id)}
                   isHighlighted={selectedTaskAgent === agent.agent_id}
@@ -716,12 +1283,19 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
         );
       })}
 
-      {/* Empty state */}
+      {/* Empty states */}
       {totalAgents === 0 && (
         <div className="text-center py-12">
           <div className="text-zinc-500 text-sm">No agents registered</div>
           <div className="text-zinc-600 text-xs mt-1">
             Agents will appear here once the swarm daemon is running
+          </div>
+        </div>
+      )}
+      {totalAgents > 0 && filteredGrouped.length === 0 && (
+        <div className="text-center py-8">
+          <div className="text-zinc-500 text-sm">
+            No agents match filter "{filter}"
           </div>
         </div>
       )}
