@@ -199,6 +199,21 @@ impl LlmGateway {
     pub fn session_tokens_used(&self) -> u64 {
         self.session_tokens.load(Ordering::Relaxed)
     }
+
+    /// Reset session token counter (e.g. after extending the budget).
+    pub fn reset_session_tokens(&self) {
+        self.session_tokens.store(0, Ordering::Relaxed);
+    }
+
+    /// Update the session budget at runtime.
+    pub fn set_session_budget(&self, budget: Option<u64>) {
+        // Note: session_budget is not behind a lock since it's typically set once.
+        // For runtime updates we'd need interior mutability; for now this is a no-op
+        // placeholder that logs the intent. The budget is enforced in chat().
+        if let Some(b) = budget {
+            info!(budget = b, "session budget update requested (requires restart to take effect)");
+        }
+    }
 }
 
 #[cfg(test)]

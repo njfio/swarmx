@@ -45,9 +45,12 @@ pub struct Conductor {
     inbox: mpsc::Receiver<Message>,
     event_tx: broadcast::Sender<Message>,
     store: SharedStore,
+    gateway: Arc<LlmGateway>,
     gatekeeper: GateKeeper,
     router: TaskRouter,
     config: ConductorConfig,
+    /// Default per-task token budget.
+    task_budget_default: u64,
     /// Map of task_id -> worktree path for gate checks.
     worktree_paths: HashMap<TaskId, PathBuf>,
     /// Map of task_id -> handoff summary for reviewer context.
@@ -93,15 +96,17 @@ impl Conductor {
         config: ConductorConfig,
     ) -> Self {
         let gatekeeper = GateKeeper::new(store.clone());
-        let router = TaskRouter::new(gateway);
+        let router = TaskRouter::new(gateway.clone());
         Self {
             agents: HashMap::new(),
             inbox,
             event_tx,
             store,
+            gateway,
             gatekeeper,
             router,
             config,
+            task_budget_default: 2_000_000,
             worktree_paths: HashMap::new(),
             handoff_summaries: HashMap::new(),
             memory: None,
@@ -150,6 +155,11 @@ impl Conductor {
     /// Set scaffolds root path for evolution apply/rollback.
     pub fn set_scaffolds_root(&mut self, path: PathBuf) {
         self.scaffolds_root = Some(path);
+    }
+
+    /// Set the default per-task token budget.
+    pub fn set_task_budget_default(&mut self, budget: u64) {
+        self.task_budget_default = budget;
     }
 
     pub fn register_agent(&mut self, handle: ActorHandle) {
@@ -470,6 +480,8 @@ impl Conductor {
                 }
                 self.update_task_in_store(&task).await;
             }
+            // Set per-task token budget
+            self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
 
             self.emit_state_change(task_id, None, "planning_started", Some("routing to @spec for requirements analysis".into())).await;
             self.planning_state.insert(task_id, PlanningContext {
@@ -514,6 +526,8 @@ impl Conductor {
             self.update_task_in_store(&task).await;
             self.emit_state_change(task_id, Some(target), "in_progress", Some(format!("routed to {}", target))).await;
         }
+        // Set per-task token budget
+        self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
 
         // Assemble context using ContextBuilder (PRD §11.4)
         let description = {
@@ -906,6 +920,8 @@ impl Conductor {
             self.emit_state_change(task_id, Some(target), "in_progress",
                 Some(format!("sub-task assigned to @{}", target))).await;
         }
+        // Set per-task token budget for sub-task
+        self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
         let routed_msg = Message::new(
             AgentId::Conductor, target,
             MessageKind::TaskAssign, task_id,

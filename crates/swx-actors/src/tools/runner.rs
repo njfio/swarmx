@@ -18,6 +18,13 @@ const LOOP_HISTORY_SIZE: usize = 10;
 const LOOP_THRESHOLD: usize = 3;
 /// Maximum correction attempts before auto-stop.
 const MAX_CORRECTIONS: u32 = 3;
+/// Default max context tokens before sliding window trims old messages.
+/// ~120K tokens leaves room for response within Claude's 200K context.
+const DEFAULT_MAX_CONTEXT_TOKENS: usize = 120_000;
+/// Approximate characters per token for estimation.
+const CHARS_PER_TOKEN: usize = 4;
+/// Minimum number of recent messages to always preserve (beyond system + initial user).
+const MIN_PRESERVED_MESSAGES: usize = 6;
 
 /// Tracks a tool call signature for loop detection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -96,9 +103,108 @@ impl LoopDetector {
     }
 }
 
+/// Estimate token count from a chat message.
+fn estimate_message_tokens(msg: &ChatMessage) -> usize {
+    let mut chars = msg.content.len();
+    for tc in &msg.tool_calls {
+        chars += tc.name.len() + tc.input.to_string().len();
+    }
+    for tr in &msg.tool_results {
+        chars += tr.content.len();
+    }
+    (chars + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN
+}
+
+/// Trim conversation history to fit within token budget.
+/// Always preserves: messages[0] (system prompt), messages[1] (initial user message),
+/// and the last MIN_PRESERVED_MESSAGES messages. Drops middle messages when over budget.
+fn trim_context(messages: &mut Vec<ChatMessage>, max_tokens: usize) {
+    if messages.len() <= 2 + MIN_PRESERVED_MESSAGES {
+        return; // Nothing to trim
+    }
+
+    let total: usize = messages.iter().map(estimate_message_tokens).sum();
+    if total <= max_tokens {
+        return; // Within budget
+    }
+
+    // Calculate tokens used by preserved messages (first 2 + last MIN_PRESERVED_MESSAGES)
+    let preserved_start = messages[..2].iter().map(estimate_message_tokens).sum::<usize>();
+    let tail_start = messages.len().saturating_sub(MIN_PRESERVED_MESSAGES);
+    let preserved_end: usize = messages[tail_start..].iter().map(estimate_message_tokens).sum();
+    let preserved_tokens = preserved_start + preserved_end;
+
+    if preserved_tokens >= max_tokens {
+        // Even preserved messages exceed budget; just keep system + initial + recent
+        let tail: Vec<ChatMessage> = messages.split_off(tail_start);
+        messages.truncate(2);
+        messages.push(ChatMessage::new(
+            Role::User,
+            "[Context trimmed: earlier conversation history was removed to fit within the context window. Continue from the most recent state.]".to_string(),
+        ));
+        messages.extend(tail);
+        warn!(
+            preserved = messages.len(),
+            "context heavily trimmed — only system prompt + initial + recent turns remain"
+        );
+        return;
+    }
+
+    // Remove middle messages (oldest first) until within budget
+    let budget_for_middle = max_tokens - preserved_tokens;
+
+    // Scan from newest middle message backward, accumulating tokens
+    let middle_msgs: Vec<(usize, usize)> = messages[2..tail_start]
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (2 + i, estimate_message_tokens(m)))
+        .collect();
+
+    let mut kept_indices: Vec<usize> = Vec::new();
+    let mut running = 0;
+    for &(idx, tokens) in middle_msgs.iter().rev() {
+        if running + tokens <= budget_for_middle {
+            running += tokens;
+            kept_indices.push(idx);
+        }
+    }
+    kept_indices.sort();
+
+    let trimmed_count = middle_msgs.len() - kept_indices.len();
+    if trimmed_count == 0 {
+        return;
+    }
+
+    // Rebuild messages: [system, initial, trim_notice, kept_middle..., tail...]
+    let system = messages[0].clone();
+    let initial = messages[1].clone();
+    let tail: Vec<ChatMessage> = messages[tail_start..].to_vec();
+    let kept_middle: Vec<ChatMessage> = kept_indices.iter().map(|&i| messages[i].clone()).collect();
+
+    messages.clear();
+    messages.push(system);
+    messages.push(initial);
+    messages.push(ChatMessage::new(
+        Role::User,
+        format!(
+            "[Context trimmed: {} earlier messages removed to fit within context window. Continue from the most recent state.]",
+            trimmed_count
+        ),
+    ));
+    messages.extend(kept_middle);
+    messages.extend(tail);
+
+    info!(
+        trimmed = trimmed_count,
+        remaining = messages.len(),
+        "context window trimmed to stay within budget"
+    );
+}
+
 pub struct AgentRunner {
     gateway: Arc<LlmGateway>,
     max_iterations: u32,
+    max_context_tokens: usize,
     stream_fanout: Option<StreamFanOut>,
 }
 
@@ -107,12 +213,18 @@ impl AgentRunner {
         Self {
             gateway,
             max_iterations: 50,
+            max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
             stream_fanout: None,
         }
     }
 
     pub fn with_max_iterations(mut self, max: u32) -> Self {
         self.max_iterations = max;
+        self
+    }
+
+    pub fn with_max_context_tokens(mut self, max: usize) -> Self {
+        self.max_context_tokens = max;
         self
     }
 
@@ -144,6 +256,12 @@ impl AgentRunner {
 
         loop {
             iterations += 1;
+
+            // Trim context if conversation has grown beyond the window limit
+            if iterations > 1 {
+                trim_context(&mut messages, self.max_context_tokens);
+            }
+
             let mut turn_text = String::new();
             let mut turn_tool_calls: Vec<ToolCall> = Vec::new();
             let mut stop_reason = StopReason::EndTurn;
@@ -207,16 +325,28 @@ impl AgentRunner {
                     }
                 }
                 Err(e) => {
-                    error!(error = %e, "LLM call failed");
+                    let err_str = e.to_string();
+                    // On budget exhaustion, return what we have so far instead of a raw error
+                    let summary = if err_str.contains("budget exhausted") {
+                        warn!(error = %e, iterations, "token budget exhausted, returning partial results");
+                        if last_text.is_empty() {
+                            format!("Agent stopped: {}", err_str)
+                        } else {
+                            last_text.clone()
+                        }
+                    } else {
+                        error!(error = %e, "LLM call failed");
+                        format!("LLM error: {}", e)
+                    };
                     if let Some(ref fanout) = self.stream_fanout {
                         fanout.send(StreamEvent::Error {
                             agent_id: agent_id.to_string(),
                             task_id: task_id.to_string(),
-                            error: e.to_string(),
+                            error: err_str,
                         });
                     }
                     return AgentRunResult {
-                        summary: format!("LLM error: {}", e),
+                        summary,
                         artifacts,
                         iterations,
                         total_input_tokens: total_input,
@@ -666,5 +796,82 @@ mod tests {
             "summary should mention loop: {}",
             result.summary
         );
+    }
+
+    #[test]
+    fn estimate_message_tokens_basic() {
+        let msg = ChatMessage::new(Role::User, "hello world"); // 11 chars -> ~3 tokens
+        let tokens = estimate_message_tokens(&msg);
+        assert_eq!(tokens, 3); // ceil(11/4) = 3
+    }
+
+    #[test]
+    fn trim_context_noop_when_under_budget() {
+        let mut messages = vec![
+            ChatMessage::new(Role::System, "system"),
+            ChatMessage::new(Role::User, "task"),
+            ChatMessage::new(Role::Assistant, "reply"),
+        ];
+        trim_context(&mut messages, 100_000);
+        assert_eq!(messages.len(), 3); // Nothing trimmed
+    }
+
+    #[test]
+    fn trim_context_noop_when_few_messages() {
+        let mut messages = vec![
+            ChatMessage::new(Role::System, "system"),
+            ChatMessage::new(Role::User, "task"),
+        ];
+        trim_context(&mut messages, 1); // Very tight budget
+        assert_eq!(messages.len(), 2); // Can't trim below minimum
+    }
+
+    #[test]
+    fn trim_context_removes_old_middle_messages() {
+        // Create a conversation with many turns that exceeds budget
+        let mut messages = vec![
+            ChatMessage::new(Role::System, "system prompt"),
+            ChatMessage::new(Role::User, "initial task"),
+        ];
+        // Add 20 assistant/user turns (40 messages)
+        for i in 0..20 {
+            messages.push(ChatMessage::new(Role::Assistant, format!("response {}", i)));
+            messages.push(ChatMessage::new(Role::User, format!("follow up {}", i)));
+        }
+        let original_len = messages.len(); // 42
+
+        // Set a tight budget that can't hold all messages
+        // Each message is ~3-4 tokens, 42 messages ~ 150 tokens
+        // Set budget to ~50 tokens
+        trim_context(&mut messages, 50);
+
+        // Should have trimmed some middle messages
+        assert!(messages.len() < original_len, "should have trimmed messages");
+        // Should still have system prompt and initial user message
+        assert_eq!(messages[0].role, Role::System);
+        assert!(messages[0].content.contains("system prompt"));
+        assert_eq!(messages[1].role, Role::User);
+        assert!(messages[1].content.contains("initial task"));
+        // Should have a trim notice
+        assert!(messages.iter().any(|m| m.content.contains("Context trimmed")));
+    }
+
+    #[test]
+    fn trim_context_preserves_recent_messages() {
+        let mut messages = vec![
+            ChatMessage::new(Role::System, "s"),
+            ChatMessage::new(Role::User, "u"),
+        ];
+        for i in 0..20 {
+            messages.push(ChatMessage::new(Role::Assistant, format!("a{}", i)));
+            messages.push(ChatMessage::new(Role::User, format!("u{}", i)));
+        }
+        // The last few messages should be a19, u19 etc
+        let last_content = messages.last().unwrap().content.clone();
+
+        trim_context(&mut messages, 30);
+
+        // Last message should still be present
+        assert!(messages.iter().any(|m| m.content == last_content));
     }
 }
