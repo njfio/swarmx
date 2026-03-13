@@ -1057,7 +1057,7 @@ async fn memory_search(
             let outcome = match &ep.outcome {
                 swx_memory::Outcome::Pass => "pass".to_string(),
                 swx_memory::Outcome::Fail { reason, stage } => {
-                    format!("fail:{stage}:{reason}")
+                    format!("fail:{reason}:{stage}")
                 }
             };
             EpisodeJson {
