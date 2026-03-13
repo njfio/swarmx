@@ -192,6 +192,7 @@ pub fn build_handoff(agent_id: AgentId, task_id: TaskId, result: AgentRunResult)
             next_focus: vec![],
             deviations: vec![],
             verification_report: None,
+            tokens_used: result.total_input_tokens + result.total_output_tokens,
         }),
     )
 }

@@ -242,6 +242,9 @@ pub struct Handoff {
     pub deviations: Vec<String>,
     /// Verification report from code-change-verification skill. Populated in Plan 2+.
     pub verification_report: Option<serde_json::Value>,
+    /// Total tokens consumed by the agent run (input + output).
+    #[serde(default)]
+    pub tokens_used: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,6 +309,7 @@ mod tests {
             next_focus: vec!["add tests".into()],
             deviations: vec![],
             verification_report: None,
+            tokens_used: 0,
         });
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"handoff\""));
