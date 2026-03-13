@@ -41,7 +41,7 @@ impl EpisodicStore {
         rows.iter().map(|r| from_row(r)).collect()
     }
 
-    /// Find episodes with a generalizable lesson that haven't been consolidated.
+    /// Find episodes that haven't been consolidated yet.
     pub async fn unconsolidated(&self) -> Result<Vec<EpisodicMemory>, MemoryError> {
         let store = self.store.lock().await;
         let rows = store.unconsolidated_episodes()?;

@@ -337,14 +337,15 @@ Given a task description, its outcome (pass/fail), and prior history, produce a 
   \"what_failed\": [\"list of things that went wrong\"],
   \"root_cause\": \"root cause if failure, null if pass\",
   \"strategy_for_next_attempt\": \"what to try differently next time, null if not applicable\",
-  \"generalizable_lesson\": \"a lesson other agents can learn from, null if none\"
+  \"generalizable_lesson\": \"a lesson other agents can learn from — ALWAYS provide one\"
 }
 ```
 
 Rules:
 - Be specific and actionable. Avoid vague statements.
+- ALWAYS provide a generalizable_lesson — this is required for both pass and fail outcomes. Extract a reusable insight that would help any agent facing a similar situation.
 - For passing tasks, focus on what_worked and generalizable_lesson.
-- For failing tasks, root_cause and strategy_for_next_attempt are critical.
+- For failing tasks, root_cause, strategy_for_next_attempt, and generalizable_lesson are all critical.
 - Keep each list item to one sentence.
 - Output ONLY the JSON object, no additional text.";
 
