@@ -116,6 +116,7 @@ impl Actor for StubPlanningAgent {
                 next_focus: vec![],
                 deviations: vec![],
                 verification_report: None,
+                tokens_used: 0,
             }),
         )])
     }
@@ -152,6 +153,7 @@ impl Actor for StubBackendAgent {
                 next_focus: vec![],
                 deviations: vec![],
                 verification_report: None,
+                tokens_used: 0,
             }),
         )])
     }

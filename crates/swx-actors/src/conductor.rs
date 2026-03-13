@@ -797,9 +797,10 @@ impl Conductor {
             }
         };
 
-        // Copy artifacts from handoff into task.outputs
+        // Copy artifacts and token usage from handoff into task
         if let MessagePayload::Handoff(ref handoff) = msg.payload {
             task.outputs = handoff.artifacts.clone();
+            task.tokens_used = task.tokens_used.saturating_add(handoff.tokens_used);
         }
 
         // Gate 3: Implementation Complete
@@ -2199,6 +2200,7 @@ mod tests {
                     next_focus: vec![],
                     deviations: vec![],
                     verification_report: None,
+                    tokens_used: 0,
                 }),
             )])
         }
@@ -2408,6 +2410,7 @@ mod tests {
                 next_focus: vec![],
                 deviations: vec![],
                 verification_report: None,
+                tokens_used: 0,
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -2582,6 +2585,7 @@ mod tests {
                 next_focus: vec![],
                 deviations: vec![],
                 verification_report: None,
+                tokens_used: 0,
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -2706,7 +2710,7 @@ mod tests {
                     checksum: Sha256("abc".into()), description: "impl".into(),
                 }],
                 limitations: vec![], next_focus: vec![], deviations: vec![],
-                verification_report: None,
+                verification_report: None, tokens_used: 0,
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -2753,7 +2757,7 @@ mod tests {
                     checksum: Sha256("abc".into()), description: "impl".into(),
                 }],
                 limitations: vec![], next_focus: vec![], deviations: vec![],
-                verification_report: None,
+                verification_report: None, tokens_used: 0,
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
