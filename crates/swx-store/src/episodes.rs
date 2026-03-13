@@ -158,7 +158,7 @@ impl Store {
                     generalizable_lesson, tools_used, skills_invoked, tokens_used, duration_ms,
                     consolidated, created_at
              FROM episodes
-             WHERE consolidated = 0 AND generalizable_lesson IS NOT NULL
+             WHERE consolidated = 0
              ORDER BY created_at ASC"
         )?;
 
@@ -375,8 +375,9 @@ mod tests {
         store.insert_episode(&ep3).unwrap();
 
         let uncons = store.unconsolidated_episodes().unwrap();
-        assert_eq!(uncons.len(), 1); // only ep-1 (has lesson + not consolidated)
+        assert_eq!(uncons.len(), 2); // ep-1 and ep-2 (not consolidated), ep-3 excluded (consolidated)
         assert_eq!(uncons[0].id, "ep-1");
+        assert_eq!(uncons[1].id, "ep-2");
     }
 
     #[test]
