@@ -137,3 +137,41 @@ export interface AIConfig {
   autoSaveInterval: number;
   storageKey: string;
 }
+
+// ============ Default AI Configuration ============
+export const DEFAULT_AI_CONFIG: AIConfig = {
+  // Neural network architecture
+  hiddenLayers: [64, 32],
+  learningRate: 0.001,
+  
+  // Q-Learning parameters
+  discountFactor: 0.95,
+  explorationRate: 1.0,
+  explorationDecay: 0.995,
+  minExploration: 0.05,
+  
+  // Training settings
+  memorySize: 10000,
+  batchSize: 64,
+  trainingInterval: 4,
+  
+  // State representation
+  sensorRays: 8,
+  sensorRange: 200,
+  healthLevels: 5,
+  
+  // Reward weights
+  rewardEnemyKill: 100,
+  rewardDamageTaken: -20,
+  rewardItemCollect: 50,
+  rewardRoomClear: 200,
+  rewardReachExit: 500,
+  rewardDeath: -500,
+  rewardSurvival: 0.1,
+  rewardComboHit: 25,
+  rewardTimePenalty: -0.01,
+  
+  // Persistence
+  autoSaveInterval: 10,
+  storageKey: 'ninja-roguelike-ai-model',
+};

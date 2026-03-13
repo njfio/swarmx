@@ -1,37 +1,38 @@
 /**
- * AI System for Ninja Gaiden Roguelike
- * Exports all AI-related modules
+ * AI Module Index
+ * 
+ * Central export point for all AI-related functionality.
+ * 
+ * @module ai
  */
 
-export { AIController } from './AIController';
-export { QNetwork } from './QNetwork';
-export type { NetworkWeights, NetworkInfo } from './QNetwork';
-export { ExperienceReplay } from './ExperienceReplay';
-export { StateEncoder } from './StateEncoder';
-export { RewardSystem } from './RewardSystem';
-export type { GameEvents, RewardBreakdown } from './RewardSystem';
+// Model persistence
 export { ModelPersistence } from './ModelPersistence';
-export type { 
-  SavedModel, 
-  ModelConfig, 
-  TrainingState, 
-  ModelMetrics, 
-  ModelMetadata, 
-  StorageUsage,
-  Experience as PersistedExperience 
-} from './ModelPersistence';
 
-// Re-export config types
-export type {
-  AIConfig,
-  AIAction,
-  GameState,
-  Experience,
-  AIMetrics,
-  GameEvents as ConfigGameEvents,
-} from '../config/ai.config';
+// Q-Network
+export { QNetwork } from './QNetwork';
+export type { NetworkConfig } from './QNetwork';
 
-export {
-  ACTION_INDICES,
-  REWARDS,
-} from '../config/ai.config';
+// Experience Replay
+export { ExperienceReplay } from './ExperienceReplay';
+export type { Experience } from './ExperienceReplay';
+
+// State Encoder
+export { StateEncoder } from './StateEncoder';
+export type { GameState, StateConfig } from './StateEncoder';
+
+// DQN Agent
+export { DQNAgent, ACTION_SPACE, createDQNAgent } from './DQNAgent';
+export type { DQNAgentConfig, EpisodeResult } from './DQNAgent';
+
+// Reward System
+export { RewardSystem } from './RewardSystem';
+export type { RewardConfig, RewardBreakdown } from './RewardSystem';
+
+// Worker Manager
+export { WorkerManager, createWorkerManager } from './WorkerManager';
+export type { WorkerManagerConfig, PredictResult, TrainResult, WorkerStats } from './WorkerManager';
+
+// Worker DQN Service
+export { WorkerDQNService, createWorkerDQNService } from './WorkerDQNService';
+export type { WorkerDQNConfig } from './WorkerDQNService';

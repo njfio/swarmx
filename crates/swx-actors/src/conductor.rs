@@ -265,6 +265,7 @@ impl Conductor {
                 }
                 MessageKind::ReflectionComplete => {
                     info!(from = %msg.from, task = %msg.task_ref, "reflection complete");
+                    self.emit_state_change(msg.task_ref, Some(AgentId::Reflection), "reflection_complete", Some("reflection recorded".into())).await;
                 }
                 MessageKind::SkillEvolveRequest => {
                     warn!("unexpected SkillEvolveRequest received by conductor");
@@ -281,6 +282,8 @@ impl Conductor {
                             applied = evolutions_applied,
                             "skill evolution complete"
                         );
+                        self.emit_state_change(msg.task_ref, Some(AgentId::SkillEvolver), "skill_evolve_complete",
+                            Some(format!("proposed: {}, applied: {}", evolutions_proposed, evolutions_applied))).await;
                     }
                 }
                 MessageKind::ScaffoldEvolveRequest => {
@@ -298,6 +301,8 @@ impl Conductor {
                             applied = evolutions_applied,
                             "scaffold evolution complete"
                         );
+                        self.emit_state_change(msg.task_ref, Some(AgentId::ScaffoldEvolver), "scaffold_evolve_complete",
+                            Some(format!("proposed: {}, applied: {}", evolutions_proposed, evolutions_applied))).await;
                     }
                 }
                 MessageKind::ConsolidateRequest => {
@@ -1735,6 +1740,7 @@ impl Conductor {
         );
         // Broadcast to event bus for observability
         let _ = self.event_tx.send(msg.clone());
+        self.emit_state_change(task.id, Some(AgentId::Reflection), "reflecting", Some(format!("outcome: {}", outcome))).await;
         self.route_to_agent_nonblocking(&msg);
     }
 

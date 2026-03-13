@@ -92,6 +92,12 @@ export interface PlayerConfig {
   /** Jump force (negative = upward) */
   jumpForce: number;
   
+  /** Variable jump hold force (applied while holding jump) */
+  jumpHoldForce: number;
+  
+  /** Maximum time jump can be held (ms) */
+  jumpHoldDuration: number;
+  
   /** Wall jump horizontal force */
   wallJumpForceX: number;
   
@@ -100,6 +106,21 @@ export interface PlayerConfig {
   
   /** Wall slide fall speed (reduced gravity) */
   wallSlideSpeed: number;
+  
+  /** Wall run upward speed */
+  wallRunSpeed: number;
+  
+  /** Maximum wall run duration (ms) */
+  wallRunDuration: number;
+  
+  /** Wall run cooldown (ms) */
+  wallRunCooldown: number;
+  
+  /** Coyote time - grace period after leaving ground (ms) */
+  coyoteTime: number;
+  
+  /** Jump buffer - input buffer before landing (ms) */
+  jumpBufferTime: number;
   
   /** Maximum health points */
   maxHealth: number;
@@ -118,6 +139,12 @@ export interface PlayerConfig {
   
   /** Dash cooldown (ms) */
   dashCooldown: number;
+  
+  /** Air control multiplier (0-1) */
+  airControl: number;
+  
+  /** Terminal velocity (max fall speed) */
+  maxFallSpeed: number;
   
   /** Sprite dimensions */
   spriteSize: { width: number; height: number };
@@ -193,6 +220,9 @@ export interface DungeonConfig {
   
   /** Corridor width in tiles */
   corridorWidth: number;
+  
+  /** View radius for fog of war (in tiles) */
+  viewRadius: number;
   
   /** Difficulty multiplier per level */
   levelDifficultyMultiplier: number;
@@ -459,15 +489,24 @@ export const DEFAULT_CONFIG: GameConfig = {
   player: {
     moveSpeed: 200,
     jumpForce: -400,
+    jumpHoldForce: -800,
+    jumpHoldDuration: 200,
     wallJumpForceX: 250,
     wallJumpForceY: -350,
     wallSlideSpeed: 100,
+    wallRunSpeed: 150,
+    wallRunDuration: 500,
+    wallRunCooldown: 300,
+    coyoteTime: 100,
+    jumpBufferTime: 100,
     maxHealth: 100,
     startingLives: 3,
     invincibilityDuration: 1000,
     dashSpeedMultiplier: 2.5,
     dashDuration: 150,
     dashCooldown: 500,
+    airControl: 0.7,
+    maxFallSpeed: 500,
     spriteSize: { width: 32, height: 32 },
   },
   
@@ -495,6 +534,7 @@ export const DEFAULT_CONFIG: GameConfig = {
     roomMaxHeight: 9,
     tileSize: 32,
     corridorWidth: 2,
+    viewRadius: 8,
     levelDifficultyMultiplier: 0.15,
     enemySpawnChance: 0.7,
     itemSpawnChance: 0.4,

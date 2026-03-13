@@ -1,593 +1,337 @@
 /**
- * EventBus - Pub/Sub Event System
+ * EventBus - Centralized event system with batching and performance optimizations
  * 
- * A lightweight, type-safe event bus implementation for decoupled communication
- * between game systems. Supports event namespacing, once listeners, and
- * event cancellation.
- * 
- * Used for communication between major game systems (Dungeon, Combat, AI, UI)
- * without creating tight coupling between modules.
- * 
- * @example
- * ```typescript
- * // Subscribe to an event
- * EventBus.on('player:damage', (data) => {
- *   console.log(`Player took ${data.amount} damage`);
- * });
- * 
- * // Emit an event
- * EventBus.emit('player:damage', { amount: 10, source: 'enemy' });
- * 
- * // Subscribe once
- * EventBus.once('boss:defeated', () => {
- *   console.log('Boss defeated!');
- * });
- * 
- * // Unsubscribe
- * const handler = () => console.log('test');
- * EventBus.on('test', handler);
- * EventBus.off('test', handler);
- * ```
+ * Features:
+ * - Event batching to reduce overhead
+ * - Event pooling to reduce GC pressure
+ * - Debug logging and performance tracking
+ * - Type-safe event registration
  * 
  * @module utils/EventBus
  */
 
-/**
- * Event handler function type
- */
-export type EventHandler<T = any> = (data: T) => void;
+type EventHandler = (...args: any[]) => void;
 
-/**
- * Subscription object returned when subscribing to an event
- */
-export interface EventSubscription {
-  /** The event name */
+interface QueuedEvent {
   event: string;
-  /** The handler function */
-  handler: EventHandler;
-  /** Unsubscribe function */
-  unsubscribe: () => void;
+  data: any;
+  timestamp: number;
+}
+
+interface EventMetrics {
+  totalEmitted: number;
+  totalHandlers: number;
+  batchesProcessed: number;
+  avgBatchSize: number;
+  eventCounts: Map<string, number>;
 }
 
 /**
- * Event listener entry (internal)
- */
-interface ListenerEntry {
-  handler: EventHandler;
-  once: boolean;
-  priority: number;
-}
-
-/**
- * EventBus implementation
+ * Optimized event bus with batching support
  */
 class EventBusImpl {
-  /** Map of event names to their listener arrays */
-  private listeners: Map<string, ListenerEntry[]> = new Map();
+  private handlers: Map<string, Set<EventHandler>> = new Map();
+  private eventQueue: QueuedEvent[] = [];
+  private batchMode: boolean = false;
+  private batchSize: number = 50;
+  private batchInterval: number = 16; // ~60fps
+  private batchTimer: ReturnType<typeof setTimeout> | null = null;
   
-  /** Events that are currently being emitted (for re-entrancy protection) */
-  private emitting: Set<string> = new Set();
+  // Performance tracking
+  private metrics: EventMetrics = {
+    totalEmitted: 0,
+    totalHandlers: 0,
+    batchesProcessed: 0,
+    avgBatchSize: 0,
+    eventCounts: new Map(),
+  };
   
-  /** Queue for events emitted during another event's emission */
-  private emitQueue: Array<{ event: string; data: any }> = [];
+  // Event pool for reuse
+  private eventPool: QueuedEvent[] = [];
+  private maxPoolSize: number = 100;
   
-  /** Whether to process the emit queue immediately or batch */
-  private processQueueImmediately = true;
+  // Debug mode
+  private debug: boolean = false;
+  private debugEvents: Set<string> = new Set();
   
-  /** Maximum listeners per event before warning (0 = no limit) */
-  private maxListeners = 100;
-  
-  /** Enable debug logging */
-  private debugMode = false;
-  
-  /**
-   * Subscribe to an event
-   * 
-   * @param event - Event name (supports namespacing with ':')
-   * @param handler - Handler function
-   * @param priority - Handler priority (higher = called first, default: 0)
-   * @returns Subscription object with unsubscribe method
-   */
-  on<T = any>(event: string, handler: EventHandler<T>, priority: number = 0): EventSubscription {
-    this.addListener(event, handler, false, priority);
-    
-    return {
-      event,
-      handler,
-      unsubscribe: () => this.off(event, handler),
-    };
+  constructor() {
+    this.setupBatchProcessing();
   }
   
   /**
-   * Subscribe to an event, but only fire once
-   * 
-   * @param event - Event name
-   * @param handler - Handler function
-   * @param priority - Handler priority (default: 0)
-   * @returns Subscription object with unsubscribe method
+   * Setup batch processing timer
    */
-  once<T = any>(event: string, handler: EventHandler<T>, priority: number = 0): EventSubscription {
-    // Wrap handler to auto-unsubscribe after first call
-    const wrappedHandler: EventHandler<T> = (data) => {
+  private setupBatchProcessing(): void {
+    if (this.batchMode) {
+      this.batchTimer = setInterval(() => {
+        this.processBatch();
+      }, this.batchInterval);
+    }
+  }
+  
+  /**
+   * Enable/disable batch mode
+   */
+  setBatchMode(enabled: boolean, interval?: number): void {
+    if (this.batchMode === enabled) return;
+    
+    this.batchMode = enabled;
+    
+    if (enabled) {
+      this.batchInterval = interval || 16;
+      this.batchTimer = setInterval(() => {
+        this.processBatch();
+      }, this.batchInterval);
+    } else {
+      if (this.batchTimer) {
+        clearInterval(this.batchTimer);
+        this.batchTimer = null;
+      }
+      // Process any remaining queued events
+      this.processBatch();
+    }
+  }
+  
+  /**
+   * Set batch size
+   */
+  setBatchSize(size: number): void {
+    this.batchSize = Math.max(1, size);
+  }
+  
+  /**
+   * Subscribe to an event
+   */
+  on(event: string, handler: EventHandler): void {
+    if (!this.handlers.has(event)) {
+      this.handlers.set(event, new Set());
+    }
+    this.handlers.get(event)!.add(handler);
+  }
+  
+  /**
+   * Subscribe to an event once
+   */
+  once(event: string, handler: EventHandler): void {
+    const wrappedHandler: EventHandler = (...args) => {
       this.off(event, wrappedHandler);
-      handler(data);
+      handler(...args);
     };
-    
-    this.addListener(event, wrappedHandler, true, priority);
-    
-    return {
-      event,
-      handler: wrappedHandler,
-      unsubscribe: () => this.off(event, wrappedHandler),
-    };
+    this.on(event, wrappedHandler);
   }
   
   /**
    * Unsubscribe from an event
-   * 
-   * @param event - Event name
-   * @param handler - Handler function to remove
-   * @returns true if handler was found and removed
    */
-  off(event: string, handler: EventHandler): boolean {
-    const listeners = this.listeners.get(event);
-    if (!listeners) return false;
-    
-    const index = listeners.findIndex(entry => entry.handler === handler);
-    if (index === -1) return false;
-    
-    listeners.splice(index, 1);
-    
-    // Clean up empty listener arrays
-    if (listeners.length === 0) {
-      this.listeners.delete(event);
-    }
-    
-    this.log(`Unsubscribed from '${event}'`);
-    return true;
-  }
-  
-  /**
-   * Remove all listeners for an event, or all events if no event specified
-   * 
-   * @param event - Optional event name (if omitted, clears all listeners)
-   */
-  removeAllListeners(event?: string): void {
-    if (event) {
-      this.listeners.delete(event);
-      this.log(`Removed all listeners for '${event}'`);
+  off(event: string, handler?: EventHandler): void {
+    if (!handler) {
+      // Remove all handlers for event
+      this.handlers.delete(event);
     } else {
-      this.listeners.clear();
-      this.log('Removed all listeners');
+      const handlers = this.handlers.get(event);
+      if (handlers) {
+        handlers.delete(handler);
+        if (handlers.size === 0) {
+          this.handlers.delete(event);
+        }
+      }
     }
   }
   
   /**
-   * Emit an event with data
-   * 
-   * @param event - Event name
-   * @param data - Data to pass to handlers
-   * @returns true if any handlers were called
+   * Emit an event immediately
    */
-  emit<T = any>(event: string, data?: T): boolean {
-    // Queue events emitted during another emission to prevent infinite loops
-    if (this.emitting.has(event)) {
-      this.log(`Re-entrant emit detected for '${event}', queuing`);
-      this.emitQueue.push({ event, data });
-      return false;
+  emit(event: string, ...args: any[]): void {
+    if (this.batchMode) {
+      // Queue event for batch processing
+      this.queueEvent(event, args);
+    } else {
+      // Process immediately
+      this.dispatchEvent(event, args);
     }
-    
-    return this.emitInternal(event, data);
   }
   
   /**
-   * Internal emit implementation
+   * Queue event for batch processing
    */
-  private emitInternal<T = any>(event: string, data?: T): boolean {
-    const listeners = this.listeners.get(event);
-    if (!listeners || listeners.length === 0) {
-      this.log(`No listeners for '${event}'`);
-      return false;
+  private queueEvent(event: string, data: any): void {
+    // Get or create event from pool
+    let queuedEvent = this.eventPool.pop();
+    if (!queuedEvent) {
+      queuedEvent = {
+        event: '',
+        data: null,
+        timestamp: 0,
+      };
     }
     
-    this.emitting.add(event);
-    this.log(`Emitting '${event}' to ${listeners.length} listeners`);
+    queuedEvent.event = event;
+    queuedEvent.data = data;
+    queuedEvent.timestamp = performance.now();
     
-    // Sort by priority (higher first)
-    const sortedListeners = [...listeners].sort((a, b) => b.priority - a.priority);
+    this.eventQueue.push(queuedEvent);
     
-    // Call all handlers
-    for (const entry of sortedListeners) {
+    // Process batch if queue is full
+    if (this.eventQueue.length >= this.batchSize) {
+      this.processBatch();
+    }
+  }
+  
+  /**
+   * Process queued events in batch
+   */
+  private processBatch(): void {
+    if (this.eventQueue.length === 0) return;
+    
+    const batch = this.eventQueue.splice(0, this.batchSize);
+    const batchSize = batch.length;
+    
+    for (const queuedEvent of batch) {
+      this.dispatchEvent(queuedEvent.event, queuedEvent.data);
+      
+      // Return event to pool
+      queuedEvent.event = '';
+      queuedEvent.data = null;
+      queuedEvent.timestamp = 0;
+      if (this.eventPool.length < this.maxPoolSize) {
+        this.eventPool.push(queuedEvent);
+      }
+    }
+    
+    // Update metrics
+    this.metrics.batchesProcessed++;
+    this.metrics.avgBatchSize = 
+      (this.metrics.avgBatchSize * (this.metrics.batchesProcessed - 1) + batchSize) / 
+      this.metrics.batchesProcessed;
+  }
+  
+  /**
+   * Dispatch event to handlers
+   */
+  private dispatchEvent(event: string, args: any[]): void {
+    const handlers = this.handlers.get(event);
+    if (!handlers || handlers.size === 0) return;
+    
+    // Update metrics
+    this.metrics.totalEmitted++;
+    this.metrics.totalHandlers += handlers.size;
+    this.metrics.eventCounts.set(
+      event,
+      (this.metrics.eventCounts.get(event) || 0) + 1
+    );
+    
+    // Debug logging
+    if (this.debug && (this.debugEvents.size === 0 || this.debugEvents.has(event))) {
+      console.log(`[EventBus] ${event}:`, args);
+    }
+    
+    // Call handlers
+    for (const handler of handlers) {
       try {
-        entry.handler(data);
+        handler(...args);
       } catch (error) {
-        console.error(`Error in event handler for '${event}':`, error);
+        console.error(`[EventBus] Error in handler for ${event}:`, error);
       }
     }
-    
-    // Remove one-time listeners
-    const remainingListeners = listeners.filter(entry => !entry.once);
-    if (remainingListeners.length === 0) {
-      this.listeners.delete(event);
-    } else {
-      this.listeners.set(event, remainingListeners);
-    }
-    
-    this.emitting.delete(event);
-    
-    // Process queued events if enabled
-    if (this.processQueueImmediately) {
-      this.processQueue();
-    }
-    
-    return true;
   }
   
   /**
-   * Process the emit queue
+   * Emit event with high priority (bypass batching)
    */
-  private processQueue(): void {
-    while (this.emitQueue.length > 0) {
-      const queued = this.emitQueue.shift()!;
-      this.emitInternal(queued.event, queued.data);
-    }
+  emitPriority(event: string, ...args: any[]): void {
+    this.dispatchEvent(event, args);
   }
   
   /**
-   * Add a listener entry
+   * Clear all handlers
    */
-  private addListener(
-    event: string,
-    handler: EventHandler,
-    once: boolean,
-    priority: number
-  ): void {
-    let listeners = this.listeners.get(event);
-    
-    if (!listeners) {
-      listeners = [];
-      this.listeners.set(event, listeners);
-    }
-    
-    // Check for max listeners warning
-    if (this.maxListeners > 0 && listeners.length >= this.maxListeners) {
-      console.warn(
-        `EventBus: Possible memory leak detected. ${listeners.length} listeners for '${event}'`
-      );
-    }
-    
-    listeners.push({ handler, once, priority });
-    this.log(`Subscribed to '${event}' (priority: ${priority}, once: ${once})`);
+  clear(): void {
+    this.handlers.clear();
+    this.eventQueue.length = 0;
   }
   
   /**
-   * Get the number of listeners for an event
-   * 
-   * @param event - Event name
-   * @returns Number of listeners
+   * Clear handlers for specific event
    */
-  listenerCount(event: string): number {
-    const listeners = this.listeners.get(event);
-    return listeners ? listeners.length : 0;
+  clearEvent(event: string): void {
+    this.handlers.delete(event);
   }
   
   /**
-   * Check if an event has any listeners
-   * 
-   * @param event - Event name
-   * @returns true if there are listeners
+   * Get handler count for event
    */
-  hasListeners(event: string): boolean {
-    return this.listenerCount(event) > 0;
+  getHandlerCount(event: string): number {
+    return this.handlers.get(event)?.size || 0;
   }
   
   /**
-   * Get all registered event names
-   * 
-   * @returns Array of event names
+   * Get all registered events
    */
-  eventNames(): string[] {
-    return Array.from(this.listeners.keys());
+  getEvents(): string[] {
+    return Array.from(this.handlers.keys());
   }
   
   /**
-   * Set the maximum number of listeners per event (0 = no limit)
-   * 
-   * @param max - Maximum listeners
+   * Get metrics
    */
-  setMaxListeners(max: number): void {
-    this.maxListeners = max;
+  getMetrics(): EventMetrics {
+    return { ...this.metrics };
   }
   
   /**
-   * Enable or disable debug logging
-   * 
-   * @param enabled - Whether to enable debug mode
+   * Reset metrics
    */
-  setDebugMode(enabled: boolean): void {
-    this.debugMode = enabled;
-  }
-  
-  /**
-   * Log a debug message
-   */
-  private log(message: string): void {
-    if (this.debugMode) {
-      console.log(`[EventBus] ${message}`);
-    }
-  }
-  
-  /**
-   * Create a namespaced event emitter
-   * Useful for components that emit multiple related events
-   * 
-   * @param namespace - Namespace prefix
-   * @returns Object with emit/on/once/off methods scoped to namespace
-   */
-  namespace(namespace: string) {
-    const prefix = (event: string) => `${namespace}:${event}`;
-    
-    return {
-      emit: <T = any>(event: string, data?: T) => this.emit(prefix(event), data),
-      on: <T = any>(event: string, handler: EventHandler<T>, priority?: number) =>
-        this.on(prefix(event), handler, priority),
-      once: <T = any>(event: string, handler: EventHandler<T>, priority?: number) =>
-        this.once(prefix(event), handler, priority),
-      off: (event: string, handler: EventHandler) => this.off(prefix(event), handler),
+  resetMetrics(): void {
+    this.metrics = {
+      totalEmitted: 0,
+      totalHandlers: 0,
+      batchesProcessed: 0,
+      avgBatchSize: 0,
+      eventCounts: new Map(),
     };
   }
   
   /**
-   * Wait for an event to be emitted (Promise-based)
-   * Useful for async operations
-   * 
-   * @param event - Event name to wait for
-   * @param timeout - Optional timeout in ms (0 = no timeout)
-   * @returns Promise that resolves with event data
+   * Enable debug mode
    */
-  waitFor<T = any>(event: string, timeout: number = 0): Promise<T> {
-    return new Promise((resolve, reject) => {
-      let timeoutId: NodeJS.Timeout | undefined;
-      
-      const subscription = this.once<T>(event, (data) => {
-        if (timeoutId) clearTimeout(timeoutId);
-        resolve(data);
-      });
-      
-      if (timeout > 0) {
-        timeoutId = setTimeout(() => {
-          subscription.unsubscribe();
-          reject(new Error(`Timeout waiting for event '${event}'`));
-        }, timeout);
-      }
-    });
+  setDebug(enabled: boolean, events?: string[]): void {
+    this.debug = enabled;
+    this.debugEvents = new Set(events || []);
   }
   
   /**
-   * Pipe events from one name to another
-   * Useful for creating event aliases
-   * 
-   * @param source - Source event name
-   * @param target - Target event name
-   * @returns Subscription object
+   * Flush all queued events immediately
    */
-  pipe(source: string, target: string): EventSubscription {
-    return this.on(source, (data) => {
-      this.emit(target, data);
-    });
+  flush(): void {
+    while (this.eventQueue.length > 0) {
+      this.processBatch();
+    }
   }
   
   /**
-   * Create a filtered event emitter
-   * Only emits when the filter returns true
-   * 
-   * @param event - Event name
-   * @param filter - Filter function
-   * @returns Object with on method
+   * Get queue size
    */
-  filter<T = any>(event: string, filter: (data: T) => boolean) {
-    return {
-      on: (handler: EventHandler<T>, priority?: number) => {
-        return this.on<T>(event, (data) => {
-          if (filter(data)) {
-            handler(data);
-          }
-        }, priority);
-      },
-    };
+  getQueueSize(): number {
+    return this.eventQueue.length;
   }
   
   /**
-   * Debounce an event handler
-   * Only fires after the specified delay with no new events
-   * 
-   * @param event - Event name
-   * @param delay - Debounce delay in ms
-   * @returns Object with on method
+   * Destroy the event bus
    */
-  debounce(event: string, delay: number) {
-    return {
-      on: (handler: EventHandler, priority?: number) => {
-        let timeoutId: NodeJS.Timeout | null = null;
-        let lastData: any = null;
-        
-        return this.on(event, (data) => {
-          lastData = data;
-          if (timeoutId) clearTimeout(timeoutId);
-          timeoutId = setTimeout(() => {
-            handler(lastData);
-            timeoutId = null;
-          }, delay);
-        }, priority);
-      },
-    };
-  }
-  
-  /**
-   * Throttle an event handler
-   * Only fires at most once per specified interval
-   * 
-   * @param event - Event name
-   * @param interval - Throttle interval in ms
-   * @returns Object with on method
-   */
-  throttle(event: string, interval: number) {
-    return {
-      on: (handler: EventHandler, priority?: number) => {
-        let lastCall = 0;
-        
-        return this.on(event, (data) => {
-          const now = Date.now();
-          if (now - lastCall >= interval) {
-            lastCall = now;
-            handler(data);
-          }
-        }, priority);
-      },
-    };
+  destroy(): void {
+    if (this.batchTimer) {
+      clearInterval(this.batchTimer);
+      this.batchTimer = null;
+    }
+    this.clear();
+    this.eventPool.length = 0;
   }
 }
 
-/**
- * Singleton EventBus instance
- * 
- * Global event bus for game-wide communication.
- * Use namespacing to avoid event name collisions.
- */
+// Export singleton instance
 export const EventBus = new EventBusImpl();
 
-/**
- * Export the class for testing or creating isolated instances
- */
+// Export class for testing
 export { EventBusImpl };
 
-/**
- * Common game event names
- * Provides type safety and autocomplete for common events
- */
-export const GameEvents = {
-  // Player events
-  PLAYER_SPAWN: 'player:spawn',
-  PLAYER_DAMAGE: 'player:damage',
-  PLAYER_HEAL: 'player:heal',
-  PLAYER_DEATH: 'player:death',
-  PLAYER_LEVEL_UP: 'player:levelUp',
-  PLAYER_MOVE: 'player:move',
-  PLAYER_ATTACK: 'player:attack',
-  PLAYER_DODGE: 'player:dodge',
-  PLAYER_ITEM_PICKUP: 'player:itemPickup',
-  PLAYER_ITEM_USE: 'player:itemUse',
-  
-  // Enemy events
-  ENEMY_SPAWN: 'enemy:spawn',
-  ENEMY_DAMAGE: 'enemy:damage',
-  ENEMY_DEATH: 'enemy:death',
-  ENEMY_ALERT: 'enemy:alert',
-  ENEMY_ATTACK: 'enemy:attack',
-  
-  // Dungeon events
-  DUNGEON_GENERATED: 'dungeon:generated',
-  DUNGEON_FLOOR_START: 'dungeon:floorStart',
-  DUNGEON_FLOOR_COMPLETE: 'dungeon:floorComplete',
-  DUNGEON_ROOM_ENTER: 'dungeon:roomEnter',
-  DUNGEON_ROOM_EXIT: 'dungeon:roomExit',
-  DUNGEON_STAIRS_USE: 'dungeon:stairsUse',
-  
-  // Combat events
-  COMBAT_HIT: 'combat:hit',
-  COMBAT_MISS: 'combat:miss',
-  COMBAT_COMBO_START: 'combat:comboStart',
-  COMBAT_COMBO_END: 'combat:comboEnd',
-  COMBAT_CRITICAL: 'combat:critical',
-  
-  // AI events
-  AI_ACTION: 'ai:action',
-  AI_REWARD: 'ai:reward',
-  AI_EPISODE_START: 'ai:episodeStart',
-  AI_EPISODE_END: 'ai:episodeEnd',
-  AI_TRAINING_STEP: 'ai:trainingStep',
-  AI_MODEL_SAVE: 'ai:modelSave',
-  AI_MODEL_LOAD: 'ai:modelLoad',
-  
-  // UI events
-  UI_MENU_OPEN: 'ui:menuOpen',
-  UI_MENU_CLOSE: 'ui:menuClose',
-  UI_INVENTORY_OPEN: 'ui:inventoryOpen',
-  UI_INVENTORY_CLOSE: 'ui:inventoryClose',
-  UI_DIALOG_OPEN: 'ui:dialogOpen',
-  UI_DIALOG_CLOSE: 'ui:dialogClose',
-  UI_NOTIFICATION: 'ui:notification',
-  
-  // Game state events
-  GAME_START: 'game:start',
-  GAME_PAUSE: 'game:pause',
-  GAME_RESUME: 'game:resume',
-  GAME_OVER: 'game:over',
-  GAME_SAVE: 'game:save',
-  GAME_LOAD: 'game:load',
-  GAME_QUIT: 'game:quit',
-  
-  // Audio events
-  AUDIO_PLAY_MUSIC: 'audio:playMusic',
-  AUDIO_STOP_MUSIC: 'audio:stopMusic',
-  AUDIO_PLAY_SFX: 'audio:playSfx',
-  AUDIO_VOLUME_CHANGE: 'audio:volumeChange',
-  
-  // Input events
-  INPUT_KEY_DOWN: 'input:keyDown',
-  INPUT_KEY_UP: 'input:keyUp',
-  INPUT_ACTION: 'input:action',
-} as const;
-
-/**
- * Type for game event names
- */
-export type GameEventName = typeof GameEvents[keyof typeof GameEvents];
-
-/**
- * Event data interfaces for type safety
- */
-export namespace EventData {
-  export interface PlayerDamage {
-    amount: number;
-    source: string;
-    position: { x: number; y: number };
-    knockback?: { x: number; y: number };
-  }
-  
-  export interface EnemyDeath {
-    enemyId: string;
-    enemyType: string;
-    position: { x: number; y: number };
-    reward: number;
-  }
-  
-  export interface DungeonFloorStart {
-    floor: number;
-    layout: any;
-    spawnPoint: { x: number; y: number };
-  }
-  
-  export interface CombatHit {
-    attacker: string;
-    target: string;
-    damage: number;
-    position: { x: number; y: number };
-    attackType: string;
-    isCritical: boolean;
-  }
-  
-  export interface AIReward {
-    reward: number;
-    reason: string;
-    state: number[];
-    action: number;
-    nextState: number[];
-  }
-  
-  export interface UINotification {
-    message: string;
-    type: 'info' | 'warning' | 'error' | 'success';
-    duration?: number;
-  }
-}
+export default EventBus;

@@ -123,6 +123,7 @@ export class MenuScene extends Phaser.Scene {
       { text: 'START GAME', callback: () => this.startGame(false) },
       { text: 'AI PLAY MODE', callback: () => this.startGame(true) },
       { text: 'AI DASHBOARD', callback: () => this.showAIDashboard() },
+      { text: 'SETTINGS', callback: () => this.showSettings() },
       { text: 'CONTROLS', callback: () => this.showControls() },
     ];
 
@@ -229,10 +230,12 @@ export class MenuScene extends Phaser.Scene {
   private startGame(useAI: boolean): void {
     this.aiEnabled = useAI;
     
-    // Fade out and start game scene
-    this.cameras.main.fadeOut(500, 0, 0, 0);
-    this.cameras.main.once('camerafadeoutcomplete', () => {
-      this.scene.start('GameScene', { aiEnabled: useAI });
+    // Use scene manager for transition
+    EventBus.emit('scene:transition', {
+      to: 'GameScene',
+      data: { aiEnabled: useAI },
+      effect: 'fade',
+      duration: 500,
     });
   }
 
@@ -240,9 +243,10 @@ export class MenuScene extends Phaser.Scene {
    * Show AI dashboard
    */
   private showAIDashboard(): void {
-    this.cameras.main.fadeOut(300, 0, 0, 0);
-    this.cameras.main.once('camerafadeoutcomplete', () => {
-      this.scene.start('AIDashboardScene');
+    EventBus.emit('scene:transition', {
+      to: 'AIDashboardScene',
+      effect: 'fade',
+      duration: 300,
     });
   }
 
@@ -252,5 +256,26 @@ export class MenuScene extends Phaser.Scene {
   private showControls(): void {
     // TODO: Implement controls overlay
     console.log('Controls overlay not yet implemented');
+  }
+  
+  /**
+   * Show settings menu
+   */
+  private showSettings(): void {
+    EventBus.emit('scene:transition', {
+      to: 'SettingsScene',
+      effect: 'fade',
+      duration: 300,
+    });
+  }
+  
+  /**
+   * Show settings menu
+   */
+  private showSettings(): void {
+    this.cameras.main.fadeOut(300, 0, 0, 0);
+    this.cameras.main.once('camerafadeoutcomplete', () => {
+      this.scene.start('SettingsScene');
+    });
   }
 }

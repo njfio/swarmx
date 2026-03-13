@@ -51,8 +51,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   // Stats
   private stats: PlayerStats;
   
-  // State
-  private state: PlayerState;
+  // Player state
+  private playerState: PlayerState;
   
   // Combat system reference
   private combatSystem: CombatSystem;
@@ -100,7 +100,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     };
     
     // Initialize state
-    this.state = {
+    this.playerState = {
       isGrounded: false,
       isWallSliding: false,
       isWallJumping: false,
@@ -152,7 +152,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.setOrigin(0.5, 1);
     
     // Tint for ninja look
-    this.setTint(COLORS.PLAYER);
+    this.setTint(COLORS.ninjaDark);
   }
   
   /**
@@ -196,8 +196,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
       maxHealth: this.stats.maxHealth,
       attack: this.stats.attack,
       defense: this.stats.defense,
-      isAlive: !this.state.isDead,
-      isInvincible: this.state.isInvincible,
+      isAlive: !this.playerState.isDead,
+      isInvincible: this.playerState.isInvincible,
       invincibleUntil: 0,
       team: 'player',
       onHit: (hit) => this.onHit(hit),
@@ -221,7 +221,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.staminaRegenTimer = this.scene.time.addEvent({
       delay: 100,
       callback: () => {
-        if (!this.state.isDodging && this.stats.stamina < this.stats.maxStamina) {
+        if (!this.playerState.isDodging && this.stats.stamina < this.stats.maxStamina) {
           this.stats.stamina = Math.min(this.stats.maxStamina, this.stats.stamina + 2);
           EventBus.emit('player:statsUpdate', this.stats);
         }
@@ -234,7 +234,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Update loop - called by scene
    */
   update(time: number, delta: number): void {
-    if (this.state.isDead) return;
+    if (this.playerState.isDead) return;
     
     // Update combat entity position
     this.updateCombatEntity();
@@ -266,7 +266,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
       entity.x = this.x;
       entity.y = this.y;
       entity.health = this.stats.health;
-      entity.isInvincible = this.state.isInvincible;
+      entity.isInvincible = this.playerState.isInvincible;
     }
   }
   
@@ -274,17 +274,17 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Handle horizontal movement
    */
   private handleMovement(): void {
-    if (this.state.isAttacking || this.state.isDodging) return;
+    if (this.playerState.isAttacking || this.playerState.isDodging) return;
     
     const leftPressed = this.cursors.left.isDown || this.keys.get('left')!.isDown;
     const rightPressed = this.cursors.right.isDown || this.keys.get('right')!.isDown;
     
     if (leftPressed) {
       this.setVelocityX(-this.stats.speed);
-      this.state.facing = -1;
+      this.playerState.facing = -1;
     } else if (rightPressed) {
       this.setVelocityX(this.stats.speed);
-      this.state.facing = 1;
+      this.playerState.facing = 1;
     } else {
       // Apply friction when no input
       this.setVelocityX(this.body!.velocity.x * 0.9);
@@ -300,11 +300,11 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     
     if (!jumpPressed) return;
     
-    if (this.state.isGrounded) {
+    if (this.playerState.isGrounded) {
       // Normal jump
       this.setVelocityY(DEFAULT_CONFIG.player.jumpForce);
       EventBus.emit('player:jump', { type: 'normal' });
-    } else if (this.state.isWallSliding) {
+    } else if (this.playerState.isWallSliding) {
       // Wall jump
       this.performWallJump();
     }
@@ -314,16 +314,16 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Perform wall jump
    */
   private performWallJump(): void {
-    const wallDirection = this.state.facing * -1; // Jump away from wall
+    const wallDirection = this.playerState.facing * -1; // Jump away from wall
     
     this.setVelocity(
       DEFAULT_CONFIG.player.wallJumpForceX * wallDirection,
       DEFAULT_CONFIG.player.wallJumpForceY
     );
     
-    this.state.isWallJumping = true;
-    this.state.isWallSliding = false;
-    this.state.facing = wallDirection;
+    this.playerState.isWallJumping = true;
+    this.playerState.isWallSliding = false;
+    this.playerState.facing = wallDirection;
     
     // Brief invincibility during wall jump
     this.combatSystem.makeInvincible('player', 100);
@@ -332,7 +332,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     
     // Reset wall jump state after a delay
     this.scene.time.delayedCall(200, () => {
-      this.state.isWallJumping = false;
+      this.playerState.isWallJumping = false;
     });
   }
   
@@ -340,11 +340,11 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Handle attack input
    */
   private handleAttack(): void {
-    if (this.state.isDodging) return;
+    if (this.playerState.isDodging) return;
     
     const attackPressed = Phaser.Input.Keyboard.JustDown(this.keys.get('attack')!);
     
-    if (attackPressed && !this.state.isAttacking) {
+    if (attackPressed && !this.playerState.isAttacking) {
       this.performAttack();
     }
   }
@@ -353,14 +353,14 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Perform melee attack
    */
   private performAttack(): void {
-    this.state.isAttacking = true;
+    this.playerState.isAttacking = true;
     
     // Determine attack type based on combo count
     let attackType = AttackType.MELEE_LIGHT;
-    if (this.state.comboCount >= 2) {
+    if (this.playerState.comboCount >= 2) {
       attackType = AttackType.MELEE_HEAVY;
     }
-    if (this.state.comboCount >= 4) {
+    if (this.playerState.comboCount >= 4) {
       attackType = AttackType.MELEE_SPECIAL;
     }
     
@@ -368,7 +368,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     const attack = this.combatSystem.createAttack(
       this.combatSystem.getEntity('player')!,
       attackType,
-      this.state.facing
+      this.playerState.facing
     );
     
     // Emit attack event
@@ -378,18 +378,18 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.playAttackAnimation(attackType);
     
     // Update combo
-    this.state.comboCount++;
+    this.playerState.comboCount++;
     
     // Attack duration
     const duration = attackType === AttackType.MELEE_SPECIAL ? 400 : 200;
     
     this.attackTimer = this.scene.time.delayedCall(duration, () => {
-      this.state.isAttacking = false;
+      this.playerState.isAttacking = false;
       
       // Reset combo after window expires
       this.scene.time.delayedCall(DEFAULT_CONFIG.combat.comboWindow, () => {
-        if (!this.state.isAttacking) {
-          this.state.comboCount = 0;
+        if (!this.playerState.isAttacking) {
+          this.playerState.comboCount = 0;
         }
       });
     });
@@ -401,7 +401,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   private handleShuriken(): void {
     const shurikenPressed = Phaser.Input.Keyboard.JustDown(this.keys.get('shuriken')!);
     
-    if (shurikenPressed && this.state.shurikens > 0) {
+    if (shurikenPressed && this.playerState.shurikens > 0) {
       this.throwShuriken();
     }
   }
@@ -410,16 +410,16 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Throw a shuriken projectile
    */
   private throwShuriken(): void {
-    this.state.shurikens--;
+    this.playerState.shurikens--;
     
     EventBus.emit('player:throwShuriken', {
-      x: this.x + (16 * this.state.facing),
+      x: this.x + (16 * this.playerState.facing),
       y: this.y - 16,
-      velocityX: DEFAULT_CONFIG.combat.shurikenSpeed * this.state.facing,
+      velocityX: DEFAULT_CONFIG.combat.shurikenSpeed * this.playerState.facing,
       damage: DEFAULT_CONFIG.combat.shurikenDamage,
     });
     
-    EventBus.emit('player:statsUpdate', { shurikens: this.state.shurikens });
+    EventBus.emit('player:statsUpdate', { shurikens: this.playerState.shurikens });
   }
   
   /**
@@ -428,7 +428,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   private handleDodge(): void {
     const dodgePressed = Phaser.Input.Keyboard.JustDown(this.keys.get('dodge')!);
     
-    if (dodgePressed && !this.state.isDodging && this.stats.stamina >= 25) {
+    if (dodgePressed && !this.playerState.isDodging && this.stats.stamina >= 25) {
       this.performDodge();
     }
   }
@@ -437,15 +437,15 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Perform dodge roll
    */
   private performDodge(): void {
-    this.state.isDodging = true;
+    this.playerState.isDodging = true;
     this.stats.stamina -= 25;
     
     // Make invincible during dodge
-    this.state.isInvincible = true;
+    this.playerState.isInvincible = true;
     this.combatSystem.makeInvincible('player', DEFAULT_CONFIG.combat.dodgeInvincibility);
     
     // Dodge velocity
-    const dodgeDirection = this.state.facing;
+    const dodgeDirection = this.playerState.facing;
     this.setVelocityX(DEFAULT_CONFIG.player.dashSpeedMultiplier * this.stats.speed * dodgeDirection);
     
     // Visual effect
@@ -456,8 +456,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     
     // End dodge
     this.dodgeTimer = this.scene.time.delayedCall(DEFAULT_CONFIG.combat.dodgeInvincibility, () => {
-      this.state.isDodging = false;
-      this.state.isInvincible = false;
+      this.playerState.isDodging = false;
+      this.playerState.isInvincible = false;
       this.setAlpha(1);
     });
   }
@@ -466,28 +466,28 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Update grounded state
    */
   private updateGroundedState(): void {
-    this.state.isGrounded = this.body!.blocked.down || this.body!.touching.down;
+    this.playerState.isGrounded = this.body!.blocked.down || this.body!.touching.down;
   }
   
   /**
    * Update wall slide state
    */
   private updateWallSlideState(): void {
-    if (this.state.isGrounded || this.state.isAttacking || this.state.isDodging) {
-      this.state.isWallSliding = false;
+    if (this.playerState.isGrounded || this.playerState.isAttacking || this.playerState.isDodging) {
+      this.playerState.isWallSliding = false;
       return;
     }
     
     // Check if touching wall
     const touchingWall = this.body!.blocked.left || this.body!.blocked.right;
-    const movingTowardWall = (this.body!.blocked.left && this.state.facing === -1) ||
-                             (this.body!.blocked.right && this.state.facing === 1);
+    const movingTowardWall = (this.body!.blocked.left && this.playerState.facing === -1) ||
+                             (this.body!.blocked.right && this.playerState.facing === 1);
     
     const falling = this.body!.velocity.y > 0;
     
-    this.state.isWallSliding = touchingWall && movingTowardWall && falling;
+    this.playerState.isWallSliding = touchingWall && movingTowardWall && falling;
     
-    if (this.state.isWallSliding) {
+    if (this.playerState.isWallSliding) {
       // Reduce fall speed while wall sliding
       this.setVelocityY(Math.min(this.body!.velocity.y, DEFAULT_CONFIG.player.wallSlideSpeed));
     }
@@ -499,15 +499,15 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   private updateAnimation(): void {
     let animKey = 'idle';
     
-    if (this.state.isDead) {
+    if (this.playerState.isDead) {
       animKey = 'death';
-    } else if (this.state.isDodging) {
+    } else if (this.playerState.isDodging) {
       animKey = 'dodge';
-    } else if (this.state.isAttacking) {
+    } else if (this.playerState.isAttacking) {
       animKey = 'attack';
-    } else if (this.state.isWallSliding) {
+    } else if (this.playerState.isWallSliding) {
       animKey = 'wall_slide';
-    } else if (!this.state.isGrounded) {
+    } else if (!this.playerState.isGrounded) {
       animKey = this.body!.velocity.y < 0 ? 'jump' : 'fall';
     } else if (Math.abs(this.body!.velocity.x) > 10) {
       animKey = 'run';
@@ -523,7 +523,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Update facing direction
    */
   private updateFacing(): void {
-    this.setFlipX(this.state.facing === -1);
+    this.setFlipX(this.playerState.facing === -1);
   }
   
   /**
@@ -538,7 +538,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Handle being hit
    */
   private onHit(hit: any): void {
-    if (this.state.isInvincible || this.state.isDodging) return;
+    if (this.playerState.isInvincible || this.playerState.isDodging) return;
     
     // Apply damage
     this.stats.health = Math.max(0, this.stats.health - hit.damage);
@@ -547,13 +547,13 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.scene.cameras.main.shake(100, 0.01);
     this.setTint(0xff0000);
     this.scene.time.delayedCall(100, () => {
-      this.setTint(COLORS.PLAYER);
+      this.setTint(COLORS.ninjaDark);
     });
     
     // Make temporarily invincible
-    this.state.isInvincible = true;
+    this.playerState.isInvincible = true;
     this.scene.time.delayedCall(DEFAULT_CONFIG.player.invincibilityDuration, () => {
-      this.state.isInvincible = false;
+      this.playerState.isInvincible = false;
     });
     
     // Flash effect
@@ -587,7 +587,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Handle death
    */
   private onDeath(): void {
-    this.state.isDead = true;
+    this.playerState.isDead = true;
     this.setVelocity(0, 0);
     this.setTint(0x888888);
     
@@ -606,9 +606,9 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
         this.heal(data.amount || DEFAULT_CONFIG.GAMEPLAY.HEALTH_PICKUP_AMOUNT);
         break;
       case 'shuriken':
-        this.state.shurikens = Math.min(
+        this.playerState.shurikens = Math.min(
           DEFAULT_CONFIG.combat.maxShurikens,
-          this.state.shurikens + (data.amount || 3)
+          this.playerState.shurikens + (data.amount || 3)
         );
         break;
       case 'ninjaPower':
@@ -692,7 +692,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * Get current state
    */
   public getState(): PlayerState {
-    return { ...this.state };
+    return { ...this.playerState };
   }
   
   /**
@@ -716,21 +716,21 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   public resetForNewFloor(x: number, y: number): void {
     this.setPosition(x, y);
     this.setVelocity(0, 0);
-    this.state.isDead = false;
-    this.state.isAttacking = false;
-    this.state.isDodging = false;
-    this.state.isInvincible = false;
-    this.state.comboCount = 0;
+    this.playerState.isDead = false;
+    this.playerState.isAttacking = false;
+    this.playerState.isDodging = false;
+    this.playerState.isInvincible = false;
+    this.playerState.comboCount = 0;
     this.setAlpha(1);
-    this.setTint(COLORS.PLAYER);
+    this.setTint(COLORS.ninjaDark);
     
     // Partial health recovery between floors
     this.heal(Math.floor(this.stats.maxHealth * 0.25));
     
     // Restore some shurikens
-    this.state.shurikens = Math.min(
+    this.playerState.shurikens = Math.min(
       DEFAULT_CONFIG.combat.maxShurikens,
-      this.state.shurikens + 2
+      this.playerState.shurikens + 2
     );
     
     EventBus.emit('player:statsUpdate', this.stats);
@@ -745,14 +745,14 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.stats.health = this.stats.maxHealth;
     this.stats.stamina = this.stats.maxStamina;
     this.stats.ninjaPower = 0;
-    this.state.isDead = false;
-    this.state.isAttacking = false;
-    this.state.isDodging = false;
-    this.state.isInvincible = false;
-    this.state.comboCount = 0;
-    this.state.shurikens = DEFAULT_CONFIG.combat.maxShurikens;
+    this.playerState.isDead = false;
+    this.playerState.isAttacking = false;
+    this.playerState.isDodging = false;
+    this.playerState.isInvincible = false;
+    this.playerState.comboCount = 0;
+    this.playerState.shurikens = DEFAULT_CONFIG.combat.maxShurikens;
     this.setAlpha(1);
-    this.setTint(COLORS.PLAYER);
+    this.setTint(COLORS.ninjaDark);
     
     EventBus.emit('player:respawn', {
       position: { x, y },

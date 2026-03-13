@@ -17,6 +17,7 @@ import { EventBus } from '../utils/EventBus';
 import { DEFAULT_CONFIG, COLORS, GAMEPLAY, GAME_STATES } from '../config/game.config';
 import { DungeonGenerator, DungeonLayout, TileType, Room, EnemyType, ItemType } from '../systems/DungeonGenerator';
 import { CombatSystem } from '../systems/CombatSystem';
+import { FogOfWar } from '../systems/FogOfWar';
 import { Player } from '../entities/Player';
 import { Enemy } from '../entities/Enemy';
 
@@ -34,6 +35,7 @@ export class GameScene extends Phaser.Scene {
   // Core systems
   private dungeonGenerator!: DungeonGenerator;
   private combatSystem!: CombatSystem;
+  private fogOfWar!: FogOfWar;
   
   // Game objects
   private player!: Player;
@@ -147,6 +149,15 @@ export class GameScene extends Phaser.Scene {
       floorLevel: this.currentFloor,
       seed: Date.now(),
     });
+    
+    // Fog of War system
+    this.fogOfWar = new FogOfWar(this, {
+      viewRadius: DEFAULT_CONFIG.dungeon.viewRadius || 8,
+      useLineOfSight: true,
+      unexploredAlpha: 1.0,
+      exploredAlpha: 0.5,
+      fogColor: 0x000000,
+    }, DEFAULT_CONFIG.dungeon.tileSize);
   }
   
   /**
@@ -163,6 +174,17 @@ export class GameScene extends Phaser.Scene {
     if (this.currentLayout.startRoom) {
       this.currentLayout.startRoom.visited = true;
     }
+    
+    // Initialize fog of war with the new layout
+    this.fogOfWar.initialize(this.currentLayout);
+    
+    // Emit dungeon generated event for minimap and other systems
+    EventBus.emit('dungeon:generated', {
+      layout: this.currentLayout,
+      floor: this.currentFloor,
+      rooms: this.currentLayout.rooms,
+      spawnPoint: this.currentLayout.spawnPoint,
+    });
   }
   
   /**
@@ -273,8 +295,18 @@ export class GameScene extends Phaser.Scene {
         const enemy = new Enemy(this, worldX, worldY, config, this.combatSystem);
         enemy.setTarget(this.player);
         
+        // Assign unique ID for tracking
+        (enemy as any).id = `enemy_${this.enemies.length}`;
+        
         this.enemies.push(enemy);
         enemySpawn.spawned = true;
+        
+        // Emit enemy spawn event for minimap
+        EventBus.emit('enemy:spawn', {
+          id: (enemy as any).id,
+          type: enemySpawn.type,
+          position: enemySpawn.position,
+        });
       }
     }
   }
@@ -476,10 +508,26 @@ export class GameScene extends Phaser.Scene {
     // Update player
     this.player.update(time, delta);
     
+    // Update fog of war with player position
+    const playerPos = this.player.getPosition();
+    this.fogOfWar.updatePlayerPosition(playerPos.x, playerPos.y);
+    
+    // Emit player move event for minimap
+    EventBus.emit('player:move', {
+      position: playerPos,
+      facing: this.player.getState().facing,
+    });
+    
     // Update enemies
     for (const enemy of this.enemies) {
       if (enemy.isAlive()) {
         enemy.update(time, delta);
+        
+        // Emit enemy move event for minimap
+        EventBus.emit('enemy:move', {
+          id: (enemy as any).id || `enemy_${this.enemies.indexOf(enemy)}`,
+          position: { x: enemy.x, y: enemy.y },
+        });
       }
     }
     
@@ -621,6 +669,11 @@ export class GameScene extends Phaser.Scene {
   shutdown(): void {
     // Clean up systems
     this.combatSystem.clear();
+    
+    // Clean up fog of war
+    if (this.fogOfWar) {
+      this.fogOfWar.destroy();
+    }
     
     // Clean up enemies
     for (const enemy of this.enemies) {
