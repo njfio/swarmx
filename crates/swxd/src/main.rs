@@ -90,7 +90,7 @@ impl SwarmX for SwxService {
             req.description.chars().take(60).collect::<String>()
         });
 
-        let task = Task::new(title, req.description.clone(), project_id);
+        let mut task = Task::new(title, req.description.clone(), project_id);
         let task_id = task.id;
 
         // Resolve project path: explicit > default > none
@@ -126,6 +126,9 @@ impl SwarmX for SwxService {
             let mut roots = self.task_project_roots.lock().await;
             roots.insert(task_id, pp.clone());
         }
+
+        // Persist project_path on the task so it survives daemon restarts
+        task.project_path = project_path;
 
         // Write task to store
         {

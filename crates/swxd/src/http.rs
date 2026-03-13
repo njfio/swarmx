@@ -441,7 +441,7 @@ async fn create_task(
         .title
         .unwrap_or_else(|| req.description.chars().take(60).collect());
 
-    let task = Task::new(title, req.description.clone(), project_id);
+    let mut task = Task::new(title, req.description.clone(), project_id);
     let task_id = task.id;
 
     // Resolve project path: explicit > default > none
@@ -479,6 +479,9 @@ async fn create_task(
         let mut roots = state.task_project_roots.lock().await;
         roots.insert(task_id, pp.clone());
     }
+
+    // Persist project_path on the task so it survives daemon restarts
+    task.project_path = project_path;
 
     {
         let store = state.store.lock().await;

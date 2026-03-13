@@ -97,6 +97,10 @@ pub struct Task {
     pub blocks: Vec<TaskId>,
     pub parent_id: Option<TaskId>,
     pub project: ProjectId,
+    /// Filesystem path to the project repo agents work within.
+    /// Persisted so it survives daemon restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<PathBuf>,
     pub worktree: Option<WorktreeId>,
     pub branch: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -125,6 +129,7 @@ impl Task {
             blocks: vec![],
             parent_id: None,
             project,
+            project_path: None,
             worktree: None,
             branch: None,
             created_at: now,

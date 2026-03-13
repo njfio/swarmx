@@ -466,16 +466,33 @@ impl Conductor {
         }
 
         if worktree_path.is_none() {
-            // Resolve project root: per-task shared map > default project_root > None
+            // Resolve project root priority:
+            // 1. task.project_path from DB (survives daemon restarts)
+            // 2. per-task shared map (populated at task creation time)
+            // 3. default project_root (daemon CWD)
+            let task_stored_root = if let Some(task) = self.load_task(&task_id).await {
+                task.project_path.clone()
+            } else {
+                None
+            };
             let per_task_root = if let Some(ref shared) = self.shared_task_project_roots {
                 let roots = shared.lock().await;
                 roots.get(&task_id).cloned()
             } else {
                 None
             };
-            let project_root = per_task_root.or_else(|| self.project_root.clone());
+            let project_root = task_stored_root
+                .or(per_task_root)
+                .or_else(|| self.project_root.clone());
 
             if let Some(root) = project_root {
+                // Validate project root still exists on disk
+                if !root.exists() {
+                    error!(task = %task_id, path = %root.display(), "project_path does not exist on disk — failing task");
+                    self.escalate_to_arbiter_hold(task_id, &format!("project_path '{}' does not exist", root.display())).await;
+                    return;
+                }
+
                 let branch_name = format!("task/{}", task_id);
                 let wt_dir = root.join(".worktrees").join(task_id.to_string());
                 match swx_git::worktree::create(&root, &wt_dir, &branch_name).await {
@@ -491,13 +508,22 @@ impl Conductor {
                         self.emit_state_change(task_id, None, "worktree_created", Some(format!("{}", wt_dir.display()))).await;
                     }
                     Err(e) => {
-                        warn!(task = %task_id, error = %e, "failed to create worktree, agent will use project root");
-                        // Fall back to project root so agents don't write to daemon CWD
-                        worktree_path = Some(root);
+                        // Branch may already exist from a previous run — try reusing the worktree dir
+                        if wt_dir.exists() {
+                            info!(task = %task_id, path = %wt_dir.display(), "worktree already exists, reusing");
+                            worktree_path = Some(wt_dir.clone());
+                            self.worktree_paths.insert(task_id, wt_dir);
+                        } else {
+                            error!(task = %task_id, error = %e, project = %root.display(), "failed to create worktree — escalating to arbiter hold");
+                            self.escalate_to_arbiter_hold(task_id, &format!("worktree creation failed: {}", e)).await;
+                            return;
+                        }
                     }
                 }
             } else {
-                warn!(task = %task_id, "no project root configured — agent will use daemon CWD. Set project_path on task or start daemon from a git repo.");
+                error!(task = %task_id, "no project root configured — cannot proceed. Set project_path on task or start daemon from a git repo.");
+                self.escalate_to_arbiter_hold(task_id, "no project_path configured and no default project root").await;
+                return;
             }
         }
 
@@ -996,6 +1022,10 @@ impl Conductor {
                         project_id,
                     );
                     sub_task.parent_id = Some(task_id);
+                    // Inherit project_path from parent task
+                    if let Some(parent) = self.load_task(&task_id).await {
+                        sub_task.project_path = parent.project_path.clone();
+                    }
                     let sub_task_id = sub_task.id;
                     {
                         let store = self.store.lock().await;
