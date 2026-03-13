@@ -6,6 +6,7 @@ Detailed explanation of the reinforcement learning AI system that learns to play
 
 - [Overview](#overview)
 - [Algorithm: Deep Q-Learning](#algorithm-deep-q-learning)
+- [Architecture](#architecture)
 - [State Representation](#state-representation)
 - [Action Space](#action-space)
 - [Reward Function](#reward-function)
@@ -15,6 +16,7 @@ Detailed explanation of the reinforcement learning AI system that learns to play
 - [Exploration vs Exploitation](#exploration-vs-exploitation)
 - [Model Persistence](#model-persistence)
 - [Performance Metrics](#performance-metrics)
+- [Implementation Details](#implementation-details)
 - [Tuning Guide](#tuning-guide)
 
 ## Overview
@@ -60,7 +62,7 @@ Where:
 Instead of a lookup table (impossible for continuous states), we use a neural network to approximate Q(s, a):
 
 ```
-Input: State vector (22 features)
+Input: State vector (18 features)
        ↓
 Hidden Layer 1: 64 neurons, ReLU activation
        ↓
@@ -69,9 +71,40 @@ Hidden Layer 2: 32 neurons, ReLU activation
 Output: Q-values for each action (14 values)
 ```
 
+## Architecture
+
+The AI system is organized into modular components:
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                      AIController                           │
+│  (Main orchestrator - manages learning loop)                │
+├─────────────────────────────────────────────────────────────┤
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐     │
+│  │StateEncoder  │  │  QNetwork    │  │  Reward      │     │
+│  │(features)    │  │  (predict)   │  │  System      │     │
+│  └──────────────┘  └──────────────┘  └──────────────┘     │
+│  ┌──────────────┐  ┌──────────────┐                        │
+│  │Experience    │  │  Model       │                        │
+│  │Replay        │  │  Persistence │                        │
+│  └──────────────┘  └──────────────┘                        │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Component Responsibilities
+
+| Component | Purpose |
+|-----------|---------|
+| **AIController** | Main orchestrator, manages training loop |
+| **QNetwork** | Neural network for Q-value prediction |
+| **StateEncoder** | Converts game state to feature vector |
+| **RewardSystem** | Calculates rewards from game events |
+| **ExperienceReplay** | Stores and samples past experiences |
+| **ModelPersistence** | Saves/loads model to IndexedDB |
+
 ## State Representation
 
-The game state is encoded as a 22-dimensional normalized feature vector:
+The game state is encoded as a 18-dimensional normalized feature vector:
 
 ### Player Features (8)
 
@@ -79,8 +112,8 @@ The game state is encoded as a 22-dimensional normalized feature vector:
 |-------|---------|-------|-------------|
 | 0 | playerX | 0-1 | Horizontal position (normalized) |
 | 1 | playerY | 0-1 | Vertical position (normalized) |
-| 2 | playerVelX | -1 to 1 | Horizontal velocity |
-| 3 | playerVelY | -1 to 1 | Vertical velocity |
+| 2 | playerVelX | 0-1 | Horizontal velocity |
+| 3 | playerVelY | 0-1 | Vertical velocity |
 | 4 | playerHealth | 0-1 | Current health / max health |
 | 5 | isGrounded | 0 or 1 | On ground flag |
 | 6 | isWallSliding | 0 or 1 | Wall sliding flag |
@@ -102,7 +135,7 @@ The game state is encoded as a 22-dimensional normalized feature vector:
 | 12 | itemDistance | 0-1 | Distance to nearest item |
 | 13 | itemDirX | -1 to 1 | Direction to item (X) |
 
-### Room/Combat Features (8)
+### Room/Combat Features (4)
 
 | Index | Feature | Range | Description |
 |-------|---------|-------|-------------|
@@ -110,7 +143,6 @@ The game state is encoded as a 22-dimensional normalized feature vector:
 | 15 | combo | 0-1 | Current combo count / max |
 | 16 | shurikenCD | 0-1 | Shuriken cooldown remaining |
 | 17 | dodgeCD | 0-1 | Dodge cooldown remaining |
-| 18-21 | reserved | - | Future expansion |
 
 ### Why These Features?
 
@@ -170,13 +202,11 @@ REWARDS = {
   // Positive rewards (encourage good behavior)
   SURVIVAL: 0.1,          // Per frame alive (encourages staying alive)
   ENEMY_KILL: 100,        // Defeating an enemy
-  BOSS_KILL: 500,         // Defeating a boss
   ROOM_CLEAR: 200,        // Clearing all enemies in a room
   REACH_EXIT: 500,        // Reaching the level exit
   ITEM_COLLECT: 50,       // Picking up an item
   COMBO_HIT: 25,          // Per combo hit
   DAMAGE_DEALT: 0.1,      // Per point of damage dealt
-  HEALING: 1,             // Health recovered
 
   // Negative rewards (discourage bad behavior)
   DAMAGE_TAKEN: -20,      // Per point of damage taken
@@ -212,7 +242,7 @@ Scenario 3: AI stands still for 60 frames
 ### Network Design
 
 ```
-Input Layer:     22 neurons (state features)
+Input Layer:     18 neurons (state features)
 Hidden Layer 1:  64 neurons, ReLU activation
 Hidden Layer 2:  32 neurons, ReLU activation
 Output Layer:    14 neurons, Linear activation (Q-values)
@@ -293,7 +323,7 @@ class ExperienceReplay {
 
 ```typescript
 interface Experience {
-  state: number[];      // 22 normalized features
+  state: number[];      // 18 normalized features
   action: number;       // Action index (0-13)
   reward: number;       // Reward received
   nextState: number[];  // Next state features
@@ -403,6 +433,102 @@ The AI Dashboard displays:
 4. **Reward Breakdown**: Components of total reward
 5. **Training Loss**: Network training error
 6. **Q-Value Evolution**: How Q-values change over time
+
+## Implementation Details
+
+### StateEncoder Class
+
+```typescript
+/**
+ * Converts raw game state into normalized features for the neural network.
+ * 
+ * Key design decisions:
+ * - All features normalized to 0-1 or -1 to 1 range
+ * - Distances use max distance cap for normalization
+ * - Binary flags for discrete states (grounded, wall sliding, etc.)
+ */
+export class StateEncoder {
+  private readonly MAX_HEALTH = 100;
+  private readonly MAX_VELOCITY = 10;
+  private readonly MAX_DISTANCE = 1000;
+  
+  /**
+   * Encode game state to feature vector
+   * @param state - Raw game state from GameScene
+   * @returns Normalized 18-dimensional feature vector
+   */
+  encode(state: GameState): number[] {
+    // Implementation in StateEncoder.ts
+  }
+}
+```
+
+### QNetwork Class
+
+```typescript
+/**
+ * Pure JavaScript neural network for Q-Learning.
+ * 
+ * Architecture: Feedforward network with backpropagation
+ * - Xavier weight initialization for stable training
+ * - ReLU activation in hidden layers
+ * - Linear output for Q-value prediction
+ * 
+ * Note: No TensorFlow.js dependency - runs entirely in JavaScript
+ */
+export class QNetwork {
+  /**
+   * Forward pass through network
+   * @param input - State features (18 dimensions)
+   * @returns Q-values for each action (14 dimensions)
+   */
+  predict(input: number[]): number[] {
+    // Implementation in QNetwork.ts
+  }
+  
+  /**
+   * Train network on single sample using backpropagation
+   * @param input - State features
+   * @param targetQ - Target Q-values
+   * @param actionIndex - Action taken
+   * @returns Loss value
+   */
+  train(input: number[], targetQ: number[], actionIndex: number): number {
+    // Implementation in QNetwork.ts
+  }
+}
+```
+
+### AIController Class
+
+```typescript
+/**
+ * Main AI orchestrator that manages the learning process.
+ * 
+ * Responsibilities:
+ * - Coordinate all AI subsystems
+ * - Manage training loop timing
+ * - Handle model persistence
+ * - Track metrics and performance
+ * 
+ * @example
+ * ```typescript
+ * const ai = new AIController(config);
+ * await ai.initialize();
+ * ai.setEnabled(true);
+ * 
+ * // In game loop:
+ * const action = ai.update(gameState, deltaTime);
+ * ai.processEvents(gameEvents);
+ * 
+ * // On episode end:
+ * await ai.endEpisode(completed, score);
+ * ```
+ */
+export class AIController {
+  // Implementation in AIController.ts
+}
+```
 
 ## Tuning Guide
 
