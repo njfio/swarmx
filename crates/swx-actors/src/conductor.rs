@@ -15,6 +15,7 @@ use crate::actor::ActorHandle;
 use crate::gatekeeper::{GateKeeper, SharedStore};
 use crate::planning::{check_gate1, check_gate2, parse_sub_tasks};
 use crate::router::TaskRouter;
+use crate::tools::query_peer::PendingQueries;
 
 /// Accumulated context for tasks in the planning phase.
 struct PlanningContext {
@@ -85,6 +86,9 @@ pub struct Conductor {
     /// Messages that couldn't be delivered because agent mailboxes were full.
     /// Retried at the start of each loop iteration.
     pending_sends: Vec<Message>,
+    /// Shared pending query registry. Agents register oneshot senders here when using
+    /// the query_peer tool; the Conductor resolves them when it can answer the query.
+    pending_queries: Option<PendingQueries>,
 }
 
 impl Conductor {
@@ -122,7 +126,14 @@ impl Conductor {
             project_root: None,
             shared_task_project_roots: None,
             pending_sends: Vec::new(),
+            pending_queries: None,
         }
+    }
+
+    /// Set the shared pending-query registry. Agents and the Conductor share this map
+    /// so the Conductor can resolve oneshot channels when answering queries.
+    pub fn set_pending_queries(&mut self, pq: PendingQueries) {
+        self.pending_queries = Some(pq);
     }
 
     /// Set the default project root for worktree isolation. Used as fallback when
@@ -625,11 +636,10 @@ impl Conductor {
         self.route_to_agent_nonblocking(&routed_msg);
     }
 
-    /// Handle inter-agent Query messages (PRD §4.3).
-    /// Routes queries through the Conductor as a hub:
-    /// - Agent A sends Query(to=AgentB) → Conductor forwards to Agent B
-    /// - Agent B responds with QueryResponse(to=Conductor) → Conductor forwards to Agent A
-    /// If target is Conductor, handle as a coordination request.
+    /// Handle inter-agent Query messages.
+    /// The Conductor answers on behalf of the target agent using stored context
+    /// (handoff summaries from sibling sub-tasks, task descriptions). This avoids
+    /// the problem of target agents being busy in their own tool-use loops.
     async fn handle_query(&mut self, msg: &Message) {
         let question = match &msg.payload {
             MessagePayload::Query { question } => question.clone(),
@@ -662,26 +672,74 @@ impl Conductor {
             return;
         }
 
-        // Route to the target agent — rewrite sender as Conductor (hub-and-spoke)
-        // but preserve the original sender in the query so the target knows who asked
-        let routed = Message::new(
-            AgentId::Conductor,
-            msg.to,
-            MessageKind::Query,
-            msg.task_ref,
-            MessagePayload::Query {
-                question: format!("[from @{}] {}", msg.from, question),
-            },
-        );
-        self.route_to_agent_nonblocking(&routed);
+        let target = msg.to;
+        let target_name = format!("{}", target).to_lowercase();
+        let task_id = msg.task_ref;
 
-        self.emit_state_change(msg.task_ref, Some(msg.from), "query_sent",
+        // Build answer from stored context: look for sibling sub-tasks assigned to the
+        // target agent and collect their handoff summaries and descriptions.
+        let answer = self.synthesize_query_answer(task_id, target).await;
+
+        // Resolve the pending oneshot if available (the querying agent's QueryPeerTool
+        // registered a oneshot keyed by (task_id, target_agent_name))
+        if let Some(ref pq) = self.pending_queries {
+            let key = (task_id.to_string(), target_name.clone());
+            let mut pending = pq.lock().await;
+            if let Some(tx) = pending.remove(&key) {
+                let _ = tx.send(answer.clone());
+                info!(from = %msg.from, target = %target, task = %task_id, "resolved query via stored context");
+            }
+        }
+
+        self.emit_state_change(task_id, Some(msg.from), "query_sent",
             Some(format!("@{} queried @{}", msg.from, msg.to))).await;
+        self.emit_state_change(task_id, Some(target), "query_answered",
+            Some(format!("conductor answered on behalf of @{}", target))).await;
     }
 
-    /// Handle QueryResponse messages — route the answer back to the original querier.
+    /// Synthesize an answer for a query targeting a specific agent by looking up
+    /// sibling sub-task handoff summaries, task descriptions, and any stored messages.
+    async fn synthesize_query_answer(&self, querying_task_id: TaskId, target: AgentId) -> String {
+        // Find the parent of the querying task to locate sibling sub-tasks
+        let parent_id = self.load_task(&querying_task_id).await
+            .and_then(|t| t.parent_id);
+
+        let mut context_parts: Vec<String> = Vec::new();
+
+        if let Some(pid) = parent_id {
+            // List all tasks and filter for siblings assigned to the target agent
+            let store = self.store.lock().await;
+            if let Ok(all_tasks) = store.list_tasks(None, None) {
+                for sibling in &all_tasks {
+                    if sibling.parent_id != Some(pid) { continue; }
+                    if sibling.agent != Some(target) { continue; }
+
+                    // Add the task description
+                    context_parts.push(format!("## Task assigned to @{}\n{}", target, sibling.title));
+
+                    // Add handoff summary if available
+                    if let Some(summary) = self.handoff_summaries.get(&sibling.id) {
+                        context_parts.push(format!("## Handoff summary from @{}\n{}", target, summary));
+                    }
+                }
+            }
+        }
+
+        // Also check if the target has a handoff summary for the querying task directly
+        if let Some(summary) = self.handoff_summaries.get(&querying_task_id) {
+            context_parts.push(format!("## Prior handoff summary for this task\n{}", summary));
+        }
+
+        if context_parts.is_empty() {
+            format!("No information currently available from @{}. They may still be working on their task.", target)
+        } else {
+            context_parts.join("\n\n")
+        }
+    }
+
+    /// Handle QueryResponse messages — resolve the pending oneshot for the querying agent.
     async fn handle_query_response(&mut self, msg: &Message) {
-        let (question, answer, responder) = match &msg.payload {
+        let (_question, answer, responder) = match &msg.payload {
             MessagePayload::QueryResponse { question, answer, responder } => {
                 (question.clone(), answer.clone(), *responder)
             }
@@ -704,25 +762,19 @@ impl Conductor {
             }
         }
 
-        // Route the response to the original questioner
-        // The `to` field of the response tells us who should receive it
-        if msg.to != AgentId::Conductor {
-            let routed = Message::new(
-                AgentId::Conductor,
-                msg.to,
-                MessageKind::QueryResponse,
-                msg.task_ref,
-                MessagePayload::QueryResponse {
-                    question,
-                    answer,
-                    responder,
-                },
-            );
-            self.route_to_agent_nonblocking(&routed);
-
-            self.emit_state_change(msg.task_ref, Some(responder), "query_answered",
-                Some(format!("@{} answered query for @{}", responder, msg.to))).await;
+        // Resolve the pending oneshot for the querying agent
+        let responder_name = format!("{}", responder).to_lowercase();
+        if let Some(ref pq) = self.pending_queries {
+            let key = (msg.task_ref.to_string(), responder_name.clone());
+            let mut pending = pq.lock().await;
+            if let Some(tx) = pending.remove(&key) {
+                let _ = tx.send(answer.clone());
+                info!(responder = %responder, task = %msg.task_ref, "resolved query response oneshot");
+            }
         }
+
+        self.emit_state_change(msg.task_ref, Some(responder), "query_answered",
+            Some(format!("@{} answered query for @{}", responder, msg.to))).await;
     }
 
     async fn handle_handoff(&mut self, msg: &Message) {
