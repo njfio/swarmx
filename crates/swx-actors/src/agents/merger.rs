@@ -25,7 +25,7 @@ impl std::fmt::Display for MergeError {
 /// Trait abstracting git merge operations for testability.
 #[async_trait::async_trait]
 pub trait GitMerger: Send + Sync {
-    async fn merge_squash(&self, branch: &str, target: &str) -> Result<String, MergeError>;
+    async fn merge_squash(&self, branch: &str, target: &str, repo_path: Option<&std::path::Path>) -> Result<String, MergeError>;
 }
 
 /// Default implementation using swx_git::ops::git().
@@ -62,9 +62,13 @@ impl DefaultGitMerger {
 
 #[async_trait::async_trait]
 impl GitMerger for DefaultGitMerger {
-    async fn merge_squash(&self, branch: &str, target: &str) -> Result<String, MergeError> {
-        let repo = std::env::current_dir()
-            .map_err(|e| MergeError::GitError(format!("current_dir: {}", e)))?;
+    async fn merge_squash(&self, branch: &str, target: &str, repo_path: Option<&std::path::Path>) -> Result<String, MergeError> {
+        let repo = if let Some(path) = repo_path {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| MergeError::GitError(format!("current_dir: {}", e)))?
+        };
 
         // Resolve the actual target branch — the caller may request "develop" but
         // the repo might only have "main" or "master".
@@ -151,17 +155,17 @@ impl Actor for MergerAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (branch, target) = match &msg.payload {
-            MessagePayload::MergeRequest { branch, target } => {
-                (branch.clone(), target.clone())
+        let (branch, target, repo_path) = match &msg.payload {
+            MessagePayload::MergeRequest { branch, target, repo_path } => {
+                (branch.clone(), target.clone(), repo_path.clone())
             }
             _ => return Ok(vec![]),
         };
 
-        info!(task = %task_id, branch = %branch, target = %target, "MergerAgent processing merge");
+        info!(task = %task_id, branch = %branch, target = %target, repo = ?repo_path, "MergerAgent processing merge");
         self.state = AgentState::Executing;
 
-        let result = self.merger.merge_squash(&branch, &target).await;
+        let result = self.merger.merge_squash(&branch, &target, repo_path.as_deref()).await;
 
         self.state = AgentState::Handoff;
 
@@ -223,7 +227,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl GitMerger for MockGitMerger {
-        async fn merge_squash(&self, _branch: &str, _target: &str) -> Result<String, MergeError> {
+        async fn merge_squash(&self, _branch: &str, _target: &str, _repo_path: Option<&std::path::Path>) -> Result<String, MergeError> {
             self.result.clone()
         }
     }
@@ -237,6 +241,7 @@ mod tests {
             MessagePayload::MergeRequest {
                 branch: "task/01JARXYZ-add-auth".into(),
                 target: "develop".into(),
+                repo_path: None,
             },
         )
     }

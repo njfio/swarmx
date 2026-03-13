@@ -178,6 +178,8 @@ pub enum MessagePayload {
     MergeRequest {
         branch: String,
         target: String,
+        #[serde(default)]
+        repo_path: Option<std::path::PathBuf>,
     },
     SkillInvokeRequest {
         skill_id: String,
@@ -644,13 +646,15 @@ mod tests {
         let payload = MessagePayload::MergeRequest {
             branch: "task/01JARXYZ-add-auth".into(),
             target: "develop".into(),
+            repo_path: None,
         };
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"merge_request\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::MergeRequest { branch, target } = parsed {
+        if let MessagePayload::MergeRequest { branch, target, repo_path } = parsed {
             assert_eq!(branch, "task/01JARXYZ-add-auth");
             assert_eq!(target, "develop");
+            assert!(repo_path.is_none());
         } else {
             panic!("expected MergeRequest payload");
         }

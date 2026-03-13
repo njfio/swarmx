@@ -730,6 +730,9 @@ impl Conductor {
             self.advance_through_gate5(&mut task).await;
         } else {
             info!(task = %task.id, count = assurance_agents.len(), "dispatching to assurance agents");
+            // Scale the task budget to account for parallel assurance agents sharing it.
+            let assurance_budget = self.task_budget_default * assurance_agents.len() as u64;
+            self.gateway.set_task_budget(&task.id.to_string(), assurance_budget).await;
             self.assurance_state.insert(task.id, AssuranceState {
                 pending: assurance_agents.clone(),
             });
@@ -1040,6 +1043,15 @@ impl Conductor {
         // Route to @merger if registered, otherwise direct merge
         if self.agents.contains_key(&AgentId::Merger) {
             let branch = task.branch.clone().unwrap_or_else(|| format!("task/{}", task.id));
+            let repo_path = {
+                let per_task = if let Some(ref shared) = self.shared_task_project_roots {
+                    let roots = shared.lock().await;
+                    roots.get(&task.id).cloned()
+                } else {
+                    None
+                };
+                per_task.or_else(|| self.project_root.clone())
+            };
             let merge_msg = Message::new(
                 AgentId::Conductor,
                 AgentId::Merger,
@@ -1048,6 +1060,7 @@ impl Conductor {
                 MessagePayload::MergeRequest {
                     branch,
                     target: self.config.merge_target.clone(),
+                    repo_path,
                 },
             );
             info!(task = %task.id, "routing to @merger for git merge");

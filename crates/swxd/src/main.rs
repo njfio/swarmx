@@ -993,11 +993,7 @@ async fn main() -> anyhow::Result<()> {
     info!(session_budget = ?session_budget, task_budget_default, "token budgets configured");
     let mut gateway = LlmGateway::new(default_model.clone(), session_budget);
 
-    if std::env::var("OPENROUTER_API_KEY").is_ok() {
-        let openrouter = swx_llm::openrouter::OpenRouterProvider::from_env("OPENROUTER_API_KEY")?;
-        gateway.add_provider("openrouter", Arc::new(openrouter));
-        info!(model = %default_model, "using OpenRouter provider");
-    } else if std::env::var("ANTHROPIC_API_KEY").is_ok() {
+    if std::env::var("ANTHROPIC_API_KEY").is_ok() {
         let claude = swx_llm::claude::ClaudeProvider::from_env("ANTHROPIC_API_KEY")?;
         gateway.add_provider("claude", Arc::new(claude));
         info!(model = %default_model, "using Claude API provider");
