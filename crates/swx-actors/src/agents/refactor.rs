@@ -6,15 +6,17 @@ use swx_llm::gateway::LlmGateway;
 use tracing::info;
 
 use crate::actor::Actor;
-use crate::tools::{build_execution_tools, build_handoff};
+use crate::agents::QueryContext;
+use crate::tools::{build_execution_tools, build_execution_tools_with_queries, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are a refactoring agent. You restructure existing code to improve clarity and maintainability: extract functions, rename symbols, move code between modules, split large files, and simplify complex logic. Use the provided tools to read, write, and edit files. Run tests after each change to ensure nothing breaks.";
+const SYSTEM_PROMPT: &str = "You are a refactoring agent. You restructure existing code to improve clarity and maintainability: extract functions, rename symbols, move code between modules, split large files, and simplify complex logic. Use the provided tools to read, write, and edit files. Run tests after each change to ensure nothing breaks. You can use the query_peer tool to ask other agents questions about their work on the same task.";
 
 pub struct RefactorAgent {
     state: AgentState,
     runner: AgentRunner,
+    query_ctx: Option<QueryContext>,
 }
 
 impl RefactorAgent {
@@ -22,7 +24,13 @@ impl RefactorAgent {
         Self {
             state: AgentState::Idle,
             runner: AgentRunner::new(gateway),
+            query_ctx: None,
         }
+    }
+
+    pub fn with_query_context(mut self, ctx: QueryContext) -> Self {
+        self.query_ctx = Some(ctx);
+        self
     }
 }
 
@@ -46,7 +54,11 @@ impl Actor for RefactorAgent {
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        let tools = build_execution_tools(sandbox);
+        let tools = if let Some(ref ctx) = self.query_ctx {
+            build_execution_tools_with_queries(sandbox, self.id(), task_id, ctx.conductor_tx.clone(), ctx.pending_queries.clone())
+        } else {
+            build_execution_tools(sandbox)
+        };
         let task_id_str = task_id.to_string();
         let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools).await;
 

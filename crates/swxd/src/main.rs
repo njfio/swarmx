@@ -19,6 +19,8 @@ use swx_actors::agents::debug_agent::DebugAgent;
 use swx_actors::agents::migrate::MigrateAgent;
 use swx_actors::agents::a11y::A11yAgent;
 use swx_actors::agents::i18n::I18nAgent;
+use swx_actors::agents::QueryContext;
+use swx_actors::tools::query_peer::PendingQueries;
 use swx_actors::agents::spec::SpecAgent;
 use swx_actors::agents::architect::ArchitectAgent;
 use swx_actors::agents::planner::PlannerAgent;
@@ -1047,11 +1049,22 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    // Spawn all agents
-    let backend = BackendAgent::new(gateway.clone());
-    let frontend = FrontendAgent::new(gateway.clone());
-    let api = ApiAgent::new(gateway.clone());
-    let data = DataAgent::new(gateway.clone());
+    // Shared pending-query registry for inter-agent communication.
+    // Agents register oneshot senders here via QueryPeerTool; the Conductor
+    // resolves them when it synthesizes answers from stored context.
+    let pending_queries: PendingQueries = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    conductor.set_pending_queries(pending_queries.clone());
+
+    let query_ctx = QueryContext {
+        conductor_tx: conductor_tx.clone(),
+        pending_queries,
+    };
+
+    // Spawn all agents — execution agents get QueryContext for peer queries
+    let backend = BackendAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let frontend = FrontendAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let api = ApiAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let data = DataAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
     let reviewer = ReviewerAgent::new(gateway.clone());
     let resolver = ResolverAgent::new(gateway.clone());
 
@@ -1063,17 +1076,17 @@ async fn main() -> anyhow::Result<()> {
     conductor.register_agent(mailbox::spawn(Box::new(resolver), outbox_tx.clone()));
 
     // Execution agents
-    let infra = InfraAgent::new(gateway.clone());
-    let integrator = IntegratorAgent::new(gateway.clone());
+    let infra = InfraAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let integrator = IntegratorAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
     conductor.register_agent(mailbox::spawn(Box::new(infra), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(integrator), outbox_tx.clone()));
 
     // Specialist agents
-    let refactor = RefactorAgent::new(gateway.clone());
-    let debug_ag = DebugAgent::new(gateway.clone());
-    let migrate = MigrateAgent::new(gateway.clone());
-    let a11y = A11yAgent::new(gateway.clone());
-    let i18n = I18nAgent::new(gateway.clone());
+    let refactor = RefactorAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let debug_ag = DebugAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let migrate = MigrateAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let a11y = A11yAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let i18n = I18nAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
     conductor.register_agent(mailbox::spawn(Box::new(refactor), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(debug_ag), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(migrate), outbox_tx.clone()));
