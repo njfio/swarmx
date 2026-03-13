@@ -35,8 +35,10 @@ impl LlmGateway {
             session_budget,
             task_budgets: RwLock::new(HashMap::new()),
             retry_config: RetryConfig::default(),
-            // Circuit breaker: open after 3 consecutive failures, recover after 30s
-            circuit_breaker: Arc::new(CircuitBreaker::new(3, Duration::from_secs(30))),
+            // Circuit breaker: open after 10 consecutive failures, recover after 10s.
+            // Threshold is higher because multiple agents share one gateway —
+            // 3 was too low and tripped immediately in a multi-agent system.
+            circuit_breaker: Arc::new(CircuitBreaker::new(10, Duration::from_secs(10))),
             // Rate limiter: max 10 concurrent requests, min 100ms between requests
             rate_limiter: Arc::new(RateLimiter::new(10, Duration::from_millis(100))),
             cache: Arc::new(ResponseCache::new(CacheConfig::default())),

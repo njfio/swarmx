@@ -536,9 +536,17 @@ async fn get_task_diff(
         }
     };
 
-    // Determine repository root and worktree path
-    let repo_root = std::env::current_dir()
-        .map_err(|e| ApiError::internal(format!("cannot determine cwd: {e}")))?;
+    // Determine repository root: use per-task project root, then default, then CWD
+    let repo_root = {
+        let per_task = {
+            let roots = state.task_project_roots.lock().await;
+            roots.get(&task_id).cloned()
+        };
+        per_task
+            .or_else(|| state.default_project_root.clone())
+            .or_else(|| std::env::current_dir().ok())
+            .ok_or_else(|| ApiError::internal("cannot determine project root".to_string()))?
+    };
     let worktree_dir = repo_root.join(".worktrees").join(task_id.to_string());
 
     // Try committed diff first (branch vs merge-base)
