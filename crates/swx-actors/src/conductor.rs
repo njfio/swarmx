@@ -467,8 +467,20 @@ impl Conductor {
             }
         }
 
+        // Sub-tasks (those with a parent_id) skip the planning pipeline — they were
+        // already decomposed by the planner and should go directly to execution agents.
+        let is_sub_task = if let Some(task) = self.load_task(&task_id).await {
+            task.parent_id.is_some()
+        } else {
+            false
+        };
+
         // Planning pipeline: if enabled and all planning agents registered, route to SpecAgent
-        if self.config.planning_enabled && self.planning_agents_registered() {
+        // (but NOT for sub-tasks — they go straight to execution)
+        if is_sub_task && self.config.planning_enabled {
+            info!(task = %task_id, "sub-task skipping planning pipeline, routing directly to execution agent");
+        }
+        if self.config.planning_enabled && self.planning_agents_registered() && !is_sub_task {
             info!(task = %task_id, "planning enabled, routing to SpecAgent");
 
             // Update task state in DB: assign to @spec and transition Created → Assigned → InProgress
