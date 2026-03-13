@@ -321,6 +321,9 @@ impl Conductor {
                 MessageKind::Query => {
                     self.handle_query(&msg).await;
                 }
+                MessageKind::QueryResponse => {
+                    self.handle_query_response(&msg).await;
+                }
                 MessageKind::Escalation => {
                     warn!(from = %msg.from, task = %msg.task_ref, "escalation received");
                 }
@@ -622,10 +625,11 @@ impl Conductor {
         self.route_to_agent_nonblocking(&routed_msg);
     }
 
-    /// Handle a handoff: copy artifacts, run Gate 3, send to reviewer.
     /// Handle inter-agent Query messages (PRD §4.3).
-    /// Routes the query to the target agent. If the target is `Conductor`,
-    /// this is a request for sub-task creation (e.g., from ownership violations).
+    /// Routes queries through the Conductor as a hub:
+    /// - Agent A sends Query(to=AgentB) → Conductor forwards to Agent B
+    /// - Agent B responds with QueryResponse(to=Conductor) → Conductor forwards to Agent A
+    /// If target is Conductor, handle as a coordination request.
     async fn handle_query(&mut self, msg: &Message) {
         let question = match &msg.payload {
             MessagePayload::Query { question } => question.clone(),
@@ -643,7 +647,7 @@ impl Conductor {
         // Persist query in store
         {
             let store = self.store.lock().await;
-            if let Err(e) = store.insert_message(&msg) {
+            if let Err(e) = store.insert_message(msg) {
                 warn!(error = %e, "failed to persist query message");
             }
         }
@@ -655,13 +659,70 @@ impl Conductor {
                 task = %msg.task_ref,
                 "conductor handling query directly (sub-task request)"
             );
-            // Log for now; the query is persisted and available via event bus.
-            // Full sub-task creation from queries can be added when needed.
             return;
         }
 
-        // Route to the target agent
-        self.route_to_agent_nonblocking(msg);
+        // Route to the target agent — rewrite sender as Conductor (hub-and-spoke)
+        // but preserve the original sender in the query so the target knows who asked
+        let routed = Message::new(
+            AgentId::Conductor,
+            msg.to,
+            MessageKind::Query,
+            msg.task_ref,
+            MessagePayload::Query {
+                question: format!("[from @{}] {}", msg.from, question),
+            },
+        );
+        self.route_to_agent_nonblocking(&routed);
+
+        self.emit_state_change(msg.task_ref, Some(msg.from), "query_sent",
+            Some(format!("@{} queried @{}", msg.from, msg.to))).await;
+    }
+
+    /// Handle QueryResponse messages — route the answer back to the original querier.
+    async fn handle_query_response(&mut self, msg: &Message) {
+        let (question, answer, responder) = match &msg.payload {
+            MessagePayload::QueryResponse { question, answer, responder } => {
+                (question.clone(), answer.clone(), *responder)
+            }
+            _ => return,
+        };
+
+        info!(
+            from = %msg.from,
+            task = %msg.task_ref,
+            responder = %responder,
+            "query response received: {}",
+            if answer.len() > 100 { &answer[..100] } else { &answer }
+        );
+
+        // Persist response in store
+        {
+            let store = self.store.lock().await;
+            if let Err(e) = store.insert_message(msg) {
+                warn!(error = %e, "failed to persist query response message");
+            }
+        }
+
+        // Route the response to the original questioner
+        // The `to` field of the response tells us who should receive it
+        if msg.to != AgentId::Conductor {
+            let routed = Message::new(
+                AgentId::Conductor,
+                msg.to,
+                MessageKind::QueryResponse,
+                msg.task_ref,
+                MessagePayload::QueryResponse {
+                    question,
+                    answer,
+                    responder,
+                },
+            );
+            self.route_to_agent_nonblocking(&routed);
+
+            self.emit_state_change(msg.task_ref, Some(responder), "query_answered",
+                Some(format!("@{} answered query for @{}", responder, msg.to))).await;
+        }
     }
 
     async fn handle_handoff(&mut self, msg: &Message) {
