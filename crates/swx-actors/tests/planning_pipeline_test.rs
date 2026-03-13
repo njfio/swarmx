@@ -423,7 +423,154 @@ async fn planning_disabled_skips_pipeline() {
     let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
 }
 
-/// Test 3: Gate 1 failure escalates to ArbiterHold.
+/// Test 3: Sub-tasks skip the planning pipeline.
+///
+/// When a task has a parent_id (i.e., it was created by the Planner as a sub-task),
+/// it should bypass the planning pipeline (Spec -> Architect -> Planner) and route
+/// directly to an execution agent, even when planning_enabled=true.
+/// This prevents the recursive explosion bug where sub-tasks re-enter planning.
+#[tokio::test]
+async fn sub_tasks_skip_planning_pipeline() {
+    let store = test_store();
+    let gateway = mock_gateway();
+    let config = ConductorConfig {
+        planning_enabled: true,
+        ..Default::default()
+    };
+
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway,
+        config,
+    );
+
+    // Register all agents (planning + execution)
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Spec,
+            summary: valid_spec(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Architect,
+            summary: valid_architecture(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Planner,
+            summary: valid_plan(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubBackendAgent),
+        outbox_tx.clone(),
+    ));
+
+    // Insert a parent task first
+    let parent_task = Task::new(
+        "Parent task".into(),
+        "Build the login feature".into(),
+        ProjectId::new(),
+    );
+    let parent_id = parent_task.id;
+    {
+        let s = store.lock().await;
+        s.insert_task(&parent_task).unwrap();
+    }
+
+    // Insert a sub-task with parent_id set (simulating what the Planner creates)
+    let mut sub_task = Task::new(
+        "Implement auth logic".into(),
+        "Implement authentication logic in src/auth.rs".into(),
+        parent_task.project,
+    );
+    sub_task.parent_id = Some(parent_id);
+    let _ = sub_task.transition(TaskState::Assigned);
+    let _ = sub_task.transition(TaskState::InProgress);
+    let sub_task_id = sub_task.id;
+    {
+        let s = store.lock().await;
+        s.insert_task(&sub_task).unwrap();
+    }
+
+    // Forward outbox -> conductor inbox
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    // Send TaskAssign for the sub-task
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        sub_task_id,
+        MessagePayload::TaskAssign {
+            description: "Implement authentication logic in src/auth.rs".into(),
+            worktree_path: None,
+        },
+    );
+    conductor_tx.send(msg).await.unwrap();
+
+    // Collect events — we should see Backend handoff but NOT Spec/Architect/Planner
+    let mut spec_handoff = false;
+    let mut architect_handoff = false;
+    let mut planner_handoff = false;
+    let mut backend_handoff = false;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+    loop {
+        tokio::select! {
+            event = event_rx.recv() => {
+                if let Ok(msg) = event {
+                    if matches!(msg.kind, MessageKind::Handoff) {
+                        match msg.from {
+                            AgentId::Spec => spec_handoff = true,
+                            AgentId::Architect => architect_handoff = true,
+                            AgentId::Planner => planner_handoff = true,
+                            AgentId::Backend => backend_handoff = true,
+                            _ => {}
+                        }
+                    }
+                    if backend_handoff {
+                        break;
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                break;
+            }
+        }
+    }
+
+    assert!(backend_handoff, "expected Backend handoff — sub-task should route to execution agent");
+    assert!(!spec_handoff, "sub-task must NOT enter planning pipeline (Spec)");
+    assert!(!architect_handoff, "sub-task must NOT enter planning pipeline (Architect)");
+    assert!(!planner_handoff, "sub-task must NOT enter planning pipeline (Planner)");
+
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
+}
+
+/// Test 3b: Gate 1 failure escalates to ArbiterHold.
 ///
 /// When the Spec agent returns an invalid spec (missing required sections),
 /// the conductor should fail Gate 1 and escalate to ArbiterHold.
