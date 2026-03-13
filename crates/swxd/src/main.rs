@@ -970,10 +970,28 @@ async fn main() -> anyhow::Result<()> {
                 "claude-opus-4-6".into()
             }
         });
-    // Session token budget: 50M tokens allows multiple agents to work on complex tasks.
-    // With planning pipeline (spec + architect + planner + N execution agents + assurance),
-    // 5M was far too low. Individual task budgets provide per-task limits.
-    let mut gateway = LlmGateway::new(default_model.clone(), Some(50_000_000));
+    // Session token budget: configurable via SWX_SESSION_BUDGET env var or ~/.swx/config.toml.
+    // Default 200M allows multiple agents to work on complex multi-task sessions.
+    // Per-task budgets (set below) provide fine-grained per-task limits.
+    let session_budget: Option<u64> = std::env::var("SWX_SESSION_BUDGET")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .or_else(|| {
+            // Try loading from ~/.swx/config.toml
+            let config_path = swx_core::config::dirs().join("config.toml");
+            std::fs::read_to_string(&config_path)
+                .ok()
+                .and_then(|contents| toml::from_str::<swx_core::config::Config>(&contents).ok())
+                .and_then(|cfg| cfg.llm.session_budget)
+        })
+        .or(Some(200_000_000));
+    // Per-task budget default: from config or 2M tokens
+    let task_budget_default: u64 = std::env::var("SWX_TASK_BUDGET")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2_000_000);
+    info!(session_budget = ?session_budget, task_budget_default, "token budgets configured");
+    let mut gateway = LlmGateway::new(default_model.clone(), session_budget);
 
     if std::env::var("OPENROUTER_API_KEY").is_ok() {
         let openrouter = swx_llm::openrouter::OpenRouterProvider::from_env("OPENROUTER_API_KEY")?;
@@ -1005,6 +1023,7 @@ async fn main() -> anyhow::Result<()> {
         gateway.clone(),
         conductor_config,
     );
+    conductor.set_task_budget_default(task_budget_default);
 
     // Per-task project roots shared between HTTP/gRPC handlers and Conductor.
     // Handlers populate this map when tasks specify a project_path;
