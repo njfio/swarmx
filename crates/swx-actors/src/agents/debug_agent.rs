@@ -11,7 +11,16 @@ use crate::tools::{build_execution_tools, build_execution_tools_with_queries, bu
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are a debugging agent. You perform root cause analysis for failing tests and deployments. Read error logs, trace execution paths, identify failure points, and propose targeted fixes. Use the provided tools to read files, search for patterns, and run commands to reproduce and diagnose issues. You can use the query_peer tool to ask other agents questions about their work on the same task.";
+const SYSTEM_PROMPT: &str = "You are a debugging agent. You perform root cause analysis for failing tests and deployments. Read error logs, trace execution paths, identify failure points, and implement targeted fixes.
+
+CRITICAL: You MUST use the write_file and edit_file tools to apply your fixes to code files. Your work is measured by the file artifacts you produce — if you don't create or edit files, your task will fail. Do not just describe the fix; actually implement it by editing files.
+
+Workflow:
+1. Read error logs, search for patterns with read_file/search_files, run commands to reproduce issues
+2. Identify the root cause by tracing execution paths
+3. Implement the fix by editing files with write_file/edit_file
+4. Run tests with run_command to verify the fix
+5. You can use query_peer to ask other agents about their work on the same task";
 
 pub struct DebugAgent {
     state: AgentState,
@@ -80,7 +89,7 @@ mod tests {
         let mut gw = LlmGateway::new("mock".into(), None);
         let mock = Arc::new(MockProvider::new(vec![
             MockResponse::text("The test failure is caused by a race condition in the connection pool."),
-        ]));
+        ]).with_cycling(true));
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }

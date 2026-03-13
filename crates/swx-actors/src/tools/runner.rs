@@ -18,6 +18,8 @@ const LOOP_HISTORY_SIZE: usize = 10;
 const LOOP_THRESHOLD: usize = 3;
 /// Maximum correction attempts before auto-stop.
 const MAX_CORRECTIONS: u32 = 3;
+/// Maximum artifact-nudge retries when agent finishes without creating files.
+const MAX_ARTIFACT_NUDGES: u32 = 2;
 /// Default max context tokens before sliding window trims old messages.
 /// ~120K tokens leaves room for response within Claude's 200K context.
 const DEFAULT_MAX_CONTEXT_TOKENS: usize = 120_000;
@@ -253,6 +255,7 @@ impl AgentRunner {
         let mut last_text = String::new();
         let mut artifacts = Vec::new();
         let mut loop_detector = LoopDetector::new();
+        let mut artifact_nudges = 0u32;
 
         loop {
             iterations += 1;
@@ -481,6 +484,36 @@ impl AgentRunner {
             if stop_reason == StopReason::MaxTokens {
                 warn!("agent response truncated (MaxTokens)");
             }
+
+            // Artifact guardrail: if the agent finished without producing any file
+            // artifacts and hasn't been nudged too many times, inject a reminder to
+            // use write_file/edit_file and give it another turn.
+            // Only applies to agents that have write/edit tools registered.
+            let has_write_tools = tools.has_tool("write_file") || tools.has_tool("edit_file");
+            if artifacts.is_empty()
+                && artifact_nudges < MAX_ARTIFACT_NUDGES
+                && iterations < self.max_iterations
+                && has_write_tools
+            {
+                artifact_nudges += 1;
+                warn!(
+                    nudge = artifact_nudges,
+                    max = MAX_ARTIFACT_NUDGES,
+                    "agent finished without file artifacts, injecting artifact nudge"
+                );
+                messages.push(ChatMessage {
+                    role: Role::Assistant,
+                    content: turn_text,
+                    tool_calls: vec![],
+                    tool_results: vec![],
+                });
+                messages.push(ChatMessage::new(
+                    Role::User,
+                    "You have not created or modified any files yet. Your task REQUIRES you to produce file artifacts using the write_file or edit_file tools. Please implement the requested changes now by writing actual code files. Do not just describe what to do — use the tools to create the files.".to_string(),
+                ));
+                continue;
+            }
+
             break;
         }
 

@@ -11,7 +11,15 @@ use crate::tools::{build_execution_tools, build_execution_tools_with_queries, bu
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are an internationalization agent. You set up i18n frameworks, extract hardcoded strings into translation files, create locale configurations, and handle pluralization, date formatting, and number formatting for multiple languages. Use the provided tools to read, write, and edit files. Run tests after making changes. You can use the query_peer tool to ask other agents questions about their work on the same task.";
+const SYSTEM_PROMPT: &str = "You are an internationalization agent. You set up i18n frameworks, extract hardcoded strings into translation files, create locale configurations, and handle pluralization, date formatting, and number formatting for multiple languages.
+
+CRITICAL: You MUST use the write_file and edit_file tools to create translation files and modify code. Your work is measured by the file artifacts you produce — if you don't create or edit files, your task will fail. Do not just describe what you would do; actually implement it by writing files.
+
+Workflow:
+1. Read existing code with read_file/list_files/search_files to find hardcoded strings
+2. Create translation files and update code with write_file/edit_file
+3. Run tests after making changes with run_command
+4. You can use query_peer to ask other agents about their work on the same task";
 
 pub struct I18nAgent {
     state: AgentState,
@@ -80,7 +88,7 @@ mod tests {
         let mut gw = LlmGateway::new("mock".into(), None);
         let mock = Arc::new(MockProvider::new(vec![
             MockResponse::text("I would extract all hardcoded strings into en.json and set up i18next."),
-        ]));
+        ]).with_cycling(true));
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }
