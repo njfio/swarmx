@@ -25,6 +25,10 @@ const STATE_STYLES: Record<string, { bg: string; label: string }> = {
   reviewing:              { bg: 'bg-violet-500',  label: 'Reviewing' },
   review_approved:        { bg: 'bg-emerald-400', label: 'Review OK' },
   review_error:           { bg: 'bg-red-400',     label: 'Review Err' },
+  reflecting:             { bg: 'bg-rose-400',    label: 'Reflecting' },
+  reflection_complete:    { bg: 'bg-rose-500',    label: 'Reflected' },
+  skill_evolve_complete:  { bg: 'bg-rose-600',    label: 'Skill Evolved' },
+  scaffold_evolve_complete: { bg: 'bg-rose-600',  label: 'Scaffold Evolved' },
 };
 
 const KIND_COLORS: Record<string, string> = {

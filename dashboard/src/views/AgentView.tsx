@@ -86,6 +86,17 @@ const POOL_META: Record<
     hoverBorder: 'hover:border-orange-500/50',
     dotColor: '#fb923c',
   },
+  evolve: {
+    label: 'Evolve',
+    description: 'Reflection, skill evolution, scaffold evolution, and memory consolidation',
+    accent: 'rose',
+    bg: 'bg-rose-500/5',
+    border: 'border-rose-500/30',
+    text: 'text-rose-400',
+    ring: 'ring-rose-500/20',
+    hoverBorder: 'hover:border-rose-500/50',
+    dotColor: '#fb7185',
+  },
 };
 
 const FALLBACK_POOL_META = {
