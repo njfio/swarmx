@@ -4,76 +4,21 @@
  * This file initializes the Phaser game engine with our configuration
  * and registers all scenes. The game starts with the BootScene which
  * handles asset generation and loading.
+ * 
+ * @module main
  */
 
 import Phaser from 'phaser';
-import { GAME_CONFIG } from './config/game.config';
+import { GAME_CONFIG, DEFAULT_CONFIG } from './config/game.config';
 
-// Import available scenes
+// Import scenes
 import { BootScene } from './scenes/BootScene';
 import { PreloadScene } from './scenes/PreloadScene';
-
-// Placeholder scenes for missing implementations
-class MenuScene extends Phaser.Scene {
-  constructor() { super({ key: 'MenuScene' }); }
-  create() {
-    // Simple menu placeholder
-    this.add.text(400, 200, 'NINJA GAIDEN ROGUELIKE', { 
-      fontSize: '32px', 
-      color: '#fff',
-      fontFamily: 'monospace'
-    }).setOrigin(0.5);
-    
-    this.add.text(400, 300, 'Press SPACE to Start', { 
-      fontSize: '18px', 
-      color: '#888',
-      fontFamily: 'monospace'
-    }).setOrigin(0.5);
-    
-    this.add.text(400, 350, 'Press F1 for AI Mode', { 
-      fontSize: '14px', 
-      color: '#666',
-      fontFamily: 'monospace'
-    }).setOrigin(0.5);
-    
-    this.input.keyboard?.once('keydown-SPACE', () => {
-      this.scene.start('GameScene');
-    });
-  }
-}
-
-class GameScene extends Phaser.Scene {
-  constructor() { super({ key: 'GameScene' }); }
-  create() {
-    this.add.text(400, 300, 'Game Loading...', { 
-      fontSize: '24px', 
-      color: '#fff',
-      fontFamily: 'monospace'
-    }).setOrigin(0.5);
-  }
-}
-
-class GameOverScene extends Phaser.Scene {
-  constructor() { super({ key: 'GameOverScene' }); }
-  create() {
-    this.add.text(400, 300, 'Game Over', { 
-      fontSize: '32px', 
-      color: '#f00',
-      fontFamily: 'monospace'
-    }).setOrigin(0.5);
-  }
-}
-
-class AIDashboardScene extends Phaser.Scene {
-  constructor() { super({ key: 'AIDashboardScene' }); }
-  create() {
-    this.add.text(400, 300, 'AI Dashboard', { 
-      fontSize: '24px', 
-      color: '#0ff',
-      fontFamily: 'monospace'
-    }).setOrigin(0.5);
-  }
-}
+import { MenuScene } from './scenes/MenuScene';
+import { GameScene } from './scenes/GameScene';
+import { GameOverScene } from './scenes/GameOverScene';
+import { AIDashboardScene } from './scenes/AIDashboardScene';
+import { UIScene } from './scenes/UIScene';
 
 /**
  * Extended game configuration with scene list
@@ -93,6 +38,7 @@ const gameConfig: Phaser.Types.Core.GameConfig = {
     PreloadScene,
     MenuScene,
     GameScene,
+    UIScene,
     GameOverScene,
     AIDashboardScene,
   ],
@@ -117,6 +63,7 @@ function startGame(): void {
   // Expose game instance globally for debugging in development
   if (import.meta.env.DEV) {
     (window as any).game = game;
+    (window as any).Phaser = Phaser;
     console.log('🎮 Game instance available as window.game for debugging');
   }
 
@@ -137,9 +84,16 @@ function startGame(): void {
     }
   });
 
+  // Handle window resize
+  window.addEventListener('resize', () => {
+    game.scale.refresh();
+  });
+
   // Log successful initialization
   console.log('🥷 Ninja Gaiden Roguelike initialized');
-  console.log('📐 Resolution:', GAME_CONFIG.width, 'x', GAME_CONFIG.height);
+  console.log('📐 Resolution:', DEFAULT_CONFIG.render.width, 'x', DEFAULT_CONFIG.render.height);
+  console.log('🎯 Target FPS:', DEFAULT_CONFIG.render.targetFPS);
+  console.log('🤖 AI System:', DEFAULT_CONFIG.ai.hiddenLayers.join('x'), 'neural network');
 }
 
 // Start the game when the page loads
