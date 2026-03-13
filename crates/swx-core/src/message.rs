@@ -48,6 +48,7 @@ pub enum MessageKind {
     Handoff,
     Feedback,
     Query,
+    QueryResponse,
     Escalation,
     Status,
     ToolRequest,
@@ -87,6 +88,12 @@ pub enum MessagePayload {
     Feedback(Feedback),
     Query {
         question: String,
+    },
+    QueryResponse {
+        question: String,
+        answer: String,
+        /// The agent that answered the query.
+        responder: AgentId,
     },
     Escalation {
         reason: String,

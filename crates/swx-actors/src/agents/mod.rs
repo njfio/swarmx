@@ -19,3 +19,14 @@ pub mod reviewer;
 pub mod security;
 pub mod spec;
 pub mod tester;
+
+use swx_core::message::Message;
+use crate::tools::query_peer::PendingQueries;
+
+/// Context for inter-agent query support. Passed to execution agents
+/// so they can use the `query_peer` tool to communicate with peers.
+#[derive(Clone)]
+pub struct QueryContext {
+    pub conductor_tx: tokio::sync::mpsc::Sender<Message>,
+    pub pending_queries: PendingQueries,
+}

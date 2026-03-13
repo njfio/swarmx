@@ -115,6 +115,8 @@ pub struct SubTaskDef {
     pub description: String,
     pub agent_hint: Option<String>,
     pub files: Vec<String>,
+    /// Sub-task numbers (1-indexed) that must complete before this one starts.
+    pub depends_on: Vec<usize>,
 }
 
 /// Parse sub-tasks from a planner agent summary.
@@ -145,6 +147,7 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
             description: summary.to_string(),
             agent_hint: None,
             files: Vec::new(),
+            depends_on: Vec::new(),
         }];
     }
 
@@ -172,6 +175,7 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
                     description,
                     agent_hint: None,
                     files: Vec::new(),
+                    depends_on: Vec::new(),
                 });
                 continue;
             }
@@ -187,8 +191,15 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
+            } else if let Some(rest) = trimmed_line.strip_prefix("Dependencies:") {
+                let trimmed = rest.trim().to_lowercase();
+                if trimmed != "none" && !trimmed.is_empty() {
+                    task.depends_on = trimmed
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<usize>().ok())
+                        .collect();
+                }
             }
-            // Dependencies and all other lines are ignored
         }
     }
 
@@ -386,12 +397,40 @@ Dependencies: 1
             vec!["migrations/001_init.sql", "src/schema.rs"]
         );
 
+        assert!(tasks[0].depends_on.is_empty());
+
         assert_eq!(tasks[1].description, "Implement REST endpoints");
         assert_eq!(tasks[1].agent_hint, Some("@backend".to_string()));
         assert_eq!(
             tasks[1].files,
             vec!["src/routes.rs", "src/handlers.rs"]
         );
+        assert_eq!(tasks[1].depends_on, vec![1]);
+    }
+
+    #[test]
+    fn parse_sub_tasks_multiple_dependencies() {
+        let input = "\
+### 1. Base types
+Agent: @backend
+Files: src/types.rs
+Dependencies: none
+
+### 2. Database layer
+Agent: @data
+Files: src/db.rs
+Dependencies: 1
+
+### 3. API endpoints
+Agent: @backend
+Files: src/api.rs
+Dependencies: 1, 2
+";
+        let tasks = parse_sub_tasks(input);
+        assert_eq!(tasks.len(), 3);
+        assert!(tasks[0].depends_on.is_empty());
+        assert_eq!(tasks[1].depends_on, vec![1]);
+        assert_eq!(tasks[2].depends_on, vec![1, 2]);
     }
 
     #[test]

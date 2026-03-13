@@ -16,6 +16,7 @@ pub mod search;
 pub mod command;
 pub mod git;
 pub mod runner;
+pub mod query_peer;
 
 /// Directories that should always be skipped when listing or searching files.
 /// These are large generated/vendored dirs that blow up LLM context.
@@ -147,6 +148,24 @@ pub fn build_execution_tools(sandbox: Arc<sandbox::Sandbox>) -> ToolRegistry {
     registry.register(Arc::new(git::GitStatusTool::new(sandbox.clone())));
     registry.register(Arc::new(git::GitDiffTool::new(sandbox.clone())));
     registry.register(Arc::new(git::GitCommitTool::new(sandbox)));
+    registry
+}
+
+/// Create a ToolRegistry with execution tools plus the query_peer tool for inter-agent communication.
+pub fn build_execution_tools_with_queries(
+    sandbox: Arc<sandbox::Sandbox>,
+    agent_id: AgentId,
+    task_id: TaskId,
+    conductor_tx: tokio::sync::mpsc::Sender<Message>,
+    pending_queries: query_peer::PendingQueries,
+) -> ToolRegistry {
+    let mut registry = build_execution_tools(sandbox);
+    registry.register(Arc::new(query_peer::QueryPeerTool::new(
+        agent_id,
+        task_id,
+        conductor_tx,
+        pending_queries,
+    )));
     registry
 }
 
