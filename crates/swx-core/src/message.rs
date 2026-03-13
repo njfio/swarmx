@@ -178,6 +178,8 @@ pub enum MessagePayload {
     MergeRequest {
         branch: String,
         target: String,
+        /// The project root (git repo) where the merge should run.
+        /// Falls back to daemon CWD if None.
         #[serde(default)]
         repo_path: Option<std::path::PathBuf>,
     },

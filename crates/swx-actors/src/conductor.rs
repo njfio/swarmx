@@ -424,12 +424,27 @@ impl Conductor {
             _ => return,
         };
 
-        // Create worktree for task isolation (needed by both planning and direct-routing paths).
-        // Resolve project root: per-task override > default project_root > None.
+        // Resolve worktree for task isolation. Priority:
+        // 1. Explicitly provided worktree_path in the message
+        // 2. Previously created worktree (from in-memory map, survives re-dispatches)
+        // 3. Create new worktree from project root
         let mut worktree_path = match &msg.payload {
             MessagePayload::TaskAssign { worktree_path, .. } => worktree_path.clone(),
             _ => None,
         };
+
+        // Check if we already have a worktree for this task (re-dispatch after review/amend/resume)
+        if worktree_path.is_none() {
+            if let Some(existing) = self.worktree_paths.get(&task_id) {
+                if existing.exists() {
+                    info!(task = %task_id, path = %existing.display(), "reusing existing worktree");
+                    worktree_path = Some(existing.clone());
+                } else {
+                    warn!(task = %task_id, path = %existing.display(), "cached worktree path no longer exists, will recreate");
+                    self.worktree_paths.remove(&task_id);
+                }
+            }
+        }
 
         if worktree_path.is_none() {
             // Resolve project root: per-task shared map > default project_root > None
@@ -731,6 +746,7 @@ impl Conductor {
         } else {
             info!(task = %task.id, count = assurance_agents.len(), "dispatching to assurance agents");
             // Scale the task budget to account for parallel assurance agents sharing it.
+            // Each agent needs its own token allowance, so multiply by the fan-out count.
             let assurance_budget = self.task_budget_default * assurance_agents.len() as u64;
             self.gateway.set_task_budget(&task.id.to_string(), assurance_budget).await;
             self.assurance_state.insert(task.id, AssuranceState {
@@ -1043,6 +1059,7 @@ impl Conductor {
         // Route to @merger if registered, otherwise direct merge
         if self.agents.contains_key(&AgentId::Merger) {
             let branch = task.branch.clone().unwrap_or_else(|| format!("task/{}", task.id));
+            // Resolve the project root so the merger runs git from the correct directory.
             let repo_path = {
                 let per_task = if let Some(ref shared) = self.shared_task_project_roots {
                     let roots = shared.lock().await;

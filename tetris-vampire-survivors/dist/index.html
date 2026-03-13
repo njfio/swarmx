@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tetris x Vampire Survivors - AI Learning Edition</title>
+  
+  <script type="module" crossorigin src="./assets/index-b29f9b75.js"></script>
+  <link rel="stylesheet" href="./assets/index-1ee919ff.css">
+</head>
+<body>
+  <div id="game-wrapper">
+    <header>
+      <h1>Tetris x Vampire Survivors</h1>
+      <p class="subtitle">AI Learning Edition</p>
+    </header>
+    <main>
+      <div id="game-container"></div>
+      <aside id="ui-panel">
+        <div id="ai-dashboard">
+          <h2>AI Dashboard</h2>
+          <div class="stats">
+            <div class="stat-row">
+              <span class="label">Mode:</span>
+              <span id="ai-mode" class="value">--</span>
+            </div>
+            <div class="stat-row">
+              <span class="label">Episode:</span>
+              <span id="episode-count" class="value">0</span>
+            </div>
+            <div class="stat-row">
+              <span class="label">Epsilon:</span>
+              <span id="epsilon-value" class="value">1.000</span>
+            </div>
+            <div class="stat-row">
+              <span class="label">Avg Score:</span>
+              <span id="avg-score" class="value">0</span>
+            </div>
+            <div class="stat-row">
+              <span class="label">Best Score:</span>
+              <span id="best-score" class="value">0</span>
+            </div>
+            <div class="stat-row">
+              <span class="label">Loss:</span>
+              <span id="loss-value" class="value">--</span>
+            </div>
+          </div>
+          <div class="action-display">
+            <h3>Last Action</h3>
+            <span id="last-action" class="action-badge">--</span>
+          </div>
+        </div>
+        <div id="game-stats">
+          <h2>Game Stats</h2>
+          <div class="stats">
+            <div class="stat-row">
+              <span class="label">Score:</span>
+              <span id="score" class="value">0</span>
+            </div>
+            <div class="stat-row">
+              <span class="label">Wave:</span>
+              <span id="wave" class="value">1</span>
+            </div>
+            <div class="stat-row">
+              <span class="label">Level:</span>
+              <span id="level" class="value">1</span>
+            </div>
+            <div class="stat-row">
+              <span class="label">Lines:</span>
+              <span id="lines" class="value">0</span>
+            </div>
+          </div>
+        </div>
+        <div id="controls">
+          <h2>Controls</h2>
+          <button id="btn-train" class="control-btn">Train AI</button>
+          <button id="btn-watch" class="control-btn">Watch AI</button>
+          <button id="btn-play" class="control-btn">Play</button>
+          <button id="btn-pause" class="control-btn" disabled>Pause</button>
+          <div class="speed-control">
+            <label for="speed-slider">Speed: <span id="speed-display">1x</span></label>
+            <input type="range" id="speed-slider" min="1" max="20" value="1">
+          </div>
+          <button id="btn-save" class="control-btn secondary">Save Model</button>
+          <button id="btn-load" class="control-btn secondary">Load Model</button>
+        </div>
+      </aside>
+    </main>
+  </div>
+  
+</body>
+</html>

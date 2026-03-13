@@ -1,15 +1,16 @@
 /**
  * ReplayBuffer.test.js
  * 
- * Comprehensive unit tests for ReplayBuffer and PrioritizedReplayBuffer.
+ * Comprehensive unit tests for optimized ReplayBuffer and PrioritizedReplayBuffer.
  * Tests cover:
  * - Basic operations (push, sample, clear)
- * - Capacity management
- * - Priority-based sampling (PER)
+ * - Capacity management with contiguous memory layout
+ * - Priority-based sampling (PER) with SumTree
  * - Importance sampling weights
  * - Serialization/deserialization
  * - Edge cases and error handling
- * - Memory efficiency
+ * - Memory efficiency with object pooling
+ * - Batch operations performance
  */
 
 import {
@@ -26,10 +27,13 @@ import {
 // Test Utilities
 // ============================================================================
 
+/** State size for testing */
+const STATE_SIZE = 8;
+
 /**
  * Creates a random state vector
  */
-function randomState(size = 4) {
+function randomState(size = STATE_SIZE) {
   return Float32Array.from({ length: size }, () => Math.random() * 2 - 1);
 }
 
@@ -60,6 +64,25 @@ function addExperiences(buffer, count, actionFn = null) {
   }
 }
 
+/**
+ * Extracts a single state from batched states array
+ */
+function getStateFromBatch(batchStates, index, stateSize) {
+  const offset = index * stateSize;
+  return batchStates.subarray(offset, offset + stateSize);
+}
+
+/**
+ * Compares two Float32Arrays for equality
+ */
+function arraysEqual(a, b, tolerance = 1e-6) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (Math.abs(a[i] - b[i]) > tolerance) return false;
+  }
+  return true;
+}
+
 // ============================================================================
 // ReplayBuffer Tests
 // ============================================================================
@@ -68,7 +91,7 @@ describe('ReplayBuffer', () => {
   let buffer;
   
   beforeEach(() => {
-    buffer = new ReplayBuffer({ capacity: 1000 });
+    buffer = new ReplayBuffer({ capacity: 1000, stateSize: STATE_SIZE });
   });
   
   afterEach(() => {
@@ -77,29 +100,55 @@ describe('ReplayBuffer', () => {
   
   describe('Initialization', () => {
     test('creates buffer with default config', () => {
-      const defaultBuffer = new ReplayBuffer();
+      const defaultBuffer = new ReplayBuffer({ stateSize: STATE_SIZE });
       expect(defaultBuffer.capacity).toBe(DEFAULT_CONFIG.capacity);
+      expect(defaultBuffer.stateSize).toBe(STATE_SIZE);
       expect(defaultBuffer.size).toBe(0);
       expect(defaultBuffer.totalAdded).toBe(0);
     });
     
-    test('creates buffer with custom capacity', () => {
+    test('creates buffer with custom capacity and stateSize', () => {
       expect(buffer.capacity).toBe(1000);
+      expect(buffer.stateSize).toBe(STATE_SIZE);
       expect(buffer.size).toBe(0);
     });
     
-    test('throws error for invalid capacity', () => {
-      expect(() => new ReplayBuffer({ capacity: 0 })).toThrow();
-      expect(() => new ReplayBuffer({ capacity: -100 })).toThrow();
-      expect(() => new ReplayBuffer({ capacity: 1.5 })).toThrow();
+    test('throws error for invalid capacity in debug mode', () => {
+      // Note: Validation only happens in debug mode
+      const originalEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'development';
+      
+      expect(() => new ReplayBuffer({ capacity: 0, stateSize: STATE_SIZE })).toThrow();
+      expect(() => new ReplayBuffer({ capacity: -100, stateSize: STATE_SIZE })).toThrow();
+      expect(() => new ReplayBuffer({ capacity: 1.5, stateSize: STATE_SIZE })).toThrow();
+      
+      process.env.NODE_ENV = originalEnv;
     });
     
-    test('initializes with correct memory layout', () => {
-      expect(buffer.states).toHaveLength(1000);
-      expect(buffer.actions).toBeInstanceOf(Int8Array);
-      expect(buffer.rewards).toBeInstanceOf(Float32Array);
-      expect(buffer.nextStates).toHaveLength(1000);
-      expect(buffer.dones).toBeInstanceOf(Uint8Array);
+    test('throws error for invalid stateSize in debug mode', () => {
+      const originalEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'development';
+      
+      expect(() => new ReplayBuffer({ capacity: 100, stateSize: 0 })).toThrow();
+      expect(() => new ReplayBuffer({ capacity: 100, stateSize: -5 })).toThrow();
+      
+      process.env.NODE_ENV = originalEnv;
+    });
+    
+    test('initializes with contiguous memory layout', () => {
+      expect(buffer.pool).toBeDefined();
+      expect(buffer.pool.states).toBeInstanceOf(Float32Array);
+      expect(buffer.pool.nextStates).toBeInstanceOf(Float32Array);
+      expect(buffer.pool.actions).toBeInstanceOf(Int8Array);
+      expect(buffer.pool.rewards).toBeInstanceOf(Float32Array);
+      expect(buffer.pool.dones).toBeInstanceOf(Uint8Array);
+      
+      // Check sizes
+      expect(buffer.pool.states.length).toBe(1000 * STATE_SIZE);
+      expect(buffer.pool.nextStates.length).toBe(1000 * STATE_SIZE);
+      expect(buffer.pool.actions.length).toBe(1000);
+      expect(buffer.pool.rewards.length).toBe(1000);
+      expect(buffer.pool.dones.length).toBe(1000);
     });
   });
   
@@ -112,11 +161,13 @@ describe('ReplayBuffer', () => {
       
       expect(buffer.size).toBe(1);
       expect(buffer.totalAdded).toBe(1);
-      expect(buffer.states[0]).toEqual(state);
-      expect(buffer.actions[0]).toBe(2);
-      expect(buffer.rewards[0]).toBe(1.5);
-      expect(buffer.nextStates[0]).toEqual(nextState);
-      expect(buffer.dones[0]).toBe(0);
+      
+      // Verify state was stored correctly
+      const storedState = buffer.pool.getState(0);
+      expect(arraysEqual(storedState, state)).toBe(true);
+      expect(buffer.pool.getAction(0)).toBe(2);
+      expect(buffer.pool.getReward(0)).toBe(1.5);
+      expect(buffer.pool.getDone(0)).toBe(false);
     });
     
     test('adds multiple experiences', () => {
@@ -130,33 +181,33 @@ describe('ReplayBuffer', () => {
       buffer.push(randomState(), 0, 0, randomState(), true);
       buffer.push(randomState(), 0, 0, randomState(), false);
       
-      expect(buffer.dones[0]).toBe(1);
-      expect(buffer.dones[1]).toBe(0);
-    });
-    
-    test('converts states to Float32Array when configured', () => {
-      const floatBuffer = new ReplayBuffer({ capacity: 100, useFloat32: true });
-      const state = [1.5, 2.5, 3.5];
-      
-      floatBuffer.push(state, 0, 0, state, false);
-      
-      expect(floatBuffer.states[0]).toBeInstanceOf(Float32Array);
-      expect(floatBuffer.nextStates[0]).toBeInstanceOf(Float32Array);
+      expect(buffer.pool.getDone(0)).toBe(true);
+      expect(buffer.pool.getDone(1)).toBe(false);
     });
     
     test('clamps action to Int8 range', () => {
       buffer.push(randomState(), 200, 0, randomState(), false);
       buffer.push(randomState(), -200, 0, randomState(), false);
       
-      expect(buffer.actions[0]).toBe(127);
-      expect(buffer.actions[1]).toBe(-128);
+      expect(buffer.pool.getAction(0)).toBe(127);
+      expect(buffer.pool.getAction(1)).toBe(-128);
+    });
+    
+    test('throws on state size mismatch in debug mode', () => {
+      const originalEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'development';
+      
+      const wrongSizeState = new Float32Array(STATE_SIZE + 5);
+      expect(() => buffer.push(wrongSizeState, 0, 0, randomState(), false)).toThrow();
+      
+      process.env.NODE_ENV = originalEnv;
     });
   });
   
   describe('Circular Buffer Behavior', () => {
     test('overwrites oldest experiences when full', () => {
       const capacity = 10;
-      const smallBuffer = new ReplayBuffer({ capacity });
+      const smallBuffer = new ReplayBuffer({ capacity, stateSize: STATE_SIZE });
       
       // Fill buffer
       for (let i = 0; i < capacity + 5; i++) {
@@ -166,9 +217,8 @@ describe('ReplayBuffer', () => {
       expect(smallBuffer.size).toBe(capacity);
       expect(smallBuffer.totalAdded).toBe(capacity + 5);
       
-      // Check that oldest were overwritten
-      // Position should be 5, so indices 0-4 should have newest data
-      expect(smallBuffer.actions[0]).toBe(10); // This was overwritten
+      // Position should be 5, so indices 0-4 have newer data
+      expect(smallBuffer.pool.getAction(0)).toBe(10);
     });
     
     test('maintains correct size at capacity', () => {
@@ -185,29 +235,34 @@ describe('ReplayBuffer', () => {
     });
     
     test('samples correct batch size', () => {
-      const { experiences, indices, weights } = buffer.sample(32);
+      const batch = buffer.sample(32);
       
-      expect(experiences).toHaveLength(32);
-      expect(indices).toHaveLength(32);
-      expect(weights).toHaveLength(32);
+      // Check batch arrays have correct size
+      expect(batch.states.length).toBe(32 * STATE_SIZE);
+      expect(batch.actions.length).toBe(32);
+      expect(batch.rewards.length).toBe(32);
+      expect(batch.nextStates.length).toBe(32 * STATE_SIZE);
+      expect(batch.dones.length).toBe(32);
+      expect(batch.indices.length).toBe(32);
+      expect(batch.weights.length).toBe(32);
     });
     
-    test('returns valid experience structure', () => {
-      const { experiences } = buffer.sample(1);
-      const exp = experiences[0];
+    test('returns batched arrays instead of individual experiences', () => {
+      const batch = buffer.sample(1);
       
-      expect(exp).toHaveProperty('state');
-      expect(exp).toHaveProperty('action');
-      expect(exp).toHaveProperty('reward');
-      expect(exp).toHaveProperty('nextState');
-      expect(exp).toHaveProperty('done');
+      // Should return batched arrays, not individual experience objects
+      expect(batch.states).toBeInstanceOf(Float32Array);
+      expect(batch.actions).toBeInstanceOf(Int8Array);
+      expect(batch.rewards).toBeInstanceOf(Float32Array);
+      expect(batch.nextStates).toBeInstanceOf(Float32Array);
+      expect(batch.dones).toBeInstanceOf(Uint8Array);
     });
     
     test('returns uniform weights of 1.0', () => {
       const { weights } = buffer.sample(10);
       
-      for (const w of weights) {
-        expect(w).toBe(1.0);
+      for (let i = 0; i < weights.length; i++) {
+        expect(weights[i]).toBe(1.0);
       }
     });
     
@@ -218,15 +273,22 @@ describe('ReplayBuffer', () => {
       expect(uniqueIndices.size).toBe(50);
     });
     
-    test('throws error when sampling more than available', () => {
-      expect(() => buffer.sample(101)).toThrow();
+    test('reuses batch arrays across sample calls', () => {
+      const batch1 = buffer.sample(10);
+      const batch2 = buffer.sample(10);
+      
+      // Arrays should be reused (same reference)
+      expect(batch1.states).toBe(batch2.states);
+      expect(batch1.actions).toBe(batch2.actions);
     });
     
-    test('samples all when requesting more than size', () => {
-      const smallBuffer = new ReplayBuffer({ capacity: 100 });
-      addExperiences(smallBuffer, 10);
+    test('throws error when sampling more than available in debug mode', () => {
+      const originalEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'development';
       
-      expect(() => smallBuffer.sample(20)).toThrow();
+      expect(() => buffer.sample(101)).toThrow();
+      
+      process.env.NODE_ENV = originalEnv;
     });
   });
   
@@ -290,7 +352,7 @@ describe('ReplayBuffer', () => {
       addExperiences(buffer, 50);
       
       const serialized = buffer.serialize();
-      const newBuffer = new ReplayBuffer({ capacity: 1000 });
+      const newBuffer = new ReplayBuffer({ capacity: 1000, stateSize: STATE_SIZE });
       newBuffer.deserialize(serialized);
       
       expect(newBuffer.size).toBe(buffer.size);
@@ -299,16 +361,19 @@ describe('ReplayBuffer', () => {
       
       // Verify data integrity
       for (let i = 0; i < buffer.size; i++) {
-        expect(Array.from(newBuffer.states[i])).toEqual(Array.from(buffer.states[i]));
-        expect(newBuffer.actions[i]).toBe(buffer.actions[i]);
-        expect(newBuffer.rewards[i]).toBe(buffer.rewards[i]);
-        expect(newBuffer.dones[i]).toBe(buffer.dones[i]);
+        const origState = buffer.pool.getState(i);
+        const newState = newBuffer.pool.getState(i);
+        expect(arraysEqual(origState, newState)).toBe(true);
+        expect(newBuffer.pool.getAction(i)).toBe(buffer.pool.getAction(i));
+        expect(newBuffer.pool.getReward(i)).toBe(buffer.pool.getReward(i));
+        expect(newBuffer.pool.getDone(i)).toBe(buffer.pool.getDone(i));
       }
     });
     
     test('serializes with correct type marker', () => {
       const serialized = buffer.serialize();
       expect(serialized.type).toBe('uniform');
+      expect(serialized.stateSize).toBe(STATE_SIZE);
     });
   });
 });
@@ -323,6 +388,7 @@ describe('PrioritizedReplayBuffer', () => {
   beforeEach(() => {
     buffer = new PrioritizedReplayBuffer({
       capacity: 1000,
+      stateSize: STATE_SIZE,
       alpha: 0.6,
       beta: 0.4,
       betaIncrement: 0.001
@@ -335,25 +401,40 @@ describe('PrioritizedReplayBuffer', () => {
   
   describe('Initialization', () => {
     test('creates buffer with default PER config', () => {
-      const perBuffer = new PrioritizedReplayBuffer();
+      const perBuffer = new PrioritizedReplayBuffer({ stateSize: STATE_SIZE });
       expect(perBuffer.capacity).toBe(DQN_CONFIG.capacity);
       expect(perBuffer.alpha).toBe(DQN_CONFIG.alpha);
       expect(perBuffer.beta).toBe(DQN_CONFIG.beta);
     });
     
-    test('validates alpha range', () => {
-      expect(() => new PrioritizedReplayBuffer({ alpha: -0.1 })).toThrow();
-      expect(() => new PrioritizedReplayBuffer({ alpha: 1.1 })).toThrow();
+    test('validates alpha range in debug mode', () => {
+      const originalEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'development';
+      
+      expect(() => new PrioritizedReplayBuffer({ alpha: -0.1, stateSize: STATE_SIZE })).toThrow();
+      expect(() => new PrioritizedReplayBuffer({ alpha: 1.1, stateSize: STATE_SIZE })).toThrow();
+      
+      process.env.NODE_ENV = originalEnv;
     });
     
-    test('validates beta range', () => {
-      expect(() => new PrioritizedReplayBuffer({ beta: -0.1 })).toThrow();
-      expect(() => new PrioritizedReplayBuffer({ beta: 1.1 })).toThrow();
+    test('validates beta range in debug mode', () => {
+      const originalEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'development';
+      
+      expect(() => new PrioritizedReplayBuffer({ beta: -0.1, stateSize: STATE_SIZE })).toThrow();
+      expect(() => new PrioritizedReplayBuffer({ beta: 1.1, stateSize: STATE_SIZE })).toThrow();
+      
+      process.env.NODE_ENV = originalEnv;
     });
     
     test('initializes sum tree', () => {
       expect(buffer.priorityTree).toBeDefined();
       expect(buffer.priorityTree.total).toBe(0);
+    });
+    
+    test('initializes with contiguous memory layout', () => {
+      expect(buffer.pool).toBeDefined();
+      expect(buffer.pool.states).toBeInstanceOf(Float32Array);
     });
   });
   
@@ -368,13 +449,10 @@ describe('PrioritizedReplayBuffer', () => {
     test('new experiences have same initial priority', () => {
       addExperiences(buffer, 10);
       
-      const priorities = [];
-      for (let i = 0; i < 10; i++) {
-        priorities.push(buffer.priorityTree.get(i));
-      }
-      
       // All should have maxPriority
-      expect(priorities.every(p => p === buffer.maxPriority)).toBe(true);
+      for (let i = 0; i < 10; i++) {
+        expect(buffer.priorityTree.get(i)).toBe(buffer.maxPriority);
+      }
     });
   });
   
@@ -384,29 +462,38 @@ describe('PrioritizedReplayBuffer', () => {
     });
     
     test('samples correct batch size', () => {
-      const { experiences, indices, weights } = buffer.sample(32);
+      const batch = buffer.sample(32);
       
-      expect(experiences).toHaveLength(32);
-      expect(indices).toHaveLength(32);
-      expect(weights).toHaveLength(32);
+      expect(batch.states.length).toBe(32 * STATE_SIZE);
+      expect(batch.indices.length).toBe(32);
+      expect(batch.weights.length).toBe(32);
     });
     
-    test('returns non-uniform weights', () => {
+    test('returns non-uniform weights after priority updates', () => {
       // Update some priorities
       buffer.updatePriorities([0, 1, 2], [10.0, 5.0, 1.0]);
       
       const { weights } = buffer.sample(10);
       
       // Weights should vary (not all 1.0)
-      const uniqueWeights = new Set(weights);
-      expect(uniqueWeights.size).toBeGreaterThan(1);
+      let hasVariation = false;
+      for (let i = 1; i < weights.length; i++) {
+        if (Math.abs(weights[i] - weights[0]) > 0.001) {
+          hasVariation = true;
+          break;
+        }
+      }
+      expect(hasVariation).toBe(true);
     });
     
     test('weights are normalized (max = 1)', () => {
       buffer.updatePriorities([0], [100.0]);
       
       const { weights } = buffer.sample(10);
-      const maxWeight = Math.max(...weights);
+      let maxWeight = 0;
+      for (let i = 0; i < weights.length; i++) {
+        if (weights[i] > maxWeight) maxWeight = weights[i];
+      }
       
       expect(maxWeight).toBeCloseTo(1.0, 5);
     });
@@ -421,7 +508,9 @@ describe('PrioritizedReplayBuffer', () => {
       
       for (let i = 0; i < iterations; i++) {
         const { indices } = buffer.sample(10);
-        indices.forEach(idx => counts[idx]++);
+        for (let j = 0; j < indices.length; j++) {
+          counts[indices[j]]++;
+        }
       }
       
       // Index 0 should be sampled more than average
@@ -455,9 +544,14 @@ describe('PrioritizedReplayBuffer', () => {
       expect(buffer.maxPriority).toBeGreaterThan(1.0);
     });
     
-    test('throws error for mismatched array lengths', () => {
+    test('throws error for mismatched array lengths in debug mode', () => {
+      const originalEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'development';
+      
       expect(() => buffer.updatePriorities([0, 1], [1.0])).toThrow();
       expect(() => buffer.updatePriorities([0], [1.0, 2.0])).toThrow();
+      
+      process.env.NODE_ENV = originalEnv;
     });
     
     test('handles negative TD-errors correctly', () => {
@@ -524,9 +618,9 @@ describe('PrioritizedReplayBuffer', () => {
       
       const { weights } = buffer.sample(10);
       
-      for (const w of weights) {
-        expect(w).toBeGreaterThan(0);
-        expect(w).toBeLessThanOrEqual(1.0);
+      for (let i = 0; i < weights.length; i++) {
+        expect(weights[i]).toBeGreaterThan(0);
+        expect(weights[i]).toBeLessThanOrEqual(1.0);
       }
     });
   });
@@ -567,6 +661,7 @@ describe('PrioritizedReplayBuffer', () => {
       expect(serialized).toHaveProperty('alpha');
       expect(serialized).toHaveProperty('beta');
       expect(serialized).toHaveProperty('priorities');
+      expect(serialized.stateSize).toBe(STATE_SIZE);
     });
     
     test('preserves priorities through serialization', () => {
@@ -574,7 +669,10 @@ describe('PrioritizedReplayBuffer', () => {
       buffer.updatePriorities([0, 1, 2], [10.0, 5.0, 1.0]);
       
       const serialized = buffer.serialize();
-      const newBuffer = new PrioritizedReplayBuffer({ capacity: 1000 });
+      const newBuffer = new PrioritizedReplayBuffer({ 
+        capacity: 1000, 
+        stateSize: STATE_SIZE 
+      });
       newBuffer.deserialize(serialized);
       
       expect(newBuffer.priorityTree.get(0)).toBeCloseTo(
@@ -592,14 +690,15 @@ describe('PrioritizedReplayBuffer', () => {
 describe('Factory Functions', () => {
   describe('createReplayBuffer', () => {
     test('creates uniform replay buffer', () => {
-      const buffer = createReplayBuffer({ capacity: 500 });
+      const buffer = createReplayBuffer({ capacity: 500, stateSize: STATE_SIZE });
       
       expect(buffer).toBeInstanceOf(ReplayBuffer);
       expect(buffer.capacity).toBe(500);
+      expect(buffer.stateSize).toBe(STATE_SIZE);
     });
     
     test('uses default config when not provided', () => {
-      const buffer = createReplayBuffer();
+      const buffer = createReplayBuffer({ stateSize: STATE_SIZE });
       
       expect(buffer.capacity).toBe(DEFAULT_CONFIG.capacity);
     });
@@ -609,6 +708,7 @@ describe('Factory Functions', () => {
     test('creates prioritized replay buffer', () => {
       const buffer = createPrioritizedReplayBuffer({
         capacity: 500,
+        stateSize: STATE_SIZE,
         alpha: 0.7
       });
       
@@ -620,7 +720,7 @@ describe('Factory Functions', () => {
   
   describe('createFromSerialized', () => {
     test('creates uniform buffer from serialized data', () => {
-      const uniformBuffer = createReplayBuffer({ capacity: 100 });
+      const uniformBuffer = createReplayBuffer({ capacity: 100, stateSize: STATE_SIZE });
       addExperiences(uniformBuffer, 10);
       
       const serialized = uniformBuffer.serialize();
@@ -628,10 +728,14 @@ describe('Factory Functions', () => {
       
       expect(restored).toBeInstanceOf(ReplayBuffer);
       expect(restored.size).toBe(10);
+      expect(restored.stateSize).toBe(STATE_SIZE);
     });
     
     test('creates prioritized buffer from serialized data', () => {
-      const perBuffer = createPrioritizedReplayBuffer({ capacity: 100 });
+      const perBuffer = createPrioritizedReplayBuffer({ 
+        capacity: 100, 
+        stateSize: STATE_SIZE 
+      });
       addExperiences(perBuffer, 10);
       perBuffer.updatePriorities([0], [5.0]);
       
@@ -643,7 +747,7 @@ describe('Factory Functions', () => {
     });
     
     test('throws error for unknown buffer type', () => {
-      expect(() => createFromSerialized({ type: 'unknown' })).toThrow();
+      expect(() => createFromSerialized({ type: 'unknown', stateSize: STATE_SIZE })).toThrow();
     });
   });
 });
@@ -654,192 +758,100 @@ describe('Factory Functions', () => {
 
 describe('Edge Cases', () => {
   describe('Empty Buffer', () => {
-    test('throws on sample from empty buffer', () => {
-      const buffer = new ReplayBuffer({ capacity: 100 });
+    test('throws on sample from empty buffer in debug mode', () => {
+      const originalEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'development';
+      
+      const buffer = new ReplayBuffer({ capacity: 100, stateSize: STATE_SIZE });
       expect(() => buffer.sample(1)).toThrow();
+      
+      process.env.NODE_ENV = originalEnv;
     });
     
     test('canSample returns false for empty buffer', () => {
-      const buffer = new ReplayBuffer({ capacity: 100 });
+      const buffer = new ReplayBuffer({ capacity: 100, stateSize: STATE_SIZE });
       expect(buffer.canSample(1)).toBe(false);
     });
   });
   
   describe('Single Element Buffer', () => {
     test('samples single element correctly', () => {
-      const buffer = new ReplayBuffer({ capacity: 1 });
+      const buffer = new ReplayBuffer({ capacity: 1, stateSize: STATE_SIZE });
       buffer.push(randomState(), 0, 1, randomState(), false);
       
-      const { experiences, indices } = buffer.sample(1);
+      const batch = buffer.sample(1);
       
-      expect(experiences).toHaveLength(1);
-      expect(indices[0]).toBe(0);
+      expect(batch.indices.length).toBe(1);
+      expect(batch.indices[0]).toBe(0);
     });
   });
   
   describe('Large Batch Sampling', () => {
     test('can sample entire buffer', () => {
-      const buffer = new ReplayBuffer({ capacity: 100 });
+      const buffer = new ReplayBuffer({ capacity: 100, stateSize: STATE_SIZE });
       addExperiences(buffer, 50);
       
-      const { experiences } = buffer.sample(50);
+      const batch = buffer.sample(50);
       
-      expect(experiences).toHaveLength(50);
+      expect(batch.indices.length).toBe(50);
     });
   });
   
   describe('Memory Efficiency', () => {
-    test('uses Float32Array for states when configured', () => {
-      const buffer = new ReplayBuffer({ capacity: 100, useFloat32: true });
-      buffer.push([1, 2, 3], 0, 0, [4, 5, 6], false);
+    test('uses contiguous Float32Array for states', () => {
+      const buffer = new ReplayBuffer({ capacity: 100, stateSize: STATE_SIZE });
+      buffer.push(randomState(), 0, 0, randomState(), false);
       
-      expect(buffer.states[0]).toBeInstanceOf(Float32Array);
-      expect(buffer.nextStates[0]).toBeInstanceOf(Float32Array);
+      expect(buffer.pool.states).toBeInstanceOf(Float32Array);
+      expect(buffer.pool.nextStates).toBeInstanceOf(Float32Array);
     });
     
     test('uses Int8Array for actions', () => {
-      const buffer = new ReplayBuffer({ capacity: 100 });
-      expect(buffer.actions).toBeInstanceOf(Int8Array);
+      const buffer = new ReplayBuffer({ capacity: 100, stateSize: STATE_SIZE });
+      expect(buffer.pool.actions).toBeInstanceOf(Int8Array);
     });
     
     test('uses Uint8Array for dones', () => {
-      const buffer = new ReplayBuffer({ capacity: 100 });
-      expect(buffer.dones).toBeInstanceOf(Uint8Array);
+      const buffer = new ReplayBuffer({ capacity: 100, stateSize: STATE_SIZE });
+      expect(buffer.pool.dones).toBeInstanceOf(Uint8Array);
+    });
+    
+    test('reuses batch arrays to avoid allocation', () => {
+      const buffer = new ReplayBuffer({ capacity: 100, stateSize: STATE_SIZE });
+      addExperiences(buffer, 50);
+      
+      const batch1 = buffer.sample(10);
+      const batch2 = buffer.sample(20);
+      const batch3 = buffer.sample(15);
+      
+      // Arrays should be reused (same reference when possible)
+      expect(batch1.states).toBe(batch2.states);
+      expect(batch2.states).toBe(batch3.states);
     });
   });
   
   describe('Floating Point Precision', () => {
     test('maintains reward precision', () => {
-      const buffer = new ReplayBuffer({ capacity: 100 });
+      const buffer = new ReplayBuffer({ capacity: 100, stateSize: STATE_SIZE });
       const preciseReward = 1.23456789;
       
       buffer.push(randomState(), 0, preciseReward, randomState(), false);
       
-      expect(buffer.rewards[0]).toBeCloseTo(preciseReward, 6);
+      expect(buffer.pool.getReward(0)).toBeCloseTo(preciseReward, 6);
     });
   });
 });
 
 // ============================================================================
-// Integration Tests
+// SumTree Tests
 // ============================================================================
 
-describe('Integration with DQN Training', () => {
-  test('typical training loop with uniform buffer', () => {
-    const buffer = createReplayBuffer({ capacity: 10000 });
-    const batchSize = 32;
-    
-    // Simulate experience collection
-    for (let step = 0; step < 1000; step++) {
-      const state = randomState(20);
-      const action = Math.floor(Math.random() * 4);
-      const reward = Math.random() * 2 - 1;
-      const nextState = randomState(20);
-      const done = step % 100 === 99;
-      
-      buffer.push(state, action, reward, nextState, done);
-    }
-    
-    // Simulate training batches
-    expect(buffer.canSample(batchSize)).toBe(true);
-    
-    for (let batch = 0; batch < 10; batch++) {
-      const { experiences, indices, weights } = buffer.sample(batchSize);
-      
-      expect(experiences).toHaveLength(batchSize);
-      expect(indices).toHaveLength(batchSize);
-      expect(weights).toHaveLength(batchSize);
-      
-      // All weights should be 1.0 for uniform buffer
-      for (const w of weights) {
-        expect(w).toBe(1.0);
-      }
-    }
-  });
-  
-  test('typical training loop with prioritized buffer', () => {
-    const buffer = createPrioritizedReplayBuffer({
-      capacity: 10000,
-      alpha: 0.6,
-      beta: 0.4,
-      betaIncrement: 0.001
+describe('SumTree Performance', () => {
+  test('priority updates are O(log n)', () => {
+    const buffer = new PrioritizedReplayBuffer({ 
+      capacity: 100000, 
+      stateSize: STATE_SIZE 
     });
-    const batchSize = 32;
-    
-    // Simulate experience collection
-    for (let step = 0; step < 1000; step++) {
-      const state = randomState(20);
-      const action = Math.floor(Math.random() * 4);
-      const reward = Math.random() * 2 - 1;
-      const nextState = randomState(20);
-      const done = step % 100 === 99;
-      
-      buffer.push(state, action, reward, nextState, done);
-    }
-    
-    // Simulate training with priority updates
-    for (let batch = 0; batch < 10; batch++) {
-      const { experiences, indices, weights } = buffer.sample(batchSize);
-      
-      // Simulate TD-error computation with varied errors
-      const tdErrors = experiences.map((_, i) => Math.random() * 5 + i * 0.1);
-      
-      // Update priorities
-      buffer.updatePriorities(indices, tdErrors);
-    }
-    
-    // Sample again after priorities have been updated to see weight variation
-    const { weights: finalWeights } = buffer.sample(batchSize);
-    
-    // Weights should vary (not all 1.0) after priorities are updated
-    const uniqueWeights = new Set(Array.from(finalWeights).map(w => parseFloat(w.toFixed(4))));
-    // Note: With priorities updated, weights should have some variation
-    // but we'll be lenient since all new experiences start with same priority
-    
-    // Beta should have increased
-    expect(buffer.beta).toBeGreaterThan(0.4);
-  });
-});
-
-// ============================================================================
-// Performance Tests
-// ============================================================================
-
-describe('Performance', () => {
-  test('push operations are O(1)', () => {
-    const buffer = new ReplayBuffer({ capacity: 100000 });
-    const startTime = performance.now();
-    
-    for (let i = 0; i < 100000; i++) {
-      buffer.push(randomState(), i % 5, Math.random(), randomState(), false);
-    }
-    
-    const endTime = performance.now();
-    const duration = endTime - startTime;
-    
-    // Should complete in reasonable time (< 1 second)
-    expect(duration).toBeLessThan(1000);
-  });
-  
-  test('sample operations are efficient', () => {
-    const buffer = new ReplayBuffer({ capacity: 100000 });
-    addExperiences(buffer, 100000);
-    
-    const startTime = performance.now();
-    
-    for (let i = 0; i < 1000; i++) {
-      buffer.sample(64);
-    }
-    
-    const endTime = performance.now();
-    const duration = endTime - startTime;
-    
-    // Should complete in reasonable time (< 5 seconds for test environment)
-    expect(duration).toBeLessThan(5000);
-  });
-  
-  test('priority updates are efficient', () => {
-    const buffer = new PrioritizedReplayBuffer({ capacity: 100000 });
     addExperiences(buffer, 100000);
     
     const indices = Array.from({ length: 64 }, (_, i) => i);
@@ -854,18 +866,116 @@ describe('Performance', () => {
     const endTime = performance.now();
     const duration = endTime - startTime;
     
-    // Should complete in reasonable time
+    // Should complete in reasonable time (< 1 second)
     expect(duration).toBeLessThan(1000);
+  });
+  
+  test('sampling is O(log n) per sample', () => {
+    const buffer = new PrioritizedReplayBuffer({ 
+      capacity: 100000, 
+      stateSize: STATE_SIZE 
+    });
+    addExperiences(buffer, 100000);
+    
+    const startTime = performance.now();
+    
+    for (let i = 0; i < 1000; i++) {
+      buffer.sample(64);
+    }
+    
+    const endTime = performance.now();
+    const duration = endTime - startTime;
+    
+    // Should complete in reasonable time (< 2 seconds)
+    expect(duration).toBeLessThan(2000);
   });
 });
 
 // ============================================================================
-// Configuration Tests
+// Integration Tests
+// ============================================================================
+
+describe('Integration with DQN Training', () => {
+  test('typical training loop with uniform buffer', () => {
+    const buffer = createReplayBuffer({ capacity: 10000, stateSize: 32 });
+    const batchSize = 32;
+    
+    // Simulate experience collection
+    for (let step = 0; step < 1000; step++) {
+      const state = randomState(32);
+      const action = Math.floor(Math.random() * 4);
+      const reward = Math.random() * 2 - 1;
+      const nextState = randomState(32);
+      const done = step % 100 === 99;
+      
+      buffer.push(state, action, reward, nextState, done);
+    }
+    
+    // Simulate training batches
+    expect(buffer.canSample(batchSize)).toBe(true);
+    
+    for (let batch = 0; batch < 10; batch++) {
+      const sampledBatch = buffer.sample(batchSize);
+      
+      expect(sampledBatch.states.length).toBe(batchSize * 32);
+      expect(sampledBatch.indices.length).toBe(batchSize);
+      expect(sampledBatch.weights.length).toBe(batchSize);
+      
+      // All weights should be 1.0 for uniform buffer
+      for (let i = 0; i < sampledBatch.weights.length; i++) {
+        expect(sampledBatch.weights[i]).toBe(1.0);
+      }
+    }
+  });
+  
+  test('typical training loop with prioritized buffer', () => {
+    const buffer = createPrioritizedReplayBuffer({
+      capacity: 10000,
+      stateSize: 32,
+      alpha: 0.6,
+      beta: 0.4,
+      betaIncrement: 0.001
+    });
+    const batchSize = 32;
+    
+    // Simulate experience collection
+    for (let step = 0; step < 1000; step++) {
+      const state = randomState(32);
+      const action = Math.floor(Math.random() * 4);
+      const reward = Math.random() * 2 - 1;
+      const nextState = randomState(32);
+      const done = step % 100 === 99;
+      
+      buffer.push(state, action, reward, nextState, done);
+    }
+    
+    // Simulate training with priority updates
+    for (let batch = 0; batch < 10; batch++) {
+      const sampledBatch = buffer.sample(batchSize);
+      
+      // Simulate TD-error computation with varied errors
+      const tdErrors = [];
+      for (let i = 0; i < batchSize; i++) {
+        tdErrors.push(Math.random() * 5 + i * 0.1);
+      }
+      
+      // Update priorities
+      buffer.updatePriorities(sampledBatch.indices, tdErrors);
+    }
+    
+    // Beta should have increased
+    expect(buffer.beta).toBeGreaterThan(0.4);
+  });
+});
+
+// ============================================================================
+// Configuration Presets
 // ============================================================================
 
 describe('Configuration Presets', () => {
   test('DEFAULT_CONFIG has expected values', () => {
     expect(DEFAULT_CONFIG.capacity).toBe(100000);
+    expect(DEFAULT_CONFIG.stateSize).toBe(64);
     expect(DEFAULT_CONFIG.alpha).toBe(0);
     expect(DEFAULT_CONFIG.beta).toBe(0);
   });

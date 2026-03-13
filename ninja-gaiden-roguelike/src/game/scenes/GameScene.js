@@ -9,6 +9,7 @@ import { HUD } from '../../ui/HUD';
 import { DQNAgent } from '../../ai/DQNAgent';
 import { StateEncoder } from '../../ai/StateEncoder';
 import { RewardFunction } from '../../ai/RewardFunction';
+import { TrainingManager, TrainingMode } from '../../ai/TrainingManager';
 import { ParticleManager } from '../graphics/Particles';
 
 export class GameScene extends Phaser.Scene {
@@ -30,13 +31,21 @@ export class GameScene extends Phaser.Scene {
     this.particleManager = null;
     this.hud = null;
     
-    // AI
+    // AI - Legacy support (direct DQN integration)
     this.aiAgent = null;
     this.stateEncoder = null;
     this.rewardFunction = null;
     this.lastState = null;
     this.lastAction = null;
     this.frameCount = 0;
+    
+    // Training Manager integration
+    this.trainingManager = null;
+    this.isTrainingMode = false;
+    
+    // Callbacks for TrainingManager
+    this._onEpisodeEndCallback = null;
+    this._onStepCompleteCallback = null;
     
     // Performance tracking
     this.performanceMetrics = {
@@ -51,6 +60,9 @@ export class GameScene extends Phaser.Scene {
     this.aiSkipCounter = 0;
     this.adaptiveAI = true;
     
+    // AI action for frame skip
+    this.currentAIAction = 0;
+    
     // Bind shutdown handler for cleanup
     this.events.once('shutdown', this.onShutdown, this);
     this.events.once('destroy', this.onDestroy, this);
@@ -58,11 +70,16 @@ export class GameScene extends Phaser.Scene {
 
   init(data) {
     this.gameMode = data?.mode || GameConfig.modes.MANUAL;
+    this.isTrainingMode = data?.trainingMode || false;
     this.score = 0;
     this.currentLevel = 1;
     this.isPaused = false;
     this.isGameOver = false;
     this.frameCount = 0;
+    
+    // Reset episode state
+    this.episodeScore = 0;
+    this.episodeStartTime = Date.now();
   }
 
   create() {
@@ -99,6 +116,11 @@ export class GameScene extends Phaser.Scene {
       this.initializeAI();
     }
     
+    // Initialize TrainingManager if in training mode
+    if (this.isTrainingMode) {
+      this.initializeTrainingManager();
+    }
+    
     // Camera setup
     this.cameras.main.startFollow(this.player, true, 0.1, 0.1);
     this.cameras.main.setDeadzone(100, 100);
@@ -118,8 +140,10 @@ export class GameScene extends Phaser.Scene {
     
     this.frameCount++;
     
-    // Process manual input
-    this.processManualInput();
+    // Process manual input (only in manual mode)
+    if (this.gameMode === GameConfig.modes.MANUAL) {
+      this.processManualInput();
+    }
     
     // Update player
     this.player.update(delta);
@@ -134,18 +158,22 @@ export class GameScene extends Phaser.Scene {
     this.combatSystem.update();
     
     // Update HUD
-    this.hud.update();
+    if (!this.skipRendering) {
+      this.hud.update();
+    }
     
-    // Adaptive AI decision making with frame skipping
-    if (this.gameMode !== GameConfig.modes.MANUAL) {
+    // TrainingManager update (for training mode)
+    if (this.isTrainingMode && this.trainingManager) {
+      this.trainingManager.update(delta);
+    }
+    // Legacy AI update (for AI play mode)
+    else if (this.gameMode === GameConfig.modes.AI_PLAY) {
       this.aiSkipCounter++;
       
       // Adaptive frame skipping based on performance
       if (this.adaptiveAI && this.performanceMetrics.avgFrameTime > 16) {
-        // If frame time is > 16ms (60 FPS), increase AI skip rate
         this.aiFrameSkip = Math.min(8, this.aiFrameSkip + 1);
       } else if (this.adaptiveAI && this.performanceMetrics.avgFrameTime < 12) {
-        // If frame time is good, decrease skip rate for more responsive AI
         this.aiFrameSkip = Math.max(2, this.aiFrameSkip - 1);
       }
       
@@ -157,6 +185,14 @@ export class GameScene extends Phaser.Scene {
     
     // Check level completion
     this.checkLevelComplete();
+    
+    // Trigger step complete callback for TrainingManager
+    if (this._onStepCompleteCallback && this.isTrainingMode) {
+      this._onStepCompleteCallback({
+        step: this.frameCount,
+        score: this.score
+      });
+    }
   }
 
   /**
@@ -390,6 +426,158 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  /**
+   * Initialize TrainingManager for AI training mode
+   */
+  async initializeTrainingManager() {
+    // Get or create TrainingManager instance
+    const { getTrainingManager } = await import('../../ai/TrainingManager');
+    this.trainingManager = getTrainingManager();
+    
+    // Initialize if not already done
+    if (!this.trainingManager.agent) {
+      await this.trainingManager.initialize();
+    }
+    
+    // Connect to this game scene
+    this.trainingManager.connectToGameScene(this);
+    
+    // Start training
+    await this.trainingManager.startTraining(this);
+    
+    console.log('TrainingManager initialized and connected to GameScene');
+  }
+
+  /**
+   * Apply AI action from external source (TrainingManager)
+   */
+  applyAIAction(actionObj) {
+    // Reset velocity first
+    this.player.setVelocityX(0);
+    
+    // Apply actions
+    if (actionObj.moveLeft) {
+      this.player.moveLeft();
+    }
+    if (actionObj.moveRight) {
+      this.player.moveRight();
+    }
+    if (actionObj.jump) {
+      this.player.jump();
+    }
+    if (actionObj.attack) {
+      this.player.attack();
+    }
+    if (actionObj.useAbility) {
+      this.player.useAbility();
+    }
+  }
+
+  /**
+   * Register callback for episode end events
+   */
+  onEpisodeEnd(callback) {
+    this._onEpisodeEndCallback = callback;
+  }
+
+  /**
+   * Register callback for step complete events
+   */
+  onStepComplete(callback) {
+    this._onStepCompleteCallback = callback;
+  }
+
+  /**
+   * Reset episode state for training
+   */
+  resetEpisode() {
+    // Reset player
+    if (this.player) {
+      this.player.setPosition(100, 400);
+      this.player.body.setVelocity(0, 0);
+      this.player.hp = GameConfig.player.maxHP;
+      this.player.energy = GameConfig.player.maxEnergy;
+      this.player.isInvulnerable = false;
+    }
+    
+    // Reset score for this episode
+    this.episodeScore = 0;
+    this.episodeStartTime = Date.now();
+    
+    // Clear and respawn enemies
+    if (this.enemyManager) {
+      this.enemyManager.clear();
+      this.enemyManager.spawnEnemies(this.currentLevel);
+    }
+    
+    // Clear items
+    if (this.itemManager) {
+      this.itemManager.clear();
+    }
+    
+    // Clear particles
+    if (this.particleManager) {
+      this.particleManager.cleanup();
+    }
+    
+    // Reset game over state
+    this.isGameOver = false;
+    this.physics.resume();
+  }
+
+  /**
+   * Check if episode is done
+   */
+  isEpisodeDone() {
+    return this.isGameOver || this.player.hp <= 0;
+  }
+
+  /**
+   * Get episode statistics
+   */
+  getEpisodeStats() {
+    return {
+      score: this.score,
+      level: this.currentLevel,
+      playerHP: this.player ? this.player.hp : 0,
+      enemiesAlive: this.enemyManager ? this.enemyManager.getActiveCount() : 0,
+      episodeDuration: Date.now() - this.episodeStartTime
+    };
+  }
+
+  /**
+   * Disable rendering for headless training
+   */
+  disableRendering() {
+    // Skip all visual updates
+    this.skipRendering = true;
+    if (this.cameras && this.cameras.main) {
+      this.cameras.main.setVisible(false);
+    }
+  }
+
+  /**
+   * Enable fast mode (reduced rendering)
+   */
+  enableFastMode() {
+    this.skipRendering = false;
+    this.fastMode = true;
+    if (this.cameras && this.cameras.main) {
+      this.cameras.main.setVisible(true);
+    }
+  }
+
+  /**
+   * Enable full rendering
+   */
+  enableFullRendering() {
+    this.skipRendering = false;
+    this.fastMode = false;
+    if (this.cameras && this.cameras.main) {
+      this.cameras.main.setVisible(true);
+    }
+  }
+
   updateAI() {
     if (!this.aiAgent) return;
     
@@ -422,7 +610,9 @@ export class GameScene extends Phaser.Scene {
     this.lastAction = action;
     
     // Update HUD with AI stats
-    this.hud.updateAIStats(this.aiAgent.getStats());
+    if (this.hud) {
+      this.hud.updateAIStats(this.aiAgent.getStats());
+    }
     
     // Track AI performance
     this.performanceMetrics.aiUpdateTime = performance.now() - aiStartTime;
