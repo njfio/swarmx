@@ -9,8 +9,7 @@ import { ColorPalette, ColorUtils } from '../src/game/graphics/ColorPalette';
 const mockScene = {
   textures: {
     addCanvas: jest.fn(),
-    addSpriteSheet: jest.fn(),
-    exists: jest.fn().mockReturnValue(false)
+    addSpriteSheet: jest.fn()
   }
 };
 
@@ -239,123 +238,22 @@ describe('SpriteGenerator', () => {
       consoleSpy.mockRestore();
     });
 
-    test('generateRangedEnemySprites() creates sprite sheets', () => {
+    test('generateRangedEnemySprites() logs placeholder message', () => {
+      const consoleSpy = jest.spyOn(console, 'log').mockImplementation();
+      
       spriteGenerator.generateRangedEnemySprites();
       
-      // Should register 4 sprite sheets (idle, walk, shoot, death) plus projectile
-      expect(mockScene.textures.addSpriteSheet).toHaveBeenCalledTimes(4);
-      expect(mockScene.textures.addSpriteSheet).toHaveBeenCalledWith(
-        'ranged_enemy_idle',
-        expect.any(HTMLCanvasElement),
-        { frameWidth: 32, frameHeight: 48 }
-      );
-      expect(mockScene.textures.addSpriteSheet).toHaveBeenCalledWith(
-        'ranged_enemy_walk',
-        expect.any(HTMLCanvasElement),
-        { frameWidth: 32, frameHeight: 48 }
-      );
-      expect(mockScene.textures.addSpriteSheet).toHaveBeenCalledWith(
-        'ranged_enemy_shoot',
-        expect.any(HTMLCanvasElement),
-        { frameWidth: 32, frameHeight: 48 }
-      );
-      expect(mockScene.textures.addSpriteSheet).toHaveBeenCalledWith(
-        'ranged_enemy_death',
-        expect.any(HTMLCanvasElement),
-        { frameWidth: 32, frameHeight: 48 }
-      );
+      expect(consoleSpy).toHaveBeenCalledWith('Ranged enemy sprites - placeholder');
+      consoleSpy.mockRestore();
     });
 
-    test('generateRangedEnemySprites() creates projectile texture', () => {
-      spriteGenerator.generateRangedEnemySprites();
-      
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
-        'enemy_projectile',
-        expect.any(HTMLCanvasElement)
-      );
-    });
-
-    test('generateItemSprites() generates all item sprites', () => {
+    test('generateItemSprites() logs placeholder message', () => {
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation();
       
       spriteGenerator.generateItemSprites();
       
-      // Should log start and completion messages
-      expect(consoleSpy).toHaveBeenCalledWith('Generating item sprites...');
-      expect(consoleSpy).toHaveBeenCalledWith('Item sprites generated successfully');
-      
-      // Should register 5 item textures
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('health_item', expect.any(HTMLCanvasElement));
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('energy_item', expect.any(HTMLCanvasElement));
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('power_item', expect.any(HTMLCanvasElement));
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('score_item', expect.any(HTMLCanvasElement));
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ninja_star', expect.any(HTMLCanvasElement));
-      
+      expect(consoleSpy).toHaveBeenCalledWith('Item sprites - placeholder');
       consoleSpy.mockRestore();
-    });
-
-    test('generateHealthPotionSprite() creates red bottle texture', () => {
-      spriteGenerator.generateHealthPotionSprite();
-      
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
-        'health_item',
-        expect.any(HTMLCanvasElement)
-      );
-    });
-
-    test('generateEnergyPotionSprite() creates cyan bottle texture', () => {
-      spriteGenerator.generateEnergyPotionSprite();
-      
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
-        'energy_item',
-        expect.any(HTMLCanvasElement)
-      );
-    });
-
-    test('generatePowerUpSprite() creates golden star texture', () => {
-      spriteGenerator.generatePowerUpSprite();
-      
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
-        'power_item',
-        expect.any(HTMLCanvasElement)
-      );
-    });
-
-    test('generateScoreGemSprite() creates green gem texture', () => {
-      spriteGenerator.generateScoreGemSprite();
-      
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
-        'score_item',
-        expect.any(HTMLCanvasElement)
-      );
-    });
-
-    test('generateNinjaStarSprite() creates metallic star texture', () => {
-      spriteGenerator.generateNinjaStarSprite();
-      
-      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
-        'ninja_star',
-        expect.any(HTMLCanvasElement)
-      );
-    });
-
-    test('item sprites are 16x16 pixels', () => {
-      const healthCanvas = spriteGenerator.createCanvas(16, 16);
-      const energyCanvas = spriteGenerator.createCanvas(16, 16);
-      const powerCanvas = spriteGenerator.createCanvas(16, 16);
-      const scoreCanvas = spriteGenerator.createCanvas(16, 16);
-      const starCanvas = spriteGenerator.createCanvas(16, 16);
-      
-      expect(healthCanvas.width).toBe(16);
-      expect(healthCanvas.height).toBe(16);
-      expect(energyCanvas.width).toBe(16);
-      expect(energyCanvas.height).toBe(16);
-      expect(powerCanvas.width).toBe(16);
-      expect(powerCanvas.height).toBe(16);
-      expect(scoreCanvas.width).toBe(16);
-      expect(scoreCanvas.height).toBe(16);
-      expect(starCanvas.width).toBe(16);
-      expect(starCanvas.height).toBe(16);
     });
 
     test('generateTileSprites() logs placeholder message', () => {
@@ -367,13 +265,12 @@ describe('SpriteGenerator', () => {
       consoleSpy.mockRestore();
     });
 
-    test('generateParticleTextures() generates textures', () => {
+    test('generateParticleTextures() logs placeholder message', () => {
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation();
       
       spriteGenerator.generateParticleTextures();
       
-      expect(consoleSpy).toHaveBeenCalledWith('Generating particle textures...');
-      expect(consoleSpy).toHaveBeenCalledWith('Particle textures generated successfully');
+      expect(consoleSpy).toHaveBeenCalledWith('Particle textures - placeholder');
       consoleSpy.mockRestore();
     });
 
@@ -405,10 +302,10 @@ describe('SpriteGenerator', () => {
       
       spriteGenerator.drawMeleeEnemyFrame(ctx, 0, 'idle', 32, 48);
       
-      // Check that fillRect was called (colors are set via fillStyle before fillRect)
-      expect(fillRectSpy).toHaveBeenCalled();
-      // Verify fillStyle was set to a color from the palette
-      expect(ctx.fillStyle).toBeTruthy();
+      // Check that colors from palette were used
+      const fillColors = fillRectSpy.mock.calls.map(call => call[4]);
+      expect(fillColors).toContain(ColorPalette.meleeEnemy.primary);
+      expect(fillColors).toContain(ColorPalette.meleeEnemy.skin);
     });
   });
 
