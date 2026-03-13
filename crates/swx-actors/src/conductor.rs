@@ -841,27 +841,88 @@ impl Conductor {
         let gate3_result = self.gatekeeper.check_gate3(&task, &worktree_path).await;
 
         if !gate3_result.passed() {
-            info!(task = %task.id, "gate 3 failed, sending feedback to agent");
-            self.emit_state_change(task.id, task.agent, "gate3_failed", Some(truncate_output(&gate3_result.output, 200))).await;
-
-            if let Some(agent) = task.agent {
-                let status_msg = Message::new(
-                    AgentId::Conductor,
-                    agent,
-                    MessageKind::Status,
-                    task.id,
-                    MessagePayload::Status {
-                        state: "gate3_failed".into(),
-                        detail: Some(truncate_output(&gate3_result.output, 2000)),
-                    },
-                );
-                self.route_to_agent_nonblocking(&status_msg);
-            }
+            let gate3_output = gate3_result.output.clone();
+            info!(task = %task.id, reason = %gate3_output, "gate 3 failed, re-dispatching to agent");
+            self.emit_state_change(task.id, task.agent, "gate3_failed", Some(truncate_output(&gate3_output, 200))).await;
 
             // Reflection: failed attempt (Gate 3 failed)
             self.send_reflection_request(&task, "fail:gate3_failed:gate3", true).await;
 
+            // Check amend attempt budget
+            let current_attempt = match &task.state {
+                TaskState::Amending { attempt } => *attempt,
+                _ => 0,
+            };
+            let max = self.config.max_amend_attempts;
+
+            if current_attempt >= max {
+                let reason = format!("gate 3 failed after {} amendment attempts: {}", max, gate3_output);
+                warn!(task = %task.id, %reason);
+                self.update_task_in_store(&task).await;
+                self.escalate_to_arbiter_hold(task.id, &reason).await;
+                return;
+            }
+
+            let new_attempt = current_attempt + 1;
+
+            // InProgress -> Amending -> InProgress
+            if let Err(e) = task.transition(TaskState::Amending { attempt: new_attempt }) {
+                error!(task = %task.id, error = %e, "failed to transition to Amending on gate 3 failure");
+                self.update_task_in_store(&task).await;
+                return;
+            }
             self.update_task_in_store(&task).await;
+
+            if let Err(e) = task.transition(TaskState::InProgress) {
+                error!(task = %task.id, error = %e, "failed to transition back to InProgress after gate 3 amend");
+                self.update_task_in_store(&task).await;
+                return;
+            }
+            self.update_task_in_store(&task).await;
+            self.emit_state_change(task.id, task.agent, "amending", Some(format!("gate3 attempt {}/{}: {}", new_attempt, max, gate3_output))).await;
+
+            // Re-dispatch to agent with feedback about what went wrong
+            if let Some(agent) = task.agent {
+                use crate::context_builder::ContextBuilder;
+
+                let token_budget = 150_000;
+                let mut builder = ContextBuilder::new(token_budget)
+                    .task_spec(&task.description)
+                    .active_feedback(&format!(
+                        "[Gate 3 failed — attempt {}/{}]: {}. You MUST use write_file or edit_file tools to create code files.",
+                        new_attempt, max, gate3_output
+                    ));
+
+                // Inject memory context
+                if let Some(ref memory) = self.memory {
+                    let agent_str = agent.to_string();
+                    let project_str = task.project.to_string();
+                    match memory.context_for_task(&task.description, &agent_str, &project_str, 5, 3).await {
+                        Ok(ctx) => {
+                            let context_text = crate::evolve::reflection::format_memory_context(&ctx);
+                            if !context_text.is_empty() {
+                                builder = builder.episodic_memories(&context_text);
+                            }
+                        }
+                        Err(e) => {
+                            warn!(error = %e, "failed to fetch memory context for gate 3 amend");
+                        }
+                    }
+                }
+
+                let built = builder.build();
+                let assign_msg = Message::new(
+                    AgentId::Conductor,
+                    agent,
+                    MessageKind::TaskAssign,
+                    task.id,
+                    MessagePayload::TaskAssign {
+                        description: built.user_message,
+                        worktree_path: self.worktree_paths.get(&task.id).cloned(),
+                    },
+                );
+                self.route_to_agent_nonblocking(&assign_msg);
+            }
             return;
         }
 
