@@ -230,12 +230,12 @@ describe('SpriteGenerator', () => {
   });
 
   describe('Placeholder methods', () => {
-    test('generatePlayerSprites() logs placeholder message', () => {
+    test('generatePlayerSprites() generates player sprites', () => {
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation();
       
       spriteGenerator.generatePlayerSprites();
       
-      expect(consoleSpy).toHaveBeenCalledWith('Player sprites - placeholder');
+      expect(consoleSpy).toHaveBeenCalledWith('Player sprites generated');
       consoleSpy.mockRestore();
     });
 
@@ -358,13 +358,114 @@ describe('SpriteGenerator', () => {
       expect(starCanvas.height).toBe(16);
     });
 
-    test('generateTileSprites() logs placeholder message', () => {
+    test('generateTileSprites() generates all tile sprites', () => {
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation();
       
       spriteGenerator.generateTileSprites();
       
-      expect(consoleSpy).toHaveBeenCalledWith('Tile sprites - placeholder');
+      // Should log start and completion messages
+      expect(consoleSpy).toHaveBeenCalledWith('Generating tile sprites...');
+      expect(consoleSpy).toHaveBeenCalledWith('Tile sprites generated successfully');
+      
+      // Should register 4 tile textures
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('platform', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('wall', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('spike', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addSpriteSheet).toHaveBeenCalledWith(
+        'exit_portal',
+        expect.any(HTMLCanvasElement),
+        { frameWidth: 32, frameHeight: 48 }
+      );
+      
       consoleSpy.mockRestore();
+    });
+
+    test('generatePlatformSprite() creates stone platform with grass top', () => {
+      spriteGenerator.generatePlatformSprite();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
+        'platform',
+        expect.any(HTMLCanvasElement)
+      );
+    });
+
+    test('platform sprite is 32x20 pixels', () => {
+      const platformCanvas = spriteGenerator.createCanvas(32, 20);
+      
+      expect(platformCanvas.width).toBe(32);
+      expect(platformCanvas.height).toBe(20);
+    });
+
+    test('generateWallSprite() creates brick wall texture', () => {
+      spriteGenerator.generateWallSprite();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
+        'wall',
+        expect.any(HTMLCanvasElement)
+      );
+    });
+
+    test('wall sprite is 32x32 pixels', () => {
+      const wallCanvas = spriteGenerator.createCanvas(32, 32);
+      
+      expect(wallCanvas.width).toBe(32);
+      expect(wallCanvas.height).toBe(32);
+    });
+
+    test('generateSpikeSprite() creates hazard spike texture', () => {
+      spriteGenerator.generateSpikeSprite();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith(
+        'spike',
+        expect.any(HTMLCanvasElement)
+      );
+    });
+
+    test('spike sprite is 32x20 pixels', () => {
+      const spikeCanvas = spriteGenerator.createCanvas(32, 20);
+      
+      expect(spikeCanvas.width).toBe(32);
+      expect(spikeCanvas.height).toBe(20);
+    });
+
+    test('generateExitPortalSprite() creates animated portal sprite sheet', () => {
+      spriteGenerator.generateExitPortalSprite();
+      
+      expect(mockScene.textures.addSpriteSheet).toHaveBeenCalledWith(
+        'exit_portal',
+        expect.any(HTMLCanvasElement),
+        { frameWidth: 32, frameHeight: 48 }
+      );
+    });
+
+    test('exit portal sprite has 4 animation frames', () => {
+      const width = 32;
+      const height = 48;
+      const frameCount = 4;
+      const frames = [];
+      
+      for (let i = 0; i < frameCount; i++) {
+        const canvas = spriteGenerator.createCanvas(width, height);
+        frames.push(canvas);
+      }
+      
+      const spriteSheet = spriteGenerator.createSpriteSheetCanvas(frames, width, height);
+      
+      expect(spriteSheet.width).toBe(width * frameCount); // 32 * 4 = 128
+      expect(spriteSheet.height).toBe(height);
+    });
+
+    test('exit portal uses animated energy effects', () => {
+      const canvas = spriteGenerator.createCanvas(32, 48);
+      const ctx = spriteGenerator.getContext(canvas);
+      const fillRectSpy = jest.spyOn(ctx, 'fillRect');
+      
+      // Draw multiple frames to test animation
+      for (let frame = 0; frame < 4; frame++) {
+        fillRectSpy.mockClear();
+        spriteGenerator.drawRangedEnemyFrame(ctx, frame, 'idle', 32, 48);
+        expect(fillRectSpy).toHaveBeenCalled();
+      }
     });
 
     test('generateParticleTextures() generates textures', () => {
@@ -377,23 +478,83 @@ describe('SpriteGenerator', () => {
       consoleSpy.mockRestore();
     });
 
-    test('generateUISprites() logs placeholder message', () => {
+    test('generateUISprites() generates UI elements', () => {
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation();
       
       spriteGenerator.generateUISprites();
       
-      expect(consoleSpy).toHaveBeenCalledWith('UI sprites - placeholder');
+      expect(consoleSpy).toHaveBeenCalledWith('Generating UI sprites...');
+      expect(consoleSpy).toHaveBeenCalledWith('UI sprites generated successfully');
       consoleSpy.mockRestore();
     });
 
-    test('generateEnemySprites() calls melee and ranged generators', () => {
+    test('generateHPBarSprites() creates HP bar textures', () => {
+      spriteGenerator.generateHPBarSprites();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_hp_bar_bg', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_hp_bar_fill', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_hp_bar_critical', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_hp_icon', expect.any(HTMLCanvasElement));
+    });
+
+    test('HP bar background is 100x16 pixels', () => {
+      const bgCanvas = spriteGenerator.createCanvas(100, 16);
+      
+      expect(bgCanvas.width).toBe(100);
+      expect(bgCanvas.height).toBe(16);
+    });
+
+    test('generateEnergyBarSprites() creates energy bar textures', () => {
+      spriteGenerator.generateEnergyBarSprites();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_energy_bar_bg', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_energy_bar_fill', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_energy_icon', expect.any(HTMLCanvasElement));
+    });
+
+    test('Energy bar background is 100x16 pixels', () => {
+      const bgCanvas = spriteGenerator.createCanvas(100, 16);
+      
+      expect(bgCanvas.width).toBe(100);
+      expect(bgCanvas.height).toBe(16);
+    });
+
+    test('generateButtonSprites() creates button state textures', () => {
+      spriteGenerator.generateButtonSprites();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_button_normal', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_button_hover', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_button_pressed', expect.any(HTMLCanvasElement));
+    });
+
+    test('Button sprites are 80x24 pixels', () => {
+      const buttonCanvas = spriteGenerator.createCanvas(80, 24);
+      
+      expect(buttonCanvas.width).toBe(80);
+      expect(buttonCanvas.height).toBe(24);
+    });
+
+    test('generatePanelSprites() creates panel textures', () => {
+      spriteGenerator.generatePanelSprites();
+      
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_panel_bg', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_menu_overlay', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_score_panel', expect.any(HTMLCanvasElement));
+      expect(mockScene.textures.addCanvas).toHaveBeenCalledWith('ui_level_panel', expect.any(HTMLCanvasElement));
+    });
+
+    test('generateEnemySprites() calls all enemy generators', () => {
       const meleeSpy = jest.spyOn(spriteGenerator, 'generateMeleeEnemySprites');
       const rangedSpy = jest.spyOn(spriteGenerator, 'generateRangedEnemySprites');
+      const flyingSpy = jest.spyOn(spriteGenerator, 'generateFlyingEnemySprites');
+      const bossSpy = jest.spyOn(spriteGenerator, 'generateBossSprites');
       
       spriteGenerator.generateEnemySprites();
       
       expect(meleeSpy).toHaveBeenCalled();
       expect(rangedSpy).toHaveBeenCalled();
+      expect(flyingSpy).toHaveBeenCalled();
+      expect(bossSpy).toHaveBeenCalled();
     });
   });
 

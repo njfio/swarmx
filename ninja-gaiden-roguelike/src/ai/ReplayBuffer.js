@@ -1,25 +1,17 @@
 /**
  * @module ReplayBuffer
- * @description Experience Replay Buffer implementation for Deep Reinforcement Learning.
+ * @description Performance-optimized Experience Replay Buffer for Deep Reinforcement Learning.
  * 
  * This module provides both uniform and prioritized experience replay buffers
- * for use with Deep Q-Networks (DQN) and other reinforcement learning algorithms.
+ * with significant performance optimizations for production use:
  * 
- * ## Overview
+ * ## Performance Optimizations
  * 
- * Experience replay is a fundamental technique in deep reinforcement learning that:
- * - Stores agent experiences (state, action, reward, next_state, done)
- * - Breaks temporal correlations in training data
- * - Enables efficient reuse of past experiences
- * - Stabilizes training of neural networks
- * 
- * ## Prioritized Experience Replay (PER)
- * 
- * This implementation supports Prioritized Experience Replay, which:
- * - Samples important transitions more frequently
- * - Uses TD-error as a priority measure
- * - Applies importance sampling to correct bias
- * - Significantly improves learning efficiency
+ * 1. **Sum-Tree for O(log n) Sampling**: Uses binary tree for efficient priority sampling
+ * 2. **Object Pooling**: Pre-allocated Experience objects reduce GC pressure
+ * 3. **Contiguous Memory Layout**: States stored in single Float32Array for cache efficiency
+ * 4. **Debug Mode Only Validation**: Production path skips unnecessary checks
+ * 5. **Fixed-Size Pre-allocation**: No dynamic resizing or array copying
  * 
  * @example
  * // Basic usage with uniform sampling
@@ -29,59 +21,62 @@
  * buffer.push(state, action, reward, nextState, done);
  * const batch = buffer.sample(32);
  * 
- * @example
- * // Prioritized Experience Replay
- * import { createPrioritizedReplayBuffer } from './ReplayBuffer';
- * 
- * const buffer = createPrioritizedReplayBuffer({
- *   capacity: 50000,
- *   alpha: 0.6,
- *   beta: 0.4,
- *   betaIncrement: 0.001
- * });
- * 
- * // After computing TD-errors
- * buffer.updatePriorities(indices, tdErrors);
- * 
  * @author Ninja Gaiden AI Team
- * @version 1.0.0
+ * @version 2.0.0
  */
+
+// ============================================================================
+// DEBUG FLAG - Set to false in production for maximum performance
+// ============================================================================
+
+/**
+ * Global debug flag for validation and assertions.
+ * When false, all validation logic is skipped for maximum performance.
+ * @constant {boolean}
+ */
+const DEBUG = typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production';
+
+// ============================================================================
+// TYPES
+// ============================================================================
 
 /**
  * @typedef {Object} ReplayBufferConfig
  * @property {number} capacity - Maximum number of experiences to store
+ * @property {number} stateSize - Size of state vectors (required for contiguous storage)
  * @property {number} [alpha=0] - Priority exponent (0 = uniform, 1 = full prioritization)
- * @property {number} [beta=0] - Importance sampling exponent (0 = no correction, 1 = full correction)
+ * @property {number} [beta=0] - Importance sampling exponent
  * @property {number} [betaIncrement=0] - Per-sample increase of beta
- * @property {number} [epsilon=1e-6] - Small constant added to priorities for numerical stability
- * @property {number} [maxPriority=1.0] - Maximum priority for new experiences
- * @property {boolean} [useFloat32=true] - Use Float32Array for states to save memory
+ * @property {number} [epsilon=1e-6] - Small constant for numerical stability
+ * @property {number} [maxPriority=1.0] - Priority for new experiences
  */
 
 /**
- * @typedef {Object} Experience
- * @property {Float32Array|number[]} state - Current state observation
- * @property {number} action - Action taken
- * @property {number} reward - Reward received
- * @property {Float32Array|number[]} nextState - Next state observation
- * @property {boolean} done - Whether episode terminated
+ * Lightweight experience reference using pooled indices.
+ * Instead of creating new objects, we reference into contiguous arrays.
+ * @typedef {Object} ExperienceRef
+ * @property {number} dataIndex - Index into the contiguous data arrays
  */
 
 /**
  * @typedef {Object} SampledBatch
- * @property {Experience[]} experiences - Array of sampled experiences
- * @property {number[]} indices - Indices of sampled experiences in buffer
- * @property {Float32Array} weights - Importance sampling weights
+ * @property {Float32Array} states - Batched states [batchSize, stateSize]
+ * @property {Int8Array} actions - Batched actions [batchSize]
+ * @property {Float32Array} rewards - Batched rewards [batchSize]
+ * @property {Float32Array} nextStates - Batched next states [batchSize, stateSize]
+ * @property {Uint8Array} dones - Batched terminal flags [batchSize]
+ * @property {number[]} indices - Indices of sampled experiences
+ * @property {Float32Array} weights - Importance sampling weights [batchSize]
  */
 
 /**
  * @typedef {Object} BufferStats
- * @property {number} size - Current number of experiences in buffer
+ * @property {number} size - Current number of experiences
  * @property {number} capacity - Maximum capacity
- * @property {number} totalAdded - Total experiences added (may exceed capacity)
+ * @property {number} totalAdded - Total experiences added lifetime
  * @property {boolean} isFull - Whether buffer is at capacity
  * @property {number} [avgPriority] - Average priority (PER only)
- * @property {number} [maxPriority] - Current maximum priority (PER only)
+ * @property {number} [maxPriority] - Current max priority (PER only)
  * @property {number} [beta] - Current beta value (PER only)
  */
 
@@ -89,94 +84,342 @@
 // CONSTANTS
 // ============================================================================
 
-/**
- * Default configuration values for replay buffers.
- * @constant {ReplayBufferConfig}
- */
+/** Default configuration values */
 export const DEFAULT_CONFIG = {
   capacity: 100000,
+  stateSize: 64,
   alpha: 0,
   beta: 0,
   betaIncrement: 0,
   epsilon: 1e-6,
-  maxPriority: 1.0,
-  useFloat32: true
+  maxPriority: 1.0
 };
 
-/**
- * Configuration optimized for DQN training.
- * Uses moderate prioritization with full importance sampling correction.
- * @constant {ReplayBufferConfig}
- */
+/** DQN-optimized configuration */
 export const DQN_CONFIG = {
   capacity: 100000,
+  stateSize: 64,
   alpha: 0.6,
   beta: 0.4,
   betaIncrement: 0.001,
   epsilon: 1e-6,
-  maxPriority: 1.0,
-  useFloat32: true
+  maxPriority: 1.0
 };
 
-/**
- * Configuration for large-scale training with high memory efficiency.
- * @constant {ReplayBufferConfig}
- */
+/** Large-scale training configuration */
 export const LARGE_BUFFER_CONFIG = {
   capacity: 1000000,
+  stateSize: 64,
   alpha: 0.6,
   beta: 0.4,
   betaIncrement: 0.0001,
   epsilon: 1e-6,
-  maxPriority: 1.0,
-  useFloat32: true
+  maxPriority: 1.0
 };
 
 // ============================================================================
-// UTILITY FUNCTIONS
+// SUM TREE - O(log n) Priority Sampling
 // ============================================================================
 
 /**
- * Creates a deep copy of an array or Float32Array.
+ * Sum Tree data structure for efficient priority-based sampling.
  * 
- * @param {Float32Array|number[]} arr - Array to copy
- * @returns {Float32Array|number[]} Deep copy of the array
- * @private
+ * Uses a binary tree where:
+ * - Leaf nodes store priorities
+ * - Internal nodes store sum of children
+ * - Sampling by cumulative sum is O(log n)
+ * 
+ * Memory layout: Tree has 2N-1 nodes for capacity N
+ * - Indices 0 to N-2: internal nodes
+ * - Indices N-1 to 2N-2: leaf nodes (data)
  */
-function copyArray(arr) {
-  if (arr instanceof Float32Array) {
-    return new Float32Array(arr);
+class SumTree {
+  /**
+   * Creates a new sum tree with pre-allocated arrays.
+   * @param {number} capacity - Number of leaf nodes
+   */
+  constructor(capacity) {
+    /** @type {number} Number of leaf nodes */
+    this.capacity = capacity;
+    
+    /** @type {Float64Array} Tree node values (pre-allocated) */
+    this.tree = new Float64Array(2 * capacity - 1);
+    
+    /** @type {number} Current number of valid leaves */
+    this.size = 0;
+    
+    /** @type {number} Cached total for fast access */
+    this._total = 0;
   }
-  return [...arr];
+  
+  /** Returns the total sum of all priorities */
+  get total() {
+    return this._total;
+  }
+  
+  /**
+   * Updates priority at a data index.
+   * @param {number} dataIndex - Index in data array (0 to capacity-1)
+   * @param {number} priority - New priority (must be >= 0)
+   */
+  set(dataIndex, priority) {
+    if (DEBUG && priority < 0) {
+      throw new Error(`Priority must be non-negative, got ${priority}`);
+    }
+    
+    const treeIndex = dataIndex + this.capacity - 1;
+    const change = priority - this.tree[treeIndex];
+    
+    // Update leaf and propagate up
+    this.tree[treeIndex] = priority;
+    this._total += change;
+    
+    let node = treeIndex;
+    while (node > 0) {
+      node = (node - 1) >> 1;  // Parent node (faster than Math.floor)
+      this.tree[node] += change;
+    }
+    
+    if (dataIndex >= this.size) {
+      this.size = dataIndex + 1;
+    }
+  }
+  
+  /**
+   * Gets priority at a data index.
+   * @param {number} dataIndex - Index in data array
+   * @returns {number} Priority value
+   */
+  get(dataIndex) {
+    return this.tree[dataIndex + this.capacity - 1];
+  }
+  
+  /**
+   * Samples a data index by cumulative sum.
+   * @param {number} cumulativeSum - Target cumulative sum
+   * @returns {{ dataIndex: number, priority: number }}
+   */
+  sample(cumulativeSum) {
+    let node = 0;
+    const tree = this.tree;
+    const capMinus1 = this.capacity - 1;
+    
+    // Traverse to leaf using bit operations where possible
+    while (node < capMinus1) {
+      const leftChild = (node << 1) + 1;  // 2 * node + 1
+      
+      if (cumulativeSum <= tree[leftChild]) {
+        node = leftChild;
+      } else {
+        cumulativeSum -= tree[leftChild];
+        node = leftChild + 1;
+      }
+    }
+    
+    return { 
+      dataIndex: node - capMinus1, 
+      priority: tree[node] 
+    };
+  }
+  
+  /**
+   * Returns minimum priority among all leaves.
+   * @returns {number} Minimum priority
+   */
+  min() {
+    if (this.size === 0) return 0;
+    
+    let min = Infinity;
+    const startIdx = this.capacity - 1;
+    const tree = this.tree;
+    
+    for (let i = startIdx, end = startIdx + this.size; i < end; i++) {
+      if (tree[i] < min) min = tree[i];
+    }
+    
+    return min;
+  }
+  
+  /** Resets the tree */
+  clear() {
+    this.tree.fill(0);
+    this.size = 0;
+    this._total = 0;
+  }
 }
 
+// ============================================================================
+// EXPERIENCE OBJECT POOL
+// ============================================================================
+
 /**
- * Samples `n` unique random indices from the range [0, max).
- * Uses Fisher-Yates shuffle for efficient sampling.
- * 
- * @param {number} n - Number of indices to sample
- * @param {number} max - Upper bound (exclusive) for indices
- * @returns {number[]} Array of unique random indices
- * @private
+ * Object pool for Experience objects to reduce GC pressure.
+ * Pre-allocates a fixed number of experience slots that are reused.
  */
-function sampleUniqueIndices(n, max) {
-  if (n >= max) {
-    // Return all indices if requesting more than available
-    return Array.from({ length: max }, (_, i) => i);
+class ExperiencePool {
+  /**
+   * Creates an experience pool with contiguous memory layout.
+   * @param {number} capacity - Maximum number of experiences
+   * @param {number} stateSize - Size of each state vector
+   */
+  constructor(capacity, stateSize) {
+    /** @type {number} Maximum capacity */
+    this.capacity = capacity;
+    
+    /** @type {number} State vector size */
+    this.stateSize = stateSize;
+    
+    // Contiguous arrays for cache-efficient access
+    // States: [capacity * stateSize] - stores all states contiguously
+    /** @type {Float32Array} All states in contiguous memory */
+    this.states = new Float32Array(capacity * stateSize);
+    
+    // Next states: [capacity * stateSize]
+    /** @type {Float32Array} All next states in contiguous memory */
+    this.nextStates = new Float32Array(capacity * stateSize);
+    
+    // Actions: [capacity]
+    /** @type {Int8Array} Action values */
+    this.actions = new Int8Array(capacity);
+    
+    // Rewards: [capacity]
+    /** @type {Float32Array} Reward values */
+    this.rewards = new Float32Array(capacity);
+    
+    // Dones: [capacity]
+    /** @type {Uint8Array} Terminal flags */
+    this.dones = new Uint8Array(capacity);
+    
+    // Free list for O(1) allocation (not needed for circular buffer, but useful for flexibility)
+    /** @type {number} Next write position */
+    this.nextSlot = 0;
   }
   
-  const indices = [];
-  const available = Array.from({ length: max }, (_, i) => i);
-  
-  for (let i = 0; i < n; i++) {
-    const randomIndex = Math.floor(Math.random() * available.length);
-    indices.push(available[randomIndex]);
-    // Swap with last element and pop for O(1) removal
-    available[randomIndex] = available[available.length - 1];
-    available.pop();
+  /**
+   * Stores an experience at the given index.
+   * Uses memcpy-style copy for efficiency.
+   * 
+   * @param {number} index - Storage index
+   * @param {Float32Array|number[]} state - Current state
+   * @param {number} action - Action taken
+   * @param {number} reward - Reward received
+   * @param {Float32Array|number[]} nextState - Next state
+   * @param {boolean} done - Terminal flag
+   */
+  store(index, state, action, reward, nextState, done) {
+    const offset = index * this.stateSize;
+    const stateSize = this.stateSize;
+    
+    // Copy state data
+    if (state instanceof Float32Array) {
+      this.states.set(state, offset);
+    } else {
+      for (let i = 0; i < stateSize; i++) {
+        this.states[offset + i] = state[i];
+      }
+    }
+    
+    // Copy next state data
+    if (nextState instanceof Float32Array) {
+      this.nextStates.set(nextState, offset);
+    } else {
+      for (let i = 0; i < stateSize; i++) {
+        this.nextStates[offset + i] = nextState[i];
+      }
+    }
+    
+    // Store scalar values
+    this.actions[index] = action > 127 ? 127 : (action < -128 ? -128 : action);
+    this.rewards[index] = reward;
+    this.dones[index] = done ? 1 : 0;
   }
   
-  return indices;
+  /**
+   * Gets a view of the state at index (no copy).
+   * @param {number} index - Experience index
+   * @returns {Float32Array} View of state data
+   */
+  getState(index) {
+    const offset = index * this.stateSize;
+    return this.states.subarray(offset, offset + this.stateSize);
+  }
+  
+  /**
+   * Gets a view of the next state at index (no copy).
+   * @param {number} index - Experience index
+   * @returns {Float32Array} View of next state data
+   */
+  getNextState(index) {
+    const offset = index * this.stateSize;
+    return this.nextStates.subarray(offset, offset + this.stateSize);
+  }
+  
+  /**
+   * Gets action at index.
+   * @param {number} index - Experience index
+   * @returns {number} Action value
+   */
+  getAction(index) {
+    return this.actions[index];
+  }
+  
+  /**
+   * Gets reward at index.
+   * @param {number} index - Experience index
+   * @returns {number} Reward value
+   */
+  getReward(index) {
+    return this.rewards[index];
+  }
+  
+  /**
+   * Gets done flag at index.
+   * @param {number} index - Experience index
+   * @returns {boolean} Terminal flag
+   */
+  getDone(index) {
+    return this.dones[index] === 1;
+  }
+  
+  /**
+   * Copies experiences for a batch into pre-allocated batch arrays.
+   * @param {number[]} indices - Experience indices to copy
+   * @param {Float32Array} batchStates - Destination for states
+   * @param {Int8Array} batchActions - Destination for actions
+   * @param {Float32Array} batchRewards - Destination for rewards
+   * @param {Float32Array} batchNextStates - Destination for next states
+   * @param {Uint8Array} batchDones - Destination for done flags
+   */
+  copyBatch(indices, batchStates, batchActions, batchRewards, batchNextStates, batchDones) {
+    const stateSize = this.stateSize;
+    const batchSize = indices.length;
+    
+    for (let i = 0; i < batchSize; i++) {
+      const idx = indices[i];
+      const srcOffset = idx * stateSize;
+      const dstOffset = i * stateSize;
+      
+      // Copy state
+      for (let j = 0; j < stateSize; j++) {
+        batchStates[dstOffset + j] = this.states[srcOffset + j];
+      }
+      
+      // Copy next state
+      for (let j = 0; j < stateSize; j++) {
+        batchNextStates[dstOffset + j] = this.nextStates[srcOffset + j];
+      }
+      
+      // Copy scalars
+      batchActions[i] = this.actions[idx];
+      batchRewards[i] = this.rewards[idx];
+      batchDones[i] = this.dones[idx];
+    }
+  }
+  
+  /** Resets the pool */
+  clear() {
+    this.nextSlot = 0;
+  }
 }
 
 // ============================================================================
@@ -184,136 +427,121 @@ function sampleUniqueIndices(n, max) {
 // ============================================================================
 
 /**
- * Uniform Experience Replay Buffer.
+ * High-performance Uniform Experience Replay Buffer.
  * 
- * Samples experiences uniformly at random from the buffer.
- * This is the simplest form of experience replay and works well
- * for many DQN variants.
- * 
- * ## Algorithm
- * 
- * 1. **Storage**: Experiences are stored in a circular buffer
- *    - When buffer is full, oldest experiences are overwritten
- *    - O(1) insertion time
- * 
- * 2. **Sampling**: Random uniform sampling without replacement
- *    - Each experience has equal probability of selection
- *    - O(batch_size) sampling time
- * 
- * ## Memory Management
- * 
- * - Uses Float32Array for state storage (configurable)
- * - Pre-allocates arrays to avoid dynamic resizing
- * - Circular buffer avoids memory fragmentation
+ * Optimizations:
+ * - Contiguous memory layout for states (better cache utilization)
+ * - Object pooling eliminates allocation in hot path
+ * - Pre-allocated batch arrays
+ * - Debug-only validation
  * 
  * @example
- * const buffer = new ReplayBuffer({ capacity: 50000 });
- * 
- * // Store experience
+ * const buffer = new ReplayBuffer({ capacity: 100000, stateSize: 64 });
  * buffer.push(state, action, reward, nextState, done);
- * 
- * // Sample batch for training
- * if (buffer.size >= batchSize) {
- *   const { experiences, indices } = buffer.sample(batchSize);
- *   // Train network...
- * }
+ * const batch = buffer.sample(32);
  */
 export class ReplayBuffer {
   /**
    * Creates a new uniform replay buffer.
-   * 
    * @param {ReplayBufferConfig} config - Buffer configuration
-   * @param {number} config.capacity - Maximum number of experiences to store
-   * @param {boolean} [config.useFloat32=true] - Use Float32Array for memory efficiency
-   * 
-   * @throws {Error} If capacity is not a positive integer
+   * @throws {Error} If capacity or stateSize is invalid
    */
   constructor(config = {}) {
     const finalConfig = { ...DEFAULT_CONFIG, ...config };
     
-    // Validate configuration
-    if (!Number.isInteger(finalConfig.capacity) || finalConfig.capacity <= 0) {
-      throw new Error('capacity must be a positive integer');
+    // Validate configuration (only in debug mode)
+    if (DEBUG) {
+      if (!Number.isInteger(finalConfig.capacity) || finalConfig.capacity <= 0) {
+        throw new Error('capacity must be a positive integer');
+      }
+      if (!Number.isInteger(finalConfig.stateSize) || finalConfig.stateSize <= 0) {
+        throw new Error('stateSize must be a positive integer');
+      }
     }
     
     /** @type {number} Maximum buffer capacity */
     this.capacity = finalConfig.capacity;
     
-    /** @type {boolean} Use Float32Array for state storage */
-    this.useFloat32 = finalConfig.useFloat32;
+    /** @type {number} Size of state vectors */
+    this.stateSize = finalConfig.stateSize;
     
-    // Pre-allocated storage arrays
-    /** @type {Array<Float32Array|number[]>} State storage */
-    this.states = new Array(this.capacity);
+    // Experience pool with contiguous memory
+    /** @type {ExperiencePool} Pool of pre-allocated experiences */
+    this.pool = new ExperiencePool(this.capacity, this.stateSize);
     
-    /** @type {Int8Array} Action storage (supports 128 actions) */
-    this.actions = new Int8Array(this.capacity);
-    
-    /** @type {Float32Array} Reward storage */
-    this.rewards = new Float32Array(this.capacity);
-    
-    /** @type {Array<Float32Array|number[]>} Next state storage */
-    this.nextStates = new Array(this.capacity);
-    
-    /** @type {Uint8Array} Terminal flag storage (boolean as 0/1) */
-    this.dones = new Uint8Array(this.capacity);
-    
-    /** @type {number} Current write position (circular index) */
+    /** @type {number} Current write position (circular) */
     this.position = 0;
     
     /** @type {number} Current number of valid experiences */
     this.size = 0;
     
-    /** @type {number} Total experiences added (lifetime counter) */
+    /** @type {number} Total experiences added lifetime */
     this.totalAdded = 0;
     
-    // Bind methods for potential use as callbacks
+    // Pre-allocated batch arrays (reused across sample calls)
+    /** @type {Float32Array|null} Batch states buffer */
+    this._batchStates = null;
+    
+    /** @type {Int8Array|null} Batch actions buffer */
+    this._batchActions = null;
+    
+    /** @type {Float32Array|null} Batch rewards buffer */
+    this._batchRewards = null;
+    
+    /** @type {Float32Array|null} Batch next states buffer */
+    this._batchNextStates = null;
+    
+    /** @type {Uint8Array|null} Batch dones buffer */
+    this._batchDones = null;
+    
+    /** @type {number} Current batch buffer size */
+    this._batchSize = 0;
+    
+    // Bind methods
     this.push = this.push.bind(this);
     this.sample = this.sample.bind(this);
   }
   
   /**
+   * Ensures batch arrays are allocated for the given size.
+   * @param {number} size - Required batch size
+   * @private
+   */
+  _ensureBatchArrays(size) {
+    if (this._batchSize >= size) return;
+    
+    this._batchStates = new Float32Array(size * this.stateSize);
+    this._batchActions = new Int8Array(size);
+    this._batchRewards = new Float32Array(size);
+    this._batchNextStates = new Float32Array(size * this.stateSize);
+    this._batchDones = new Uint8Array(size);
+    this._batchSize = size;
+  }
+  
+  /**
    * Adds a new experience to the buffer.
    * 
-   * Uses circular buffer strategy: when buffer is full, the oldest
-   * experience is overwritten. This ensures O(1) insertion time and
-   * maintains a sliding window of recent experiences.
+   * Uses circular buffer strategy with O(1) insertion.
    * 
    * @param {Float32Array|number[]} state - Current state observation
-   * @param {number} action - Action taken (will be clamped to Int8 range)
+   * @param {number} action - Action taken
    * @param {number} reward - Reward received
    * @param {Float32Array|number[]} nextState - Next state observation
    * @param {boolean} done - Whether episode terminated
-   * 
-   * @example
-   * // Store a transition
-   * buffer.push(
-   *   new Float32Array([1.0, 0.5, -0.3]),  // state
-   *   2,                                    // action (e.g., JUMP)
-   *   1.0,                                  // reward
-   *   new Float32Array([1.1, 0.6, -0.2]),  // next state
-   *   false                                 // not terminal
-   * );
    */
   push(state, action, reward, nextState, done) {
-    // Store state (with optional Float32 conversion)
-    this.states[this.position] = this.useFloat32 
-      ? new Float32Array(state) 
-      : copyArray(state);
+    // Debug validation only
+    if (DEBUG) {
+      if (state.length !== this.stateSize) {
+        throw new Error(`State size mismatch: expected ${this.stateSize}, got ${state.length}`);
+      }
+      if (nextState.length !== this.stateSize) {
+        throw new Error(`NextState size mismatch: expected ${this.stateSize}, got ${nextState.length}`);
+      }
+    }
     
-    // Store action (clamped to Int8 range)
-    this.actions[this.position] = Math.max(-128, Math.min(127, Math.floor(action)));
-    
-    // Store reward
-    this.rewards[this.position] = reward;
-    
-    // Store next state
-    this.nextStates[this.position] = this.useFloat32 
-      ? new Float32Array(nextState) 
-      : copyArray(nextState);
-    
-    // Store terminal flag
-    this.dones[this.position] = done ? 1 : 0;
+    // Store in pool (handles clamping internally)
+    this.pool.store(this.position, state, action, reward, nextState, done);
     
     // Update position and size
     this.position = (this.position + 1) % this.capacity;
@@ -324,73 +552,96 @@ export class ReplayBuffer {
   /**
    * Samples a batch of experiences uniformly at random.
    * 
-   * Sampling is done without replacement to ensure diversity in the batch.
-   * Returns importance sampling weights of 1.0 for all samples (no correction needed).
+   * Returns pre-allocated arrays to avoid allocation in hot path.
    * 
    * @param {number} batchSize - Number of experiences to sample
-   * @returns {SampledBatch} Sampled batch with experiences, indices, and weights
+   * @returns {SampledBatch} Sampled batch with batched arrays and weights
    * 
-   * @throws {Error} If batchSize exceeds buffer size
-   * 
-   * @example
-   * const { experiences, indices, weights } = buffer.sample(32);
-   * 
-   * experiences.forEach((exp, i) => {
-   *   console.log(`Experience ${indices[i]}: reward=${exp.reward}, weight=${weights[i]}`);
-   * });
+   * @throws {Error} If batchSize exceeds buffer size (debug only)
    */
   sample(batchSize) {
-    if (batchSize > this.size) {
+    if (DEBUG && batchSize > this.size) {
       throw new Error(
         `Cannot sample ${batchSize} experiences from buffer of size ${this.size}`
       );
     }
     
+    // Ensure batch arrays are allocated
+    this._ensureBatchArrays(batchSize);
+    
     // Sample unique indices
-    const indices = sampleUniqueIndices(batchSize, this.size);
+    const indices = this._sampleIndices(batchSize);
     
-    // Retrieve experiences
-    const experiences = indices.map(idx => ({
-      state: this.states[idx],
-      action: this.actions[idx],
-      reward: this.rewards[idx],
-      nextState: this.nextStates[idx],
-      done: this.dones[idx] === 1
-    }));
+    // Copy data into batch arrays (no allocation)
+    this.pool.copyBatch(
+      indices,
+      this._batchStates,
+      this._batchActions,
+      this._batchRewards,
+      this._batchNextStates,
+      this._batchDones
+    );
     
-    // Uniform weights (no importance sampling correction needed)
-    const weights = new Float32Array(batchSize).fill(1.0);
+    // Uniform weights (pre-filled to 1.0)
+    const weights = new Float32Array(batchSize);
+    weights.fill(1.0);
     
-    return { experiences, indices, weights };
+    // Create views into the batch data (no copy)
+    return {
+      states: this._batchStates,
+      actions: this._batchActions,
+      rewards: this._batchRewards,
+      nextStates: this._batchNextStates,
+      dones: this._batchDones,
+      indices,
+      weights
+    };
   }
   
   /**
-   * Returns the current number of valid experiences in the buffer.
-   * 
-   * @returns {number} Number of experiences stored
+   * Samples unique random indices.
+   * @param {number} n - Number of indices
+   * @returns {number[]} Array of unique indices
+   * @private
    */
+  _sampleIndices(n) {
+    if (n >= this.size) {
+      return Array.from({ length: this.size }, (_, i) => i);
+    }
+    
+    // Fisher-Yates partial shuffle for O(n) sampling
+    const indices = new Array(n);
+    const available = new Array(this.size);
+    for (let i = 0; i < this.size; i++) {
+      available[i] = i;
+    }
+    
+    for (let i = 0; i < n; i++) {
+      const j = i + Math.floor(Math.random() * (this.size - i));
+      indices[i] = available[j];
+      available[j] = available[i];
+    }
+    
+    return indices;
+  }
+  
+  /** Returns current number of experiences */
   get length() {
     return this.size;
   }
   
   /**
-   * Checks if the buffer has enough experiences for sampling.
-   * 
-   * @param {number} batchSize - Minimum number of experiences needed
-   * @returns {boolean} True if buffer has at least batchSize experiences
+   * Checks if buffer has enough experiences.
+   * @param {number} batchSize - Minimum needed
+   * @returns {boolean}
    */
   canSample(batchSize) {
     return this.size >= batchSize;
   }
   
   /**
-   * Returns buffer statistics and health information.
-   * 
-   * @returns {BufferStats} Buffer statistics
-   * 
-   * @example
-   * const stats = buffer.getStats();
-   * console.log(`Buffer: ${stats.size}/${stats.capacity} (${stats.isFull ? 'full' : 'filling'})`);
+   * Returns buffer statistics.
+   * @returns {BufferStats}
    */
   getStats() {
     return {
@@ -401,61 +652,54 @@ export class ReplayBuffer {
     };
   }
   
-  /**
-   * Clears all experiences from the buffer.
-   * Resets position and size counters but maintains allocated memory.
-   */
+  /** Clears all experiences */
   clear() {
     this.position = 0;
     this.size = 0;
-    // Note: We don't clear the arrays to avoid allocation overhead
-    // Old data will be overwritten naturally
+    this.pool.clear();
   }
   
   /**
-   * Serializes the buffer to a plain object for saving.
-   * 
-   * @returns {Object} Serialized buffer data
-   * 
-   * @example
-   * const data = buffer.serialize();
-   * localStorage.setItem('replay_buffer', JSON.stringify(data));
+   * Serializes buffer to plain object.
+   * @returns {Object} Serialized data
    */
   serialize() {
+    const { pool, stateSize, size } = this;
+    
+    // Flatten states for JSON serialization
+    const states = [];
+    const nextStates = [];
+    
+    for (let i = 0; i < size; i++) {
+      const offset = i * stateSize;
+      states.push(Array.from(pool.states.subarray(offset, offset + stateSize)));
+      nextStates.push(Array.from(pool.nextStates.subarray(offset, offset + stateSize)));
+    }
+    
     return {
       type: 'uniform',
       capacity: this.capacity,
+      stateSize,
       position: this.position,
-      size: this.size,
+      size,
       totalAdded: this.totalAdded,
-      states: Array.from({ length: this.size }, (_, i) => 
-        Array.from(this.states[i])
-      ),
-      actions: Array.from(this.actions.slice(0, this.size)),
-      rewards: Array.from(this.rewards.slice(0, this.size)),
-      nextStates: Array.from({ length: this.size }, (_, i) => 
-        Array.from(this.nextStates[i])
-      ),
-      dones: Array.from(this.dones.slice(0, this.size))
+      states,
+      actions: Array.from(pool.actions.subarray(0, size)),
+      rewards: Array.from(pool.rewards.subarray(0, size)),
+      nextStates,
+      dones: Array.from(pool.dones.subarray(0, size))
     };
   }
   
   /**
-   * Loads buffer state from serialized data.
-   * 
-   * @param {Object} data - Serialized buffer data from serialize()
-   * 
-   * @example
-   * const data = JSON.parse(localStorage.getItem('replay_buffer'));
-   * buffer.deserialize(data);
+   * Loads buffer from serialized data.
+   * @param {Object} data - Serialized buffer data
    */
   deserialize(data) {
-    if (data.capacity !== this.capacity) {
+    if (DEBUG && data.stateSize !== this.stateSize) {
       console.warn(
-        `Capacity mismatch: buffer=${this.capacity}, data=${data.capacity}. ` +
-        'Resizing buffer to match.'
+        `StateSize mismatch: buffer=${this.stateSize}, data=${data.stateSize}`
       );
-      this.capacity = data.capacity;
     }
     
     this.position = data.position;
@@ -464,170 +708,15 @@ export class ReplayBuffer {
     
     // Restore experiences
     for (let i = 0; i < this.size; i++) {
-      this.states[i] = new Float32Array(data.states[i]);
-      this.actions[i] = data.actions[i];
-      this.rewards[i] = data.rewards[i];
-      this.nextStates[i] = new Float32Array(data.nextStates[i]);
-      this.dones[i] = data.dones[i];
+      this.pool.store(
+        i,
+        data.states[i],
+        data.actions[i],
+        data.rewards[i],
+        data.nextStates[i],
+        data.dones[i]
+      );
     }
-  }
-}
-
-// ============================================================================
-// SUM TREE (for Prioritized Experience Replay)
-// ============================================================================
-
-/**
- * Sum Tree data structure for efficient priority-based sampling.
- * 
- * A sum tree is a binary tree where:
- * - Leaf nodes store priorities
- * - Internal nodes store the sum of their children's values
- * - Sampling by cumulative sum is O(log n)
- * 
- * This enables efficient proportional prioritization where the
- * probability of sampling index i is:
- * P(i) = priority(i) / sum(priorities)
- * 
- * ## Structure
- * 
- * For capacity N, the tree has 2N - 1 nodes:
- * - Nodes 0 to N-2 are internal nodes
- * - Nodes N-1 to 2N-2 are leaf nodes (data)
- * 
- * @private
- * @example
- * const tree = new SumTree(1000);
- * tree.set(0, 1.5);  // Set priority at index 0
- * tree.set(1, 2.3);  // Set priority at index 1
- * const { index, priority } = tree.sample(3.0);  // Sample by cumulative sum
- */
-class SumTree {
-  /**
-   * Creates a new sum tree.
-   * 
-   * @param {number} capacity - Number of leaf nodes (data capacity)
-   */
-  constructor(capacity) {
-    /** @type {number} Number of leaf nodes */
-    this.capacity = capacity;
-    
-    // Tree has 2*capacity - 1 total nodes
-    // Indices 0 to capacity-2 are internal nodes
-    // Indices capacity-1 to 2*capacity-2 are leaf nodes
-    /** @type {Float64Array} Tree node values */
-    this.tree = new Float64Array(2 * capacity - 1);
-    
-    /** @type {number} Current number of valid leaves */
-    this.size = 0;
-  }
-  
-  /**
-   * Returns the total sum of all priorities.
-   * This is the root node value.
-   * 
-   * @returns {number} Sum of all priorities
-   */
-  get total() {
-    return this.tree[0];
-  }
-  
-  /**
-   * Updates the priority at a given data index.
-   * 
-   * @param {number} dataIndex - Index in the data array (0 to capacity-1)
-   * @param {number} priority - New priority value (must be >= 0)
-   */
-  set(dataIndex, priority) {
-    if (priority < 0) {
-      throw new Error(`Priority must be non-negative, got ${priority}`);
-    }
-    
-    // Convert data index to tree index
-    const treeIndex = dataIndex + this.capacity - 1;
-    
-    // Calculate the change in priority
-    const change = priority - this.tree[treeIndex];
-    
-    // Update the leaf
-    this.tree[treeIndex] = priority;
-    
-    // Propagate change up the tree
-    let node = treeIndex;
-    while (node > 0) {
-      node = Math.floor((node - 1) / 2);  // Parent node
-      this.tree[node] += change;
-    }
-    
-    // Update size if this is a new leaf
-    if (dataIndex >= this.size) {
-      this.size = dataIndex + 1;
-    }
-  }
-  
-  /**
-   * Retrieves the priority at a given data index.
-   * 
-   * @param {number} dataIndex - Index in the data array
-   * @returns {number} Priority value at the index
-   */
-  get(dataIndex) {
-    const treeIndex = dataIndex + this.capacity - 1;
-    return this.tree[treeIndex];
-  }
-  
-  /**
-   * Samples a data index by cumulative sum.
-   * 
-   * Uses binary search to find the leaf node where the cumulative sum
-   * first exceeds the given value.
-   * 
-   * @param {number} cumulativeSum - Target cumulative sum (0 <= value < total)
-   * @returns {{ dataIndex: number, priority: number }} Sampled index and its priority
-   */
-  sample(cumulativeSum) {
-    let node = 0;  // Start at root
-    
-    // Traverse down to find the leaf
-    while (node < this.capacity - 1) {
-      const leftChild = 2 * node + 1;
-      const rightChild = leftChild + 1;
-      
-      if (cumulativeSum <= this.tree[leftChild]) {
-        // Go left
-        node = leftChild;
-      } else {
-        // Go right, adjust sum
-        cumulativeSum -= this.tree[leftChild];
-        node = rightChild;
-      }
-    }
-    
-    // Convert tree index to data index
-    const dataIndex = node - this.capacity + 1;
-    return { dataIndex, priority: this.tree[node] };
-  }
-  
-  /**
-   * Returns the minimum priority among all leaves.
-   * Used for computing importance sampling weights.
-   * 
-   * @returns {number} Minimum priority value
-   */
-  min() {
-    if (this.size === 0) return 0;
-    
-    let min = Infinity;
-    const startIdx = this.capacity - 1;
-    const endIdx = startIdx + this.size;
-    
-    for (let i = startIdx; i < endIdx; i++) {
-      if (this.tree[i] < min) {
-        min = this.tree[i];
-      }
-    }
-    
-    return min;
   }
 }
 
@@ -636,95 +725,53 @@ class SumTree {
 // ============================================================================
 
 /**
- * Prioritized Experience Replay Buffer.
+ * High-performance Prioritized Experience Replay Buffer.
  * 
- * Implements the algorithm from "Prioritized Experience Replay" (Schaul et al., 2015).
- * Transitions with higher TD-error are sampled more frequently, leading to
- * faster and more stable learning.
- * 
- * ## Priority Computation
- * 
- * Each transition i has a priority p_i, computed as:
- * ```
- * p_i = (|δ_i| + ε)^α
- * ```
- * where:
- * - δ_i is the TD-error
- * - ε (epsilon) is a small constant for numerical stability
- * - α (alpha) controls prioritization strength (0 = uniform, 1 = full)
- * 
- * ## Sampling Probability
- * 
- * The probability of sampling transition i is:
- * ```
- * P(i) = p_i / Σ_k p_k
- * ```
- * 
- * ## Importance Sampling Weights
- * 
- * To correct for the bias introduced by prioritization, we use
- * importance sampling weights:
- * ```
- * w_i = (N · P(i))^(-β)
- * ```
- * where:
- * - N is the buffer size
- * - β (beta) controls the correction strength
- * 
- * Weights are normalized by dividing by max(w_i) to keep them ≤ 1.
- * 
- * ## Beta Annealing
- * 
- * β is typically annealed from an initial value (e.g., 0.4) to 1.0
- * over training. This ensures:
- * - Early training: High exploration via prioritization
- * - Later training: Unbiased updates as β → 1
+ * Implements proportional prioritization with:
+ * - Sum-tree for O(log n) sampling
+ * - Object pooling for zero-allocation sampling
+ * - Contiguous memory layout for states
+ * - Importance sampling weight correction
+ * - Beta annealing for bias reduction
  * 
  * @example
  * const buffer = new PrioritizedReplayBuffer({
  *   capacity: 100000,
- *   alpha: 0.6,    // Prioritization exponent
- *   beta: 0.4,     // Initial importance sampling exponent
- *   betaIncrement: 0.001  // Beta annealing rate
+ *   stateSize: 64,
+ *   alpha: 0.6,
+ *   beta: 0.4,
+ *   betaIncrement: 0.001
  * });
- * 
- * // Sample batch (returns importance weights)
- * const { experiences, indices, weights } = buffer.sample(32);
- * 
- * // After computing TD-errors, update priorities
- * const tdErrors = computeTDErrors(experiences, predictions);
- * buffer.updatePriorities(indices, tdErrors);
  */
 export class PrioritizedReplayBuffer {
   /**
    * Creates a new prioritized replay buffer.
-   * 
    * @param {ReplayBufferConfig} config - Buffer configuration
-   * @param {number} config.capacity - Maximum number of experiences
-   * @param {number} [config.alpha=0.6] - Priority exponent (0-1)
-   * @param {number} [config.beta=0.4] - Initial importance sampling exponent
-   * @param {number} [config.betaIncrement=0.001] - Beta increase per sample
-   * @param {number} [config.epsilon=1e-6] - Small constant for numerical stability
-   * @param {number} [config.maxPriority=1.0] - Priority for new experiences
-   * 
-   * @throws {Error} If alpha or beta are outside valid range [0, 1]
    */
   constructor(config = {}) {
     const finalConfig = { ...DEFAULT_CONFIG, ...DQN_CONFIG, ...config };
     
-    // Validate configuration
-    if (!Number.isInteger(finalConfig.capacity) || finalConfig.capacity <= 0) {
-      throw new Error('capacity must be a positive integer');
-    }
-    if (finalConfig.alpha < 0 || finalConfig.alpha > 1) {
-      throw new Error('alpha must be in range [0, 1]');
-    }
-    if (finalConfig.beta < 0 || finalConfig.beta > 1) {
-      throw new Error('beta must be in range [0, 1]');
+    // Debug validation only
+    if (DEBUG) {
+      if (!Number.isInteger(finalConfig.capacity) || finalConfig.capacity <= 0) {
+        throw new Error('capacity must be a positive integer');
+      }
+      if (!Number.isInteger(finalConfig.stateSize) || finalConfig.stateSize <= 0) {
+        throw new Error('stateSize must be a positive integer');
+      }
+      if (finalConfig.alpha < 0 || finalConfig.alpha > 1) {
+        throw new Error('alpha must be in range [0, 1]');
+      }
+      if (finalConfig.beta < 0 || finalConfig.beta > 1) {
+        throw new Error('beta must be in range [0, 1]');
+      }
     }
     
     /** @type {number} Maximum buffer capacity */
     this.capacity = finalConfig.capacity;
+    
+    /** @type {number} Size of state vectors */
+    this.stateSize = finalConfig.stateSize;
     
     /** @type {number} Priority exponent (α) */
     this.alpha = finalConfig.alpha;
@@ -738,29 +785,15 @@ export class PrioritizedReplayBuffer {
     /** @type {number} Small constant for numerical stability */
     this.epsilon = finalConfig.epsilon;
     
-    /** @type {number} Priority assigned to new experiences */
+    /** @type {number} Priority for new experiences */
     this.maxPriority = finalConfig.maxPriority;
     
-    /** @type {boolean} Use Float32Array for states */
-    this.useFloat32 = finalConfig.useFloat32;
+    // Experience pool with contiguous memory
+    /** @type {ExperiencePool} Pool of pre-allocated experiences */
+    this.pool = new ExperiencePool(this.capacity, this.stateSize);
     
-    // Data storage (same as uniform buffer)
-    /** @type {Array<Float32Array|number[]>} State storage */
-    this.states = new Array(this.capacity);
-    
-    /** @type {Int8Array} Action storage */
-    this.actions = new Int8Array(this.capacity);
-    
-    /** @type {Float32Array} Reward storage */
-    this.rewards = new Float32Array(this.capacity);
-    
-    /** @type {Array<Float32Array|number[]>} Next state storage */
-    this.nextStates = new Array(this.capacity);
-    
-    /** @type {Uint8Array} Terminal flag storage */
-    this.dones = new Uint8Array(this.capacity);
-    
-    /** @type {SumTree} Priority tree for proportional sampling */
+    // Sum tree for O(log n) priority sampling
+    /** @type {SumTree} Priority tree */
     this.priorityTree = new SumTree(this.capacity);
     
     /** @type {number} Current write position */
@@ -772,6 +805,28 @@ export class PrioritizedReplayBuffer {
     /** @type {number} Total experiences added */
     this.totalAdded = 0;
     
+    // Pre-allocated batch arrays
+    /** @type {Float32Array|null} Batch states */
+    this._batchStates = null;
+    
+    /** @type {Int8Array|null} Batch actions */
+    this._batchActions = null;
+    
+    /** @type {Float32Array|null} Batch rewards */
+    this._batchRewards = null;
+    
+    /** @type {Float32Array|null} Batch next states */
+    this._batchNextStates = null;
+    
+    /** @type {Uint8Array|null} Batch dones */
+    this._batchDones = null;
+    
+    /** @type {Float32Array|null} Batch priorities */
+    this._batchPriorities = null;
+    
+    /** @type {number} Current batch buffer size */
+    this._batchSize = 0;
+    
     // Bind methods
     this.push = this.push.bind(this);
     this.sample = this.sample.bind(this);
@@ -779,34 +834,45 @@ export class PrioritizedReplayBuffer {
   }
   
   /**
+   * Ensures batch arrays are allocated.
+   * @param {number} size - Required batch size
+   * @private
+   */
+  _ensureBatchArrays(size) {
+    if (this._batchSize >= size) return;
+    
+    const stateSize = this.stateSize;
+    
+    this._batchStates = new Float32Array(size * stateSize);
+    this._batchActions = new Int8Array(size);
+    this._batchRewards = new Float32Array(size);
+    this._batchNextStates = new Float32Array(size * stateSize);
+    this._batchDones = new Uint8Array(size);
+    this._batchPriorities = new Float64Array(size);
+    this._batchSize = size;
+  }
+  
+  /**
    * Adds a new experience with maximum priority.
-   * 
-   * New experiences are given maxPriority to ensure they are sampled
-   * at least once before their priority is updated based on TD-error.
-   * 
-   * @param {Float32Array|number[]} state - Current state observation
+   * @param {Float32Array|number[]} state - Current state
    * @param {number} action - Action taken
    * @param {number} reward - Reward received
-   * @param {Float32Array|number[]} nextState - Next state observation
-   * @param {boolean} done - Whether episode terminated
-   * 
-   * @example
-   * buffer.push(state, action, reward, nextState, done);
+   * @param {Float32Array|number[]} nextState - Next state
+   * @param {boolean} done - Terminal flag
    */
   push(state, action, reward, nextState, done) {
-    // Store experience data
-    this.states[this.position] = this.useFloat32 
-      ? new Float32Array(state) 
-      : copyArray(state);
+    // Debug validation only
+    if (DEBUG) {
+      if (state.length !== this.stateSize) {
+        throw new Error(`State size mismatch: expected ${this.stateSize}, got ${state.length}`);
+      }
+      if (nextState.length !== this.stateSize) {
+        throw new Error(`NextState size mismatch: expected ${this.stateSize}, got ${nextState.length}`);
+      }
+    }
     
-    this.actions[this.position] = Math.max(-128, Math.min(127, Math.floor(action)));
-    this.rewards[this.position] = reward;
-    
-    this.nextStates[this.position] = this.useFloat32 
-      ? new Float32Array(nextState) 
-      : copyArray(nextState);
-    
-    this.dones[this.position] = done ? 1 : 0;
+    // Store experience
+    this.pool.store(this.position, state, action, reward, nextState, done);
     
     // Set priority (using maxPriority for new experiences)
     this.priorityTree.set(this.position, this.maxPriority);
@@ -818,40 +884,29 @@ export class PrioritizedReplayBuffer {
   }
   
   /**
-   * Samples a batch of experiences with prioritization.
+   * Samples a batch with prioritization.
    * 
-   * Sampling process:
-   * 1. Divide priority sum into batchSize segments
-   * 2. Sample uniformly within each segment
-   * 3. Look up the corresponding experience
-   * 4. Compute importance sampling weights
-   * 5. Anneal beta toward 1.0
+   * Returns pre-allocated arrays to avoid GC pressure.
    * 
    * @param {number} batchSize - Number of experiences to sample
-   * @returns {SampledBatch} Sampled batch with experiences, indices, and weights
-   * 
-   * @throws {Error} If batchSize exceeds buffer size
-   * 
-   * @example
-   * const { experiences, indices, weights } = buffer.sample(32);
-   * 
-   * // Use weights for weighted loss
-   * const loss = tf.losses.softmaxCrossEntropy(targets, predictions)
-   *   .mul(weights)
-   *   .mean();
+   * @returns {SampledBatch} Sampled batch with weights
    */
   sample(batchSize) {
-    if (batchSize > this.size) {
+    if (DEBUG && batchSize > this.size) {
       throw new Error(
         `Cannot sample ${batchSize} experiences from buffer of size ${this.size}`
       );
     }
     
-    const experiences = [];
-    const indices = [];
-    const priorities = [];
+    // Ensure batch arrays are allocated
+    this._ensureBatchArrays(batchSize);
     
-    const segmentLength = this.priorityTree.total / batchSize;
+    const indices = new Array(batchSize);
+    const priorities = this._batchPriorities;
+    const totalPriority = this.priorityTree.total;
+    
+    // Sample using sum tree (O(log n) per sample)
+    const segmentLength = totalPriority / batchSize;
     
     for (let i = 0; i < batchSize; i++) {
       // Sample uniformly within segment
@@ -861,47 +916,50 @@ export class PrioritizedReplayBuffer {
       
       // Find corresponding experience
       const { dataIndex, priority } = this.priorityTree.sample(cumSum);
-      
-      indices.push(dataIndex);
-      priorities.push(priority);
-      
-      experiences.push({
-        state: this.states[dataIndex],
-        action: this.actions[dataIndex],
-        reward: this.rewards[dataIndex],
-        nextState: this.nextStates[dataIndex],
-        done: this.dones[dataIndex] === 1
-      });
+      indices[i] = dataIndex;
+      priorities[i] = priority;
     }
     
+    // Copy experience data (no allocation)
+    this.pool.copyBatch(
+      indices,
+      this._batchStates,
+      this._batchActions,
+      this._batchRewards,
+      this._batchNextStates,
+      this._batchDones
+    );
+    
     // Compute importance sampling weights
-    const weights = this._computeWeights(priorities, batchSize);
+    const weights = this._computeWeights(priorities, batchSize, totalPriority);
     
     // Anneal beta
     this.beta = Math.min(1.0, this.beta + this.betaIncrement);
     
-    return { experiences, indices, weights };
+    return {
+      states: this._batchStates,
+      actions: this._batchActions,
+      rewards: this._batchRewards,
+      nextStates: this._batchNextStates,
+      dones: this._batchDones,
+      indices,
+      weights
+    };
   }
   
   /**
-   * Computes importance sampling weights for a batch.
-   * 
-   * Weight formula: w_i = (N · P(i))^(-β) / max(w)
-   * 
-   * This corrects for the bias introduced by non-uniform sampling.
-   * Normalization by max weight ensures weights ≤ 1, which helps
-   * with training stability.
-   * 
-   * @param {number[]} priorities - Priority values for sampled experiences
-   * @param {number} batchSize - Number of samples
-   * @returns {Float32Array} Importance sampling weights
+   * Computes importance sampling weights.
+   * @param {Float64Array} priorities - Priority values
+   * @param {number} batchSize - Batch size
+   * @param {number} totalPriority - Total priority sum
+   * @returns {Float32Array} Normalized weights
    * @private
    */
-  _computeWeights(priorities, batchSize) {
+  _computeWeights(priorities, batchSize, totalPriority) {
     const weights = new Float32Array(batchSize);
-    const totalPriority = this.priorityTree.total;
+    const size = this.size;
+    const beta = this.beta;
     
-    // Avoid division by zero
     if (totalPriority === 0) {
       weights.fill(1.0);
       return weights;
@@ -910,22 +968,17 @@ export class PrioritizedReplayBuffer {
     // Compute raw weights
     let maxWeight = 0;
     for (let i = 0; i < batchSize; i++) {
-      // P(i) = priority_i / total
       const probability = priorities[i] / totalPriority;
-      
-      // w_i = (N * P(i))^(-beta)
-      const weight = Math.pow(this.size * probability, -this.beta);
+      const weight = Math.pow(size * probability, -beta);
       weights[i] = weight;
-      
-      if (weight > maxWeight) {
-        maxWeight = weight;
-      }
+      if (weight > maxWeight) maxWeight = weight;
     }
     
-    // Normalize by max weight (ensures weights <= 1)
+    // Normalize by max weight
     if (maxWeight > 0) {
+      const invMax = 1.0 / maxWeight;
       for (let i = 0; i < batchSize; i++) {
-        weights[i] /= maxWeight;
+        weights[i] *= invMax;
       }
     }
     
@@ -934,72 +987,50 @@ export class PrioritizedReplayBuffer {
   
   /**
    * Updates priorities for sampled experiences.
-   * 
-   * Call this after computing TD-errors for a sampled batch.
-   * Priority is computed as: p = (|TD-error| + ε)^α
-   * 
-   * @param {number[]} indices - Indices of experiences to update
+   * @param {number[]} indices - Experience indices
    * @param {number[]} tdErrors - TD-errors for each experience
-   * 
-   * @throws {Error} If indices and tdErrors have different lengths
-   * 
-   * @example
-   * // After computing TD-errors from the network
-   * const tdErrors = computeTDErrors(batch, predictions);
-   * buffer.updatePriorities(indices, tdErrors);
    */
   updatePriorities(indices, tdErrors) {
-    if (indices.length !== tdErrors.length) {
+    if (DEBUG && indices.length !== tdErrors.length) {
       throw new Error(
         `Indices length (${indices.length}) must match tdErrors length (${tdErrors.length})`
       );
     }
     
-    for (let i = 0; i < indices.length; i++) {
-      const index = indices[i];
-      const tdError = tdErrors[i];
+    const alpha = this.alpha;
+    const epsilon = this.epsilon;
+    let maxPriority = this.maxPriority;
+    
+    for (let i = 0, len = indices.length; i < len; i++) {
+      // Priority = (|TD-error| + ε)^α
+      const priority = Math.pow(Math.abs(tdErrors[i]) + epsilon, alpha);
+      this.priorityTree.set(indices[i], priority);
       
-      // Compute priority: p = (|δ| + ε)^α
-      const priority = Math.pow(Math.abs(tdError) + this.epsilon, this.alpha);
-      
-      // Update tree
-      this.priorityTree.set(index, priority);
-      
-      // Track max priority for new experiences
-      if (priority > this.maxPriority) {
-        this.maxPriority = priority;
+      if (priority > maxPriority) {
+        maxPriority = priority;
       }
     }
+    
+    this.maxPriority = maxPriority;
   }
   
-  /**
-   * Returns the current number of valid experiences.
-   * 
-   * @returns {number} Number of experiences stored
-   */
+  /** Returns current number of experiences */
   get length() {
     return this.size;
   }
   
   /**
-   * Checks if buffer has enough experiences for sampling.
-   * 
-   * @param {number} batchSize - Minimum experiences needed
-   * @returns {boolean} True if buffer has at least batchSize experiences
+   * Checks if buffer has enough experiences.
+   * @param {number} batchSize - Minimum needed
+   * @returns {boolean}
    */
   canSample(batchSize) {
     return this.size >= batchSize;
   }
   
   /**
-   * Returns buffer statistics including priority information.
-   * 
-   * @returns {BufferStats} Buffer statistics
-   * 
-   * @example
-   * const stats = buffer.getStats();
-   * console.log(`Buffer: ${stats.size}/${stats.capacity}`);
-   * console.log(`Beta: ${stats.beta.toFixed(3)}, Max Priority: ${stats.maxPriority.toFixed(3)}`);
+   * Returns buffer statistics.
+   * @returns {BufferStats}
    */
   getStats() {
     return {
@@ -1013,59 +1044,62 @@ export class PrioritizedReplayBuffer {
     };
   }
   
-  /**
-   * Clears all experiences and resets priorities.
-   */
+  /** Clears all experiences and resets priorities */
   clear() {
     this.position = 0;
     this.size = 0;
-    this.priorityTree = new SumTree(this.capacity);
+    this.priorityTree.clear();
     this.maxPriority = 1.0;
     this.beta = DQN_CONFIG.beta;
+    this.pool.clear();
   }
   
   /**
-   * Serializes the buffer to a plain object.
-   * 
-   * @returns {Object} Serialized buffer data including priorities
+   * Serializes buffer to plain object.
+   * @returns {Object} Serialized data
    */
   serialize() {
+    const { pool, stateSize, size, priorityTree } = this;
+    
+    // Flatten states for JSON serialization
+    const states = [];
+    const nextStates = [];
     const priorities = [];
-    for (let i = 0; i < this.size; i++) {
-      priorities.push(this.priorityTree.get(i));
+    
+    for (let i = 0; i < size; i++) {
+      const offset = i * stateSize;
+      states.push(Array.from(pool.states.subarray(offset, offset + stateSize)));
+      nextStates.push(Array.from(pool.nextStates.subarray(offset, offset + stateSize)));
+      priorities.push(priorityTree.get(i));
     }
     
     return {
       type: 'prioritized',
       capacity: this.capacity,
+      stateSize,
       position: this.position,
-      size: this.size,
+      size,
       totalAdded: this.totalAdded,
       alpha: this.alpha,
       beta: this.beta,
       maxPriority: this.maxPriority,
-      states: Array.from({ length: this.size }, (_, i) => 
-        Array.from(this.states[i])
-      ),
-      actions: Array.from(this.actions.slice(0, this.size)),
-      rewards: Array.from(this.rewards.slice(0, this.size)),
-      nextStates: Array.from({ length: this.size }, (_, i) => 
-        Array.from(this.nextStates[i])
-      ),
-      dones: Array.from(this.dones.slice(0, this.size)),
+      states,
+      actions: Array.from(pool.actions.subarray(0, size)),
+      rewards: Array.from(pool.rewards.subarray(0, size)),
+      nextStates,
+      dones: Array.from(pool.dones.subarray(0, size)),
       priorities
     };
   }
   
   /**
-   * Loads buffer state from serialized data.
-   * 
+   * Loads buffer from serialized data.
    * @param {Object} data - Serialized buffer data
    */
   deserialize(data) {
-    if (data.capacity !== this.capacity) {
+    if (DEBUG && data.stateSize !== this.stateSize) {
       console.warn(
-        `Capacity mismatch: buffer=${this.capacity}, data=${data.capacity}`
+        `StateSize mismatch: buffer=${this.stateSize}, data=${data.stateSize}`
       );
     }
     
@@ -1077,15 +1111,18 @@ export class PrioritizedReplayBuffer {
     this.maxPriority = data.maxPriority;
     
     // Clear and rebuild tree
-    this.priorityTree = new SumTree(this.capacity);
+    this.priorityTree.clear();
     
-    // Restore experiences and priorities
+    // Restore experiences
     for (let i = 0; i < this.size; i++) {
-      this.states[i] = new Float32Array(data.states[i]);
-      this.actions[i] = data.actions[i];
-      this.rewards[i] = data.rewards[i];
-      this.nextStates[i] = new Float32Array(data.nextStates[i]);
-      this.dones[i] = data.dones[i];
+      this.pool.store(
+        i,
+        data.states[i],
+        data.actions[i],
+        data.rewards[i],
+        data.nextStates[i],
+        data.dones[i]
+      );
       this.priorityTree.set(i, data.priorities[i]);
     }
   }
@@ -1097,22 +1134,8 @@ export class PrioritizedReplayBuffer {
 
 /**
  * Creates a uniform replay buffer.
- * 
- * This is the simplest form of experience replay, suitable for:
- * - Basic DQN implementations
- * - When prioritization is not needed
- * - Debugging and baseline comparisons
- * 
  * @param {ReplayBufferConfig} config - Buffer configuration
- * @returns {ReplayBuffer} Uniform replay buffer instance
- * 
- * @example
- * // Create buffer for DQN
- * const buffer = createReplayBuffer({ capacity: 100000 });
- * 
- * @example
- * // Create small buffer for testing
- * const testBuffer = createReplayBuffer({ capacity: 1000 });
+ * @returns {ReplayBuffer}
  */
 export function createReplayBuffer(config = {}) {
   return new ReplayBuffer(config);
@@ -1120,68 +1143,32 @@ export function createReplayBuffer(config = {}) {
 
 /**
  * Creates a prioritized replay buffer.
- * 
- * Prioritized replay is recommended for most DQN variants as it:
- * - Accelerates learning by focusing on important transitions
- * - Improves sample efficiency
- * - Handles sparse rewards better
- * 
  * @param {ReplayBufferConfig} config - Buffer configuration
- * @returns {PrioritizedReplayBuffer} Prioritized replay buffer instance
- * 
- * @example
- * // Create PER buffer with recommended settings
- * const buffer = createPrioritizedReplayBuffer({
- *   capacity: 100000,
- *   alpha: 0.6,
- *   beta: 0.4,
- *   betaIncrement: 0.001
- * });
- * 
- * @example
- * // Create PER buffer for fast training
- * const fastBuffer = createPrioritizedReplayBuffer({
- *   capacity: 50000,
- *   alpha: 0.7,  // Higher prioritization
- *   beta: 0.5,
- *   betaIncrement: 0.002  // Faster annealing
- * });
+ * @returns {PrioritizedReplayBuffer}
  */
 export function createPrioritizedReplayBuffer(config = {}) {
   return new PrioritizedReplayBuffer(config);
 }
 
 /**
- * Creates a replay buffer from serialized data.
- * 
- * Automatically detects buffer type (uniform or prioritized)
- * and creates the appropriate buffer instance.
- * 
+ * Creates a buffer from serialized data.
  * @param {Object} data - Serialized buffer data
- * @returns {ReplayBuffer|PrioritizedReplayBuffer} Restored buffer
- * 
- * @throws {Error} If data.type is not recognized
- * 
- * @example
- * // Load from localStorage
- * const savedData = JSON.parse(localStorage.getItem('replay_buffer'));
- * const buffer = createFromSerialized(savedData);
- * 
- * console.log(`Loaded buffer with ${buffer.size} experiences`);
+ * @returns {ReplayBuffer|PrioritizedReplayBuffer}
  */
 export function createFromSerialized(data) {
+  const config = {
+    capacity: data.capacity,
+    stateSize: data.stateSize
+  };
+  
   let buffer;
   
   if (data.type === 'prioritized') {
-    buffer = new PrioritizedReplayBuffer({
-      capacity: data.capacity,
-      alpha: data.alpha,
-      beta: data.beta
-    });
+    config.alpha = data.alpha;
+    config.beta = data.beta;
+    buffer = new PrioritizedReplayBuffer(config);
   } else if (data.type === 'uniform') {
-    buffer = new ReplayBuffer({
-      capacity: data.capacity
-    });
+    buffer = new ReplayBuffer(config);
   } else {
     throw new Error(`Unknown buffer type: ${data.type}`);
   }
@@ -1202,5 +1189,6 @@ export default {
   createFromSerialized,
   DEFAULT_CONFIG,
   DQN_CONFIG,
-  LARGE_BUFFER_CONFIG
+  LARGE_BUFFER_CONFIG,
+  DEBUG
 };

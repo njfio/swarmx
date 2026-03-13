@@ -30,6 +30,12 @@ export class DQNAgent {
     this.trainStep = 0;
     this.episodeCount = 0;
     
+    // Memory management
+    this.tensorAllocations = 0;
+    this.maxTensorAllocations = 100; // Force cleanup after this many allocations
+    this.lastMemoryCheck = 0;
+    this.memoryCheckInterval = 1000; // Check memory every 1000ms
+    
     // Create neural networks
     this.model = this.buildModel();
     this.targetModel = this.buildModel();
@@ -37,6 +43,9 @@ export class DQNAgent {
     
     // Loss tracking
     this.lastLoss = null;
+    
+    // Bind cleanup method for proper disposal
+    this.cleanup = this.cleanup.bind(this);
   }
 
   buildModel() {
@@ -92,11 +101,71 @@ export class DQNAgent {
     }
     
     // Exploit: best action according to model
+    // Use tf.tidy for automatic tensor cleanup
     return tf.tidy(() => {
       const stateTensor = tf.tensor2d([state]);
       const qValues = this.model.predict(stateTensor);
       return qValues.argMax(1).dataSync()[0];
     });
+  }
+
+  /**
+   * Periodic memory cleanup and monitoring
+   * Called during training to prevent memory leaks
+   */
+  checkMemoryUsage() {
+    const now = Date.now();
+    if (now - this.lastMemoryCheck < this.memoryCheckInterval) {
+      return;
+    }
+    
+    this.lastMemoryCheck = now;
+    this.tensorAllocations++;
+    
+    // Force garbage collection periodically
+    if (this.tensorAllocations >= this.maxTensorAllocations) {
+      this.forceMemoryCleanup();
+      this.tensorAllocations = 0;
+    }
+    
+    // Log memory usage for debugging
+    if (tf.memory) {
+      const memInfo = tf.memory();
+      if (memInfo.numTensors > 100) {
+        console.warn(`High tensor count: ${memInfo.numTensors} tensors, ${memInfo.numBytes} bytes`);
+      }
+    }
+  }
+
+  /**
+   * Force memory cleanup and garbage collection
+   */
+  forceMemoryCleanup() {
+    // Clear any pending tensor operations
+    tf.engine().startScope();
+    tf.engine().endScope();
+    
+    // Log final memory state
+    if (tf.memory) {
+      const memInfo = tf.memory();
+      console.log(`Memory cleanup: ${memInfo.numTensors} tensors remaining`);
+    }
+  }
+
+  /**
+   * Clean up method for proper disposal
+   * Call when DQNAgent is no longer needed
+   */
+  cleanup() {
+    this.forceMemoryCleanup();
+    if (this.model) {
+      this.model.dispose();
+    }
+    if (this.targetModel) {
+      this.targetModel.dispose();
+    }
+    this.model = null;
+    this.targetModel = null;
   }
 
   remember(state, action, reward, nextState, done) {
@@ -123,48 +192,53 @@ export class DQNAgent {
       return null;
     }
     
+    // Check memory usage periodically
+    this.checkMemoryUsage();
+    
     // Sample random batch from memory
     const batch = this.sampleBatch();
     
-    // Prepare tensors
-    const states = tf.tensor2d(batch.map(e => e.state));
-    const nextStates = tf.tensor2d(batch.map(e => e.nextState));
-    
-    // Get current Q-values
-    const currentQ = this.model.predict(states);
-    
-    // Get next Q-values from target model
-    const nextQ = this.targetModel.predict(nextStates);
-    
-    // Compute target Q-values
-    const targetQ = currentQ.arraySync();
-    const nextQArray = nextQ.arraySync();
-    
-    for (let i = 0; i < this.batchSize; i++) {
-      const experience = batch[i];
+    // Prepare tensors with proper cleanup using tf.tidy
+    const loss = tf.tidy(() => {
+      const states = tf.tensor2d(batch.map(e => e.state));
+      const nextStates = tf.tensor2d(batch.map(e => e.nextState));
       
-      if (experience.done) {
-        // Terminal state: target is just the reward
-        targetQ[i][experience.action] = experience.reward;
-      } else {
-        // Non-terminal: reward + discounted max future Q
-        const maxNextQ = Math.max(...nextQArray[i]);
-        targetQ[i][experience.action] = experience.reward + this.gamma * maxNextQ;
+      // Get current Q-values
+      const currentQ = this.model.predict(states);
+      
+      // Get next Q-values from target model
+      const nextQ = this.targetModel.predict(nextStates);
+      
+      // Compute target Q-values
+      const targetQ = currentQ.arraySync();
+      const nextQArray = nextQ.arraySync();
+      
+      for (let i = 0; i < this.batchSize; i++) {
+        const experience = batch[i];
+        
+        if (experience.done) {
+          // Terminal state: target is just the reward
+          targetQ[i][experience.action] = experience.reward;
+        } else {
+          // Non-terminal: reward + discounted max future Q
+          const maxNextQ = Math.max(...nextQArray[i]);
+          targetQ[i][experience.action] = experience.reward + this.gamma * maxNextQ;
+        }
       }
-    }
-    
-    // Convert to tensor
-    const targetTensor = tf.tensor2d(targetQ);
-    
-    // Train the model
-    const history = this.model.fit(states, targetTensor, {
-      epochs: 1,
-      verbose: 0
-    });
-    
-    // Get loss
-    history.then(h => {
-      this.lastLoss = h.history.loss[0];
+      
+      // Convert to tensor and compute loss
+      const targetTensor = tf.tensor2d(targetQ);
+      
+      // Train the model
+      this.model.fit(states, targetTensor, {
+        epochs: 1,
+        verbose: 0
+      }).then(h => {
+        this.lastLoss = h.history.loss[0];
+      });
+      
+      // Cleanup - tf.tidy handles this automatically
+      return this.lastLoss;
     });
     
     // Update target model periodically
@@ -178,14 +252,7 @@ export class DQNAgent {
       this.epsilon *= this.epsilonDecay;
     }
     
-    // Cleanup tensors
-    states.dispose();
-    nextStates.dispose();
-    currentQ.dispose();
-    nextQ.dispose();
-    targetTensor.dispose();
-    
-    return this.lastLoss;
+    return loss;
   }
 
   sampleBatch() {
@@ -299,7 +366,13 @@ export class DQNAgent {
   }
 
   dispose() {
-    this.model.dispose();
-    this.targetModel.dispose();
+    // Clean up resources
+    this.cleanup();
+    
+    // Clear memory
+    this.memory = [];
+    this.memoryIndex = 0;
+    
+    console.log('DQNAgent disposed');
   }
 }

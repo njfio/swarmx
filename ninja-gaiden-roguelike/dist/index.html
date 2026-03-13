@@ -1,0 +1,45 @@
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ninja Gaiden Roguelike</title><style>* {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      background-color: #1a1a2e;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+    }
+    
+    #game-container {
+      border: 4px solid #e94560;
+      border-radius: 8px;
+      box-shadow: 0 0 20px rgba(233, 69, 96, 0.5);
+    }
+    
+    #loading {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      color: #e94560;
+      font-size: 24px;
+      text-align: center;
+    }
+    
+    .loader {
+      width: 50px;
+      height: 50px;
+      border: 5px solid #1a1a2e;
+      border-top: 5px solid #e94560;
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+      margin: 0 auto 20px;
+    }
+    
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }</style><script defer="defer" src="bundle.769d01fda20e52d4fff4.js"></script><script defer="defer" src="bundle.bab347d68e4bce3df605.js"></script><script defer="defer" src="bundle.ccdd63d562e70ff858d7.js"></script></head><body><div id="game-container"><div id="loading"><div class="loader"></div><div>Loading Ninja Gaiden Roguelike...</div></div></div></body></html>

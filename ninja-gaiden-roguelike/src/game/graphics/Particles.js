@@ -19,6 +19,7 @@ const ParticleTextures = {
 // Particle budget for performance
 const MAX_PARTICLES = 200;
 const PARTICLE_POOL_SIZE = 10;
+const EMITTER_POOL_SIZE = 20;
 
 /**
  * ParticleManager - Central particle effects system
@@ -34,6 +35,19 @@ export class ParticleManager {
     this.emitterPool = [];
     this.particleCount = 0;
     this.effectCooldowns = new Map();
+    
+    // Performance tracking
+    this.frameSkipCounter = 0;
+    this.frameSkipRate = 2; // Update every 2nd frame
+    
+    // Object pools for particle emitters
+    this.emitterPools = {
+      spark: [],
+      smoke: [],
+      circle: [],
+      star: [],
+      ring: []
+    };
     
     // Verify particle textures exist (generated in BootScene)
     this.verifyTextures();
@@ -185,12 +199,19 @@ export class ParticleManager {
    * @returns {boolean} True if effect should be skipped
    */
   shouldDebounce(key, x, y, cooldownMs = 50) {
+    // Implement more efficient debouncing
     const effectKey = `${key}_${Math.round(x / 10)}_${Math.round(y / 10)}`;
     const lastTime = this.effectCooldowns.get(effectKey) || 0;
     const now = Date.now();
     
     if (now - lastTime < cooldownMs) {
       return true;
+    }
+    
+    // Clean up old entries to prevent memory leaks
+    if (this.effectCooldowns.size > 100) {
+      const oldestKey = this.effectCooldowns.keys().next().value;
+      this.effectCooldowns.delete(oldestKey);
     }
     
     this.effectCooldowns.set(effectKey, now);
