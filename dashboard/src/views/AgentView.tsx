@@ -13,6 +13,7 @@ const POOL_ORDER = [
   'specialist',
   'assurance',
   'delivery',
+  'evolve',
 ] as const;
 
 const POOL_META: Record<

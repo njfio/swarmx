@@ -34,7 +34,7 @@ export const DEFAULT_EXTENDED_AI_CONFIG: ExtendedAIConfig = {
   showQValues: false,
   showDecisionProcess: false,
   showSensorRays: false,
-  useWebWorker: false,
+  useWebWorker: true,
   batchInference: false,
   cachePredictions: true,
   prioritizedReplay: false,

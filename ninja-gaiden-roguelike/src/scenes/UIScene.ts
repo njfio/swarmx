@@ -4,7 +4,7 @@
  * This scene displays the game's user interface elements including:
  * - Health, stamina, and ninja power bars
  * - Score display
- * - Minimap
+ * - Minimap (using MinimapSystem)
  * - Floor level indicator
  * - Combo counter
  * - Inventory quick slots
@@ -14,6 +14,8 @@
 
 import Phaser from 'phaser';
 import { GAME_CONFIG, GAMEPLAY } from '../config/game.config';
+import { EventBus } from '../utils/EventBus';
+import { MinimapSystem, MinimapConfig } from '../systems/MinimapSystem';
 
 /**
  * Player stats interface
@@ -73,11 +75,8 @@ export class UIScene extends Phaser.Scene {
   /** Combo multiplier text */
   private comboMultiplierText!: Phaser.GameObjects.Text;
   
-  /** Minimap container */
-  private minimapContainer!: Phaser.GameObjects.Container;
-  
-  /** Minimap graphics */
-  private minimapGraphics!: Phaser.GameObjects.Graphics;
+  /** Minimap system */
+  private minimapSystem!: MinimapSystem;
   
   /** Shuriken count text */
   private shurikenText!: Phaser.GameObjects.Text;
@@ -337,37 +336,34 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
-   * Create minimap
+   * Create minimap using MinimapSystem
    */
   private createMinimap(): void {
-    const x = GAME_CONFIG.width - 120;
-    const y = GAME_CONFIG.height - 120;
-    const size = 100;
+    // Position minimap in bottom-right corner
+    const minimapX = GAME_CONFIG.width - 170;
+    const minimapY = GAME_CONFIG.height - 170;
     
-    this.minimapContainer = this.add.container(x, y);
+    // Configure minimap
+    const minimapConfig: Partial<MinimapConfig> = {
+      width: 150,
+      height: 150,
+      position: { x: minimapX, y: minimapY },
+      scale: 2,
+      showLabels: true,
+      showEnemies: true,
+      showPlayerDirection: true,
+      updateInterval: 100, // 10 updates per second
+    };
     
-    // Background
-    const bg = this.add.graphics();
-    bg.fillStyle(0x0a0a0a, 0.8);
-    bg.fillRect(0, 0, size, size);
-    bg.lineStyle(2, 0x4a4a6a, 1);
-    bg.strokeRect(0, 0, size, size);
-    this.minimapContainer.add(bg);
+    // Create minimap system
+    this.minimapSystem = new MinimapSystem(this, minimapConfig);
     
-    // Title
-    const title = this.add.text(size / 2, -12, 'MAP', {
-      fontFamily: 'monospace',
-      fontSize: '8px',
-      color: '#888888',
-    }).setOrigin(0.5, 0.5);
-    this.minimapContainer.add(title);
-    
-    // Graphics for map content
-    this.minimapGraphics = this.add.graphics();
-    this.minimapContainer.add(this.minimapGraphics);
-    
-    // Draw initial minimap
-    this.updateMinimap();
+    // Listen for dungeon generated to initialize minimap
+    EventBus.on('dungeon:generated', (data: any) => {
+      if (data.layout) {
+        this.minimapSystem.initialize(data.layout);
+      }
+    });
   }
 
   /**
@@ -411,9 +407,42 @@ export class UIScene extends Phaser.Scene {
       this.updateComboDisplay(data.count, data.multiplier);
     });
     
-    // Room discovered (for minimap)
-    this.events.on('roomDiscovered', () => {
-      this.updateMinimap();
+    // Player movement for minimap
+    EventBus.on('player:move', (data: any) => {
+      if (data.position && this.minimapSystem) {
+        this.minimapSystem.updatePlayerPosition(
+          data.position.x, 
+          data.position.y, 
+          data.facing
+        );
+      }
+    });
+    
+    // Enemy events for minimap
+    EventBus.on('enemy:spawn', (data: any) => {
+      if (this.minimapSystem) {
+        this.minimapSystem.addEnemyMarker(data.id, data.type, data.position);
+      }
+    });
+    
+    EventBus.on('enemy:death', (data: any) => {
+      if (this.minimapSystem) {
+        this.minimapSystem.removeEnemyMarker(data.enemyId);
+      }
+    });
+    
+    EventBus.on('enemy:move', (data: any) => {
+      if (this.minimapSystem) {
+        this.minimapSystem.updateEnemyPosition(data.id, data.position);
+      }
+    });
+    
+    // Fog of war updates for minimap
+    EventBus.on('fog:update', () => {
+      if (this.minimapSystem) {
+        // Mark minimap as dirty to trigger redraw
+        (this.minimapSystem as any).isDirty = true;
+      }
     });
   }
 
@@ -540,37 +569,12 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
-   * Update minimap
-   */
-  private updateMinimap(): void {
-    this.minimapGraphics.clear();
-    
-    // Simple minimap representation
-    // In a full implementation, this would show explored rooms
-    const size = 100;
-    
-    // Draw some placeholder rooms
-    this.minimapGraphics.fillStyle(0x4a4a6a, 0.8);
-    
-    // Center room
-    this.minimapGraphics.fillRect(35, 35, 30, 30);
-    
-    // Connecting corridors
-    this.minimapGraphics.fillStyle(0x3a3a5a, 0.6);
-    this.minimapGraphics.fillRect(50, 25, 4, 10);
-    this.minimapGraphics.fillRect(50, 65, 4, 10);
-    this.minimapGraphics.fillRect(25, 50, 10, 4);
-    this.minimapGraphics.fillRect(65, 50, 10, 4);
-    
-    // Player indicator
-    this.minimapGraphics.fillStyle(0x4a90d9, 1);
-    this.minimapGraphics.fillCircle(50, 50, 4);
-  }
-
-  /**
    * Update loop
    */
-  update(_time: number, _delta: number): void {
-    // Could add pulsing effects or animations here
+  update(time: number, delta: number): void {
+    // Update minimap
+    if (this.minimapSystem) {
+      this.minimapSystem.update(time, delta);
+    }
   }
 }

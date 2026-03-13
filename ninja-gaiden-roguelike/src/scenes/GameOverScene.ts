@@ -295,9 +295,11 @@ export class GameOverScene extends Phaser.Scene {
    * Restart the game
    */
   private restartGame(): void {
-    this.cameras.main.fadeOut(300, 0, 0, 0);
-    this.cameras.main.once('camerafadeoutcomplete', () => {
-      this.scene.start('GameScene', { aiEnabled: false });
+    EventBus.emit('scene:transition', {
+      to: 'GameScene',
+      data: { aiEnabled: false },
+      effect: 'fade',
+      duration: 300,
     });
   }
 
@@ -305,9 +307,10 @@ export class GameOverScene extends Phaser.Scene {
    * Return to main menu
    */
   private returnToMenu(): void {
-    this.cameras.main.fadeOut(300, 0, 0, 0);
-    this.cameras.main.once('camerafadeoutcomplete', () => {
-      this.scene.start('MenuScene');
+    EventBus.emit('scene:transition', {
+      to: 'MenuScene',
+      effect: 'fade',
+      duration: 300,
     });
   }
 }

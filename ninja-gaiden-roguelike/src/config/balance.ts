@@ -213,7 +213,7 @@ export const ENEMY_STATS: Record<EnemyType, {
   [EnemyType.ASSASSIN]: {
     health: 35,
     damage: 30,
-    speed: 150,
+    speed: 180,  // Fast - nearly as fast as player
     xpValue: 50,
     scoreValue: 200,
     attackRange: 35,
