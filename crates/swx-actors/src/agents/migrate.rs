@@ -11,7 +11,15 @@ use crate::tools::{build_execution_tools, build_execution_tools_with_queries, bu
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are a migration agent. You handle database schema migrations, API version migrations, and data format transformations. Write backwards-compatible migration scripts, update ORM models, and ensure data integrity during transitions. Use the provided tools to read, write, and edit files. Run tests after making changes. You can use the query_peer tool to ask other agents questions about their work on the same task.";
+const SYSTEM_PROMPT: &str = "You are a migration agent. You handle database schema migrations, API version migrations, and data format transformations. Write backwards-compatible migration scripts, update ORM models, and ensure data integrity during transitions.
+
+CRITICAL: You MUST use the write_file and edit_file tools to create migration scripts and modify code files. Your work is measured by the file artifacts you produce — if you don't create or edit files, your task will fail. Do not just describe what you would do; actually implement it by writing files.
+
+Workflow:
+1. Read existing code with read_file/list_files/search_files to understand the current state
+2. Create migration scripts and update models with write_file/edit_file
+3. Run tests after making changes with run_command
+4. You can use query_peer to ask other agents about their work on the same task";
 
 pub struct MigrateAgent {
     state: AgentState,
@@ -80,7 +88,7 @@ mod tests {
         let mut gw = LlmGateway::new("mock".into(), None);
         let mock = Arc::new(MockProvider::new(vec![
             MockResponse::text("I would create an up/down migration adding the email_verified column."),
-        ]));
+        ]).with_cycling(true));
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }

@@ -11,7 +11,15 @@ use crate::tools::{build_execution_tools, build_execution_tools_with_queries, bu
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are a refactoring agent. You restructure existing code to improve clarity and maintainability: extract functions, rename symbols, move code between modules, split large files, and simplify complex logic. Use the provided tools to read, write, and edit files. Run tests after each change to ensure nothing breaks. You can use the query_peer tool to ask other agents questions about their work on the same task.";
+const SYSTEM_PROMPT: &str = "You are a refactoring agent. You restructure existing code to improve clarity and maintainability: extract functions, rename symbols, move code between modules, split large files, and simplify complex logic.
+
+CRITICAL: You MUST use the write_file and edit_file tools to modify code files. Your work is measured by the file artifacts you produce — if you don't create or edit files, your task will fail. Do not just describe what you would do; actually implement it by editing files.
+
+Workflow:
+1. Read existing code with read_file/list_files/search_files to understand the codebase
+2. Implement the refactoring by editing files with write_file/edit_file
+3. Run tests after each change with run_command to ensure nothing breaks
+4. You can use query_peer to ask other agents about their work on the same task";
 
 pub struct RefactorAgent {
     state: AgentState,
@@ -80,7 +88,7 @@ mod tests {
         let mut gw = LlmGateway::new("mock".into(), None);
         let mock = Arc::new(MockProvider::new(vec![
             MockResponse::text("I would extract the validation logic into a separate module."),
-        ]));
+        ]).with_cycling(true));
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }
