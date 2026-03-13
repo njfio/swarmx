@@ -867,6 +867,7 @@ impl Conductor {
                 pending: assurance_agents.clone(),
             });
             for agent_id in &assurance_agents {
+                self.emit_state_change(task.id, Some(*agent_id), "reviewing", Some(format!("{} started review", agent_id))).await;
                 let review_msg = Message::new(
                     AgentId::Conductor,
                     *agent_id,
@@ -1117,6 +1118,13 @@ impl Conductor {
     /// Handle Feedback messages — forward to Resolver.
     async fn handle_feedback(&mut self, msg: &Message) {
         info!(from = %msg.from, task = %msg.task_ref, "feedback received, routing to resolver");
+        // Emit event so assurance agent feedback is visible in the dashboard
+        let detail = match &msg.payload {
+            MessagePayload::Feedback(fb) => Some(format!("{} sent feedback: {}", msg.from, truncate_output(&fb.description, 200))),
+            _ => Some(format!("{} sent feedback", msg.from)),
+        };
+        self.emit_state_change(msg.task_ref, Some(msg.from), "feedback", detail).await;
+
         let resolver_msg = Message::new(
             msg.from,
             AgentId::Resolver,
@@ -1130,6 +1138,8 @@ impl Conductor {
     /// Handle approval from an assurance agent. When all pending agents have approved,
     /// advance through Gate 5.
     async fn handle_assurance_approved(&mut self, task_id: TaskId, agent_id: AgentId) {
+        self.emit_state_change(task_id, Some(agent_id), "review_approved", Some(format!("{} approved", agent_id))).await;
+
         let all_done = if let Some(state) = self.assurance_state.get_mut(&task_id) {
             state.pending.remove(&agent_id);
             state.pending.is_empty()
@@ -1147,6 +1157,8 @@ impl Conductor {
 
     /// Handle review parse error from an assurance agent.
     async fn handle_assurance_error(&mut self, task_id: TaskId, agent_id: AgentId) {
+        self.emit_state_change(task_id, Some(agent_id), "review_error", Some(format!("{} review parse error", agent_id))).await;
+
         if let Some(state) = self.assurance_state.get_mut(&task_id) {
             state.pending.remove(&agent_id);
         }

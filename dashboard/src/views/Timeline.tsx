@@ -22,6 +22,9 @@ const STATE_STYLES: Record<string, { bg: string; label: string }> = {
   amending:               { bg: 'bg-yellow-600',  label: 'Amending' },
   arbiter_hold:           { bg: 'bg-red-400',     label: 'Held' },
   gate3_failed:           { bg: 'bg-red-500',     label: 'Gate 3 Fail' },
+  reviewing:              { bg: 'bg-violet-500',  label: 'Reviewing' },
+  review_approved:        { bg: 'bg-emerald-400', label: 'Review OK' },
+  review_error:           { bg: 'bg-red-400',     label: 'Review Err' },
 };
 
 const KIND_COLORS: Record<string, string> = {
