@@ -90,7 +90,7 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
         <div className="space-y-1">
           <Label text="Description" />
           <Pre text={payload.description as string} />
-          {payload.worktree_path && (
+          {!!payload.worktree_path && (
             <>
               <Label text="Worktree" />
               <span className="text-cyan-300 font-mono text-xs">{payload.worktree_path as string}</span>
@@ -130,7 +130,7 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
               </ul>
             </>
           )}
-          {payload.verification_report && (
+          {!!payload.verification_report && (
             <>
               <Label text="Verification Report" />
               <Pre text={JSON.stringify(payload.verification_report, null, 2)} />
@@ -150,13 +150,13 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
           </div>
           <Label text="Description" />
           <Pre text={payload.description as string} />
-          {payload.evidence && (
+          {!!payload.evidence && (
             <>
               <Label text="Evidence" />
               <Pre text={payload.evidence as string} />
             </>
           )}
-          {payload.recommendation && (
+          {!!payload.recommendation && (
             <>
               <Label text="Recommendation" />
               <Pre text={payload.recommendation as string} />
@@ -209,7 +209,7 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
             <Label text="State" />
             <span className="text-zinc-300 text-xs">{payload.state as string}</span>
           </div>
-          {payload.detail && <Pre text={payload.detail as string} />}
+          {!!payload.detail && <Pre text={payload.detail as string} />}
         </div>
       );
 
@@ -218,7 +218,7 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
         <div className="space-y-1">
           <Label text="Reason" />
           <Pre text={payload.reason as string} />
-          {payload.context && (
+          {!!payload.context && (
             <>
               <Label text="Context" />
               <Pre text={payload.context as string} />
@@ -260,7 +260,7 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
             <span className="text-zinc-500">Skill: <span className="text-indigo-400">{payload.skill_id as string}</span></span>
             <span className="text-zinc-500">Result: <span className={payload.success ? 'text-green-400' : 'text-red-400'}>{payload.success ? 'success' : 'failed'}</span></span>
           </div>
-          {payload.output && <Pre text={payload.output as string} />}
+          {!!payload.output && <Pre text={payload.output as string} />}
         </div>
       );
 
@@ -397,11 +397,11 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
 export function Timeline({ taskId }: { taskId?: string | null }) {
   const allEvents = useEventStore((s) => s.events);
   const events = taskId ? allEvents.filter((e) => e.task_id === taskId) : allEvents;
-  // Track expanded row by unique index (not task_id, since multiple events share the same task)
-  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
+  // Track expanded row by stable event key (not index, which shifts as new events arrive)
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
-  const toggleExpand = useCallback((index: number) => {
-    setExpandedIndex((prev) => (prev === index ? null : index));
+  const toggleExpand = useCallback((key: string) => {
+    setExpandedKey((prev) => (prev === key ? null : key));
   }, []);
 
   if (events.length === 0) {
@@ -425,12 +425,14 @@ export function Timeline({ taskId }: { taskId?: string | null }) {
         {reversed.map((event: SseEvent, i: number) => {
           const style = getStyle(event.state);
           const desc = describeEvent(event);
-          const isExpanded = expandedIndex === i;
+          // Use original (non-reversed) index for stable identity across re-renders
+          const stableKey = `${event.timestamp}-${event.task_id}-${event.state}`;
+          const isExpanded = expandedKey === stableKey;
 
           return (
-            <div key={`${event.timestamp}-${event.task_id}-${event.state}-${i}`}>
+            <div key={stableKey + `-${i}`}>
               <div
-                onClick={() => toggleExpand(i)}
+                onClick={() => toggleExpand(stableKey)}
                 className={`flex items-start gap-2 py-1.5 px-2 text-sm border-b border-zinc-800/50 cursor-pointer rounded transition-colors ${
                   isExpanded ? 'bg-zinc-800/60' : 'hover:bg-zinc-800/30'
                 }`}
