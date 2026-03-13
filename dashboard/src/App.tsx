@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { TopBar } from './components/TopBar';
+import { ArbiterBanner } from './components/ArbiterBanner';
 import { Sidebar } from './components/Sidebar';
 import { TaskDetail } from './views/TaskDetail';
 import { AgentView } from './views/AgentView';
@@ -34,6 +35,7 @@ function App() {
   return (
     <div className="h-screen flex flex-col bg-zinc-950 text-zinc-100">
       <TopBar />
+      <ArbiterBanner onSelectTask={setSelectedTask} />
       <div className="flex flex-1 overflow-hidden">
         <Sidebar selectedTask={selectedTask} onSelectTask={setSelectedTask} />
 

@@ -7,15 +7,34 @@ interface TaskDetailProps {
 }
 
 function parseState(state: string): string {
+  // Handle both old JSON format and new clean string format
   try {
     const parsed = JSON.parse(state);
     if (typeof parsed === 'string') return parsed;
-    if (typeof parsed === 'object') return Object.keys(parsed)[0];
-  } catch { /* ignore */ }
+    if (typeof parsed === 'object') {
+      // Old format: {"status": "arbiter_hold", ...}
+      if (parsed.status) return parsed.status;
+      return Object.keys(parsed)[0];
+    }
+  } catch { /* already a clean string */ }
   return state;
 }
 
 const STATE_COLORS: Record<string, string> = {
+  created:      'bg-zinc-500',
+  assigned:     'bg-blue-500',
+  in_progress:  'bg-amber-500',
+  in_review:    'bg-purple-500',
+  approved:     'bg-emerald-500',
+  merged:       'bg-green-500',
+  verified:     'bg-green-400',
+  closed:       'bg-zinc-600',
+  cancelled:    'bg-red-500',
+  blocked:      'bg-orange-500',
+  amending:     'bg-yellow-500',
+  arbiter_hold: 'bg-red-600',
+  reverting:    'bg-orange-600',
+  // Legacy PascalCase keys for backwards compatibility
   Created:     'bg-zinc-500',
   Assigned:    'bg-blue-500',
   InProgress:  'bg-amber-500',
@@ -90,12 +109,13 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   }
 
   const stateLabel = parseState(task.state);
-  const stateColor = STATE_COLORS[stateLabel] ?? 'bg-zinc-500';
-  const isTerminal = stateLabel === 'Closed' || stateLabel === 'Cancelled';
-  const isPaused = stateLabel === 'Blocked';
-  const isHeld = stateLabel === 'ArbiterHold';
-  const isActive = ['InProgress', 'Assigned', 'Amending'].includes(stateLabel);
-  const isInReview = stateLabel === 'InReview';
+  const stateLower = stateLabel.toLowerCase();
+  const stateColor = STATE_COLORS[stateLabel] ?? STATE_COLORS[stateLower] ?? 'bg-zinc-500';
+  const isTerminal = ['closed', 'cancelled'].includes(stateLower);
+  const isPaused = stateLower === 'blocked';
+  const isHeld = stateLower === 'arbiter_hold' || stateLabel === 'ArbiterHold';
+  const isActive = ['in_progress', 'assigned', 'inprogress'].includes(stateLower) || stateLower.startsWith('amending');
+  const isInReview = stateLower === 'in_review' || stateLabel === 'InReview';
   const canPause = isActive;
   const canResume = isPaused || isHeld;
   const canApprove = isInReview;
@@ -118,6 +138,12 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
             </span>
           )}
         </div>
+        {task.state_reason && (
+          <div className="mt-2 p-2 rounded bg-red-950/50 border border-red-800/30">
+            <span className="text-xs font-medium text-red-300">Reason: </span>
+            <span className="text-xs text-red-400">{task.state_reason}</span>
+          </div>
+        )}
         {task.description && (
           <p className="text-sm text-zinc-400 mt-2 leading-relaxed">{task.description}</p>
         )}
