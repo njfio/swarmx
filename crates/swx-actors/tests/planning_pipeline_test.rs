@@ -183,6 +183,8 @@ async fn full_planning_pipeline_flow() {
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
+    let tmp_repo = tempfile::tempdir().unwrap();
+    std::process::Command::new("git").args(["init"]).current_dir(tmp_repo.path()).output().unwrap();
     let mut conductor = Conductor::new(
         conductor_rx,
         event_tx,
@@ -190,6 +192,7 @@ async fn full_planning_pipeline_flow() {
         gateway,
         config,
     );
+    conductor.set_project_root(tmp_repo.path().to_path_buf());
 
     // Register planning agents with their fixed responses
     conductor.register_agent(mailbox::spawn(
@@ -316,6 +319,8 @@ async fn planning_disabled_skips_pipeline() {
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
+    let tmp_repo = tempfile::tempdir().unwrap();
+    std::process::Command::new("git").args(["init"]).current_dir(tmp_repo.path()).output().unwrap();
     let mut conductor = Conductor::new(
         conductor_rx,
         event_tx,
@@ -323,6 +328,7 @@ async fn planning_disabled_skips_pipeline() {
         gateway,
         config,
     );
+    conductor.set_project_root(tmp_repo.path().to_path_buf());
 
     // Register all agents (planning + execution)
     conductor.register_agent(mailbox::spawn(
@@ -444,6 +450,8 @@ async fn sub_tasks_skip_planning_pipeline() {
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
+    let tmp_repo = tempfile::tempdir().unwrap();
+    std::process::Command::new("git").args(["init"]).current_dir(tmp_repo.path()).output().unwrap();
     let mut conductor = Conductor::new(
         conductor_rx,
         event_tx,
@@ -451,6 +459,7 @@ async fn sub_tasks_skip_planning_pipeline() {
         gateway,
         config,
     );
+    conductor.set_project_root(tmp_repo.path().to_path_buf());
 
     // Register all agents (planning + execution)
     conductor.register_agent(mailbox::spawn(
@@ -589,6 +598,8 @@ async fn gate1_failure_escalates() {
     let (event_tx, _event_rx) = broadcast::channel::<Message>(64);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
+    let tmp_repo = tempfile::tempdir().unwrap();
+    std::process::Command::new("git").args(["init"]).current_dir(tmp_repo.path()).output().unwrap();
     let mut conductor = Conductor::new(
         conductor_rx,
         event_tx,
@@ -596,6 +607,7 @@ async fn gate1_failure_escalates() {
         gateway,
         config,
     );
+    conductor.set_project_root(tmp_repo.path().to_path_buf());
 
     // Register planning agents — Spec returns invalid output
     conductor.register_agent(mailbox::spawn(

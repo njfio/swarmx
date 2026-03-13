@@ -38,9 +38,16 @@ async fn task_flows_through_backend_agent() {
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
-    // Create conductor and register agent
+    // Create conductor and register agent, with a temp git repo as project root
     let store = test_store();
+    let tmp_dir = tempfile::tempdir().unwrap();
+    std::process::Command::new("git")
+        .args(["init"])
+        .current_dir(tmp_dir.path())
+        .output()
+        .unwrap();
     let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway.clone(), ConductorConfig::default());
+    conductor.set_project_root(tmp_dir.path().to_path_buf());
     let backend = BackendAgent::new(gateway);
     let agent_handle = mailbox::spawn(Box::new(backend), outbox_tx);
     conductor.register_agent(agent_handle);
