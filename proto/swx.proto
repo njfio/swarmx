@@ -66,6 +66,8 @@ message TaskResponse {
   uint64 tokens_used = 6;
   string created_at = 7;
   string updated_at = 8;
+  // Reason for arbiter_hold, blocked, or escalated states
+  optional string state_reason = 9;
 }
 
 message TaskEvent {

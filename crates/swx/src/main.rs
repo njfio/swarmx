@@ -50,7 +50,7 @@ enum Commands {
         #[command(subcommand)]
         action: InterveneAction,
     },
-    /// Veto or lift veto on a task
+    /// Manage arbiter holds — pause/resume tasks for human review
     Veto {
         #[command(subcommand)]
         action: VetoAction,
@@ -153,14 +153,14 @@ enum InterveneAction {
 
 #[derive(Subcommand)]
 enum VetoAction {
-    /// Halt a task (ArbiterHold)
+    /// Put a task on arbiter hold (pause for human review)
     Hold {
         task_id: String,
         /// Reason for veto
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Lift a veto
+    /// Resume a task from arbiter_hold (re-dispatches to agent)
     Lift { task_id: String },
 }
 
