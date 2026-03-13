@@ -62,13 +62,36 @@ const SVG_STATE_FILLS: Record<string, string> = {
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
+// Map from API snake_case state labels to PascalCase used by UI constants.
+const API_TO_UI_STATE: Record<string, string> = {
+  created: 'Created',
+  assigned: 'Assigned',
+  in_progress: 'InProgress',
+  in_review: 'InReview',
+  approved: 'Approved',
+  merged: 'Merged',
+  verified: 'Verified',
+  closed: 'Closed',
+  cancelled: 'Cancelled',
+  blocked: 'Blocked',
+  amending: 'Amending',
+  arbiter_hold: 'ArbiterHold',
+  escalated: 'Blocked', // map to Blocked column
+  reverting: 'InProgress', // map to InProgress column
+};
+
 function stateLabel(state: string): string {
   try {
     const parsed = JSON.parse(state);
-    if (typeof parsed === 'string') return parsed;
-    if (typeof parsed === 'object') return Object.keys(parsed)[0];
+    if (typeof parsed === 'string') return API_TO_UI_STATE[parsed] || parsed;
+    if (typeof parsed === 'object') {
+      const key = Object.keys(parsed)[0];
+      return API_TO_UI_STATE[key] || key;
+    }
   } catch { /* ignore */ }
-  return state;
+  // Handle "amending_N" variants
+  if (state.startsWith('amending_')) return 'Amending';
+  return API_TO_UI_STATE[state] || state;
 }
 
 function getColors(state: string) {
