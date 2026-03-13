@@ -17,6 +17,7 @@ export interface Task {
   title: string;
   description: string;
   state: string;
+  state_reason?: string;
   agent: string | null;
   parent_id: string | null;
   tokens_used: number;
