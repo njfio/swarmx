@@ -100,6 +100,8 @@ struct TaskJson {
     title: String,
     description: String,
     state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state_reason: Option<String>,
     agent: Option<String>,
     parent_id: Option<String>,
     tokens_used: u64,
@@ -128,12 +130,22 @@ fn state_label(state: &TaskState) -> String {
     }
 }
 
+fn state_reason(state: &TaskState) -> Option<String> {
+    match state {
+        TaskState::ArbiterHold { reason } => Some(reason.clone()),
+        TaskState::Blocked { reason } => Some(reason.clone()),
+        TaskState::Escalated { reason } => Some(reason.clone()),
+        _ => None,
+    }
+}
+
 fn task_to_json(task: &Task) -> TaskJson {
     TaskJson {
         id: task.id.to_string(),
         title: task.title.clone(),
         description: task.description.clone(),
         state: state_label(&task.state),
+        state_reason: state_reason(&task.state),
         agent: task.agent.map(|a| strip_at(&a.to_string())),
         parent_id: task.parent_id.map(|id| id.to_string()),
         tokens_used: task.tokens_used,
@@ -1534,7 +1546,7 @@ async fn prometheus_metrics(
     let mut by_state: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     if let Ok(tasks) = store.list_tasks(None, None) {
         for task in &tasks {
-            *by_state.entry(format!("{:?}", task.state)).or_default() += 1;
+            *by_state.entry(state_label(&task.state)).or_default() += 1;
         }
     }
     let total_tasks: u64 = by_state.values().sum();

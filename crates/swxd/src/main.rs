@@ -895,16 +895,38 @@ impl SwarmX for SwxService {
     }
 }
 
+fn task_state_display(state: &TaskState) -> (String, Option<String>) {
+    match state {
+        TaskState::ArbiterHold { reason } => ("arbiter_hold".into(), Some(reason.clone())),
+        TaskState::Blocked { reason } => ("blocked".into(), Some(reason.clone())),
+        TaskState::Escalated { reason } => ("escalated".into(), Some(reason.clone())),
+        TaskState::Amending { attempt } => (format!("amending({})", attempt), None),
+        other => {
+            // For simple variants, extract clean name from serde JSON
+            let json = serde_json::to_string(other).unwrap_or_default();
+            // serde produces {"status":"variant_name"} — extract the variant name
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
+                if let Some(s) = v.get("status").and_then(|s| s.as_str()) {
+                    return (s.to_string(), None);
+                }
+            }
+            (json, None)
+        }
+    }
+}
+
 fn task_to_proto(task: &Task) -> pb::TaskResponse {
+    let (state, state_reason) = task_state_display(&task.state);
     pb::TaskResponse {
         id: task.id.to_string(),
         title: task.title.clone(),
         description: task.description.clone(),
-        state: serde_json::to_string(&task.state).unwrap_or_default(),
+        state,
         agent: task.agent.map(|a| a.to_string()),
         tokens_used: task.tokens_used,
         created_at: task.created_at.to_rfc3339(),
         updated_at: task.updated_at.to_rfc3339(),
+        state_reason,
     }
 }
 
