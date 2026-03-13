@@ -58,13 +58,15 @@ impl TaskRouter {
             }
         }
 
-        // Parse: take first whitespace-delimited token, lowercase, match
-        let first_token = full_response
-            .split_whitespace()
-            .next()
-            .unwrap_or("");
+        // Parse agent name from response. LLMs often include reasoning before the answer,
+        // so we try multiple strategies:
+        // 1. Last non-empty line (LLMs typically put the final answer last)
+        // 2. Any line that is just an agent name
+        // 3. Scan all tokens for an @agent mention
+        // 4. First token (original behavior)
+        let parsed = parse_agent_from_response(&full_response);
 
-        match parse_agent_name(first_token) {
+        match parsed {
             Some(id) if available.contains(&id) => {
                 info!(agent = %id, "task routed");
                 id
@@ -75,6 +77,48 @@ impl TaskRouter {
             }
         }
     }
+}
+
+/// Extract an agent name from a potentially verbose LLM response.
+/// Tries multiple strategies to handle both terse ("@frontend") and verbose responses.
+fn parse_agent_from_response(response: &str) -> Option<AgentId> {
+    // Strategy 1: Check the last non-empty line (LLMs often put the answer last)
+    for line in response.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(id) = parse_agent_name(trimmed) {
+            return Some(id);
+        }
+        // Also check if the last line's last word is an agent name
+        if let Some(last_word) = trimmed.split_whitespace().last() {
+            if let Some(id) = parse_agent_name(last_word) {
+                return Some(id);
+            }
+        }
+        break; // Only check the last non-empty line for this strategy
+    }
+
+    // Strategy 2: Find any line that is exactly an agent name
+    for line in response.lines() {
+        let trimmed = line.trim();
+        if let Some(id) = parse_agent_name(trimmed) {
+            return Some(id);
+        }
+    }
+
+    // Strategy 3: Scan all tokens for @agent patterns
+    for token in response.split_whitespace() {
+        // Strip surrounding punctuation/markdown (**, `, commas, periods etc.) but keep @
+        let clean = token
+            .trim_matches(|c: char| (c.is_ascii_punctuation() && c != '@') || c == '`');
+        if let Some(id) = parse_agent_name(clean) {
+            return Some(id);
+        }
+    }
+
+    None
 }
 
 /// Map a lowercase agent name string to an AgentId.
@@ -178,5 +222,54 @@ mod tests {
         assert_eq!(parse_agent_name("a11y"), Some(AgentId::A11y));
         assert_eq!(parse_agent_name("@i18n"), Some(AgentId::I18n));
         assert_eq!(parse_agent_name("nonexistent"), None);
+    }
+
+    #[test]
+    fn parse_verbose_response_last_line() {
+        let response = "Looking at the task, this involves UI work.\n\n@frontend";
+        assert_eq!(parse_agent_from_response(response), Some(AgentId::Frontend));
+    }
+
+    #[test]
+    fn parse_verbose_response_last_word() {
+        let response = "This task should go to @frontend";
+        assert_eq!(parse_agent_from_response(response), Some(AgentId::Frontend));
+    }
+
+    #[test]
+    fn parse_verbose_response_long_explanation() {
+        // Real-world LLM response pattern: long reasoning then the answer
+        let response = r#"Looking at the task description, this is about implementing tile and environment sprite generation methods for a game's graphics system. This involves:
+
+1. Creating procedural pixel art for game tiles
+2. Using Canvas API to generate sprites
+
+This aligns with the **@frontend** agent.
+
+@frontend"#;
+        assert_eq!(parse_agent_from_response(response), Some(AgentId::Frontend));
+    }
+
+    #[test]
+    fn parse_simple_response() {
+        assert_eq!(parse_agent_from_response("frontend"), Some(AgentId::Frontend));
+        assert_eq!(parse_agent_from_response("@backend"), Some(AgentId::Backend));
+    }
+
+    #[test]
+    fn parse_response_with_bold_markdown() {
+        let response = "The best agent is **@api**";
+        assert_eq!(parse_agent_from_response(response), Some(AgentId::Api));
+    }
+
+    #[test]
+    fn parse_response_returns_none_for_gibberish() {
+        assert_eq!(parse_agent_from_response("I think maybe the quantum flux"), None);
+    }
+
+    #[test]
+    fn parse_response_agent_with_trailing_punctuation() {
+        assert_eq!(parse_agent_from_response("Use @data."), Some(AgentId::Data));
+        assert_eq!(parse_agent_from_response("@infra,"), Some(AgentId::Infra));
     }
 }
