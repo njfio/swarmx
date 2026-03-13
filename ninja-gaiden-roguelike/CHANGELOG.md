@@ -2,6 +2,37 @@
 
 All notable changes to the Ninja Gaiden Roguelike project.
 
+## [1.1.0] - 2024-01-16
+
+### Added
+
+#### Documentation
+- **Comprehensive README.md** - Complete rewrite with badges, architecture diagrams, and detailed sections
+- **CONTRIBUTING.md** - Full contribution guidelines including coding standards, workflow, and PR process
+- **CODE_OF_CONDUCT.md** - Community guidelines based on Contributor Covenant
+- **LICENSE** - MIT License file
+- **docs/AI_SYSTEM.md** - Detailed AI learning system documentation covering:
+  - Deep Q-Learning algorithm explanation
+  - State representation (22 features) with feature descriptions
+  - Action space (14 discrete actions) breakdown
+  - Reward function design and rationale
+  - Neural network architecture details
+  - Training process and hyperparameters
+  - Exploration vs exploitation strategy
+  - Model persistence system
+  - Performance metrics and tuning guide
+
+#### Code Documentation
+- Enhanced AIController.ts with comprehensive JSDoc comments
+- Added inline comments explaining algorithm choices
+- Documented state tracking variables and their purposes
+- Added explanations for training timing and persistence logic
+
+### Changed
+- README.md now includes performance targets, browser support, and configuration examples
+- API.md reference updated with better formatting
+- Improved project structure documentation
+
 ## [1.0.0] - 2024-01-15
 
 ### Added

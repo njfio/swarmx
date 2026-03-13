@@ -285,6 +285,7 @@ EXPLORATION_RATE: 1.0,
 
 ## 📚 Documentation
 
+- **[AI System Guide](docs/AI_SYSTEM.md)** - **NEW!** Complete explanation of the reinforcement learning AI
 - **[API Reference](docs/API.md)** - Detailed AI system API
 - **[Architecture](docs/ARCHITECTURE.md)** - System design details
 - **[Implementation](docs/IMPLEMENTATION.md)** - Technical decisions
