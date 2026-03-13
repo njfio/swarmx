@@ -1271,9 +1271,11 @@ async fn events_history(
             let mut data = ev.data;
             // Normalize agent IDs: strip '@' prefix for consistency with /api/agents
             if let Some(obj) = data.as_object_mut() {
-                if let Some(serde_json::Value::String(aid)) = obj.get_mut("agent_id") {
-                    if let Some(stripped) = aid.strip_prefix('@') {
-                        *aid = stripped.to_string();
+                for key in &["agent_id", "to"] {
+                    if let Some(serde_json::Value::String(val)) = obj.get_mut(*key) {
+                        if let Some(stripped) = val.strip_prefix('@') {
+                            *val = stripped.to_string();
+                        }
                     }
                 }
             }
