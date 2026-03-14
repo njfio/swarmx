@@ -1,0 +1,123 @@
+{
+  // ============================================
+  // TypeScript Configuration for Ninja Dungeon RL
+  // ============================================
+  // This configuration targets ES2020 for modern browser support
+  // while enabling DOM APIs needed for game development.
+  
+  "compilerOptions": {
+    // ============================================
+    // Language & Module Options
+    // ============================================
+    // Target ES2020 - supports async/await, optional chaining, nullish coalescing
+    "target": "ES2020",
+    // Use ES modules for tree-shaking and modern module resolution
+    "module": "ES2020",
+    // Node-style module resolution for npm packages
+    "moduleResolution": "node",
+    // Include DOM and ES2020 library types
+    // DOM: Canvas, requestAnimationFrame, localStorage, etc.
+    // DOM.Iterable: for...of loops on NodeList, etc.
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+
+    // ============================================
+    // Output Options
+    // ============================================
+    // Output directory for compiled JavaScript
+    "outDir": "./dist",
+    // Root directory of source files
+    "rootDir": "./src",
+    // Generate declaration files (.d.ts) for type exports
+    "declaration": true,
+    // Generate declaration map files for "Go to Definition" support
+    "declarationMap": true,
+    // Generate source maps for debugging
+    "sourceMap": true,
+    // Actually emit files (set to false for type-checking only)
+    "noEmit": false,
+
+    // ============================================
+    // Type Checking Options
+    // ============================================
+    // Enable all strict type-checking options
+    "strict": true,
+    // Error on unused local variables
+    "noUnusedLocals": true,
+    // Error on unused function parameters
+    "noUnusedParameters": true,
+    // Error when not all code paths return a value
+    "noImplicitReturns": true,
+    // Error on fallthrough cases in switch statements
+    "noFallthroughCasesInSwitch": true,
+    // Disallow unreachable code
+    "allowUnreachableCode": false,
+    // Enable strict handling of optional properties
+    "exactOptionalPropertyTypes": false,
+    // Add 'undefined' to index signature results
+    // Helps catch missing array/object checks
+    "noUncheckedIndexedAccess": true,
+
+    // ============================================
+    // Module Interop Options
+    // ============================================
+    // Allow default imports from CommonJS modules
+    // e.g., import Phaser from 'phaser' (instead of import * as Phaser)
+    "esModuleInterop": true,
+    // Allow synthetic default imports (compatibility with esModuleInterop)
+    "allowSyntheticDefaultImports": true,
+    // Skip type checking of declaration files for faster compilation
+    "skipLibCheck": true,
+    // Ensure consistent file casing (important for case-sensitive filesystems)
+    "forceConsistentCasingInFileNames": true,
+    // Allow importing JSON files as modules
+    "resolveJsonModule": true,
+    // Treat each file as a separate module (required for some bundlers)
+    "isolatedModules": true,
+
+    // ============================================
+    // Path Aliases
+    // ============================================
+    // These aliases mirror webpack.config.js resolve.alias for consistency
+    // Usage: import { generateDungeon } from '@dungeon/generator'
+    //        import { DQNAgent } from '@ai/agent'
+    //        import { TILE_SIZE } from '@core/config'
+    //        import { GameSession } from '@types/index'
+    "baseUrl": ".",
+    "paths": {
+      // Core game systems - config, events, save manager
+      "@core/*": ["src/core/*"],
+      // Dungeon generation algorithms
+      "@dungeon/*": ["src/dungeon/*"],
+      // Player and enemy entities
+      "@entities/*": ["src/entities/*"],
+      // AI agent and neural network
+      "@ai/*": ["src/ai/*"],
+      // Phaser.js scenes
+      "@scenes/*": ["src/scenes/*"],
+      // Sprite and audio assets
+      "@assets/*": ["src/assets/*"],
+      // UI components (HUD, menus)
+      "@ui/*": ["src/ui/*"],
+      // Utility functions
+      "@utils/*": ["src/utils/*"],
+      // Shared type definitions
+      "@types/*": ["src/types/*"]
+    }
+  },
+
+  // ============================================
+  // Include/Exclude Patterns
+  // ============================================
+  // Only compile TypeScript files in src directory
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx"
+  ],
+  // Exclude node_modules, build output, and test files
+  "exclude": [
+    "node_modules",
+    "dist",
+    "**/*.test.ts",
+    "**/*.spec.ts"
+  ]
+}

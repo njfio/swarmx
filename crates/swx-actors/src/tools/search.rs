@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use regex::Regex;
 
 use super::sandbox::Sandbox;
-use super::{Tool, path_is_ignored, truncate_output};
+use super::{Tool, path_is_ignored};
 
 pub struct SearchFilesTool {
     sandbox: Arc<Sandbox>,
@@ -127,7 +127,7 @@ impl Tool for SearchFilesTool {
         if matches.is_empty() {
             Ok("No matches found.".to_string())
         } else {
-            Ok(truncate_output(matches.join("\n")))
+            Ok(matches.join("\n"))
         }
     }
 }

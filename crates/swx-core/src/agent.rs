@@ -38,6 +38,8 @@ pub enum AgentId {
     ScaffoldEvolver,
     MemoryConsolidator,
     SolutionTree,
+    // Internal (no actor, used for budget tracking only)
+    Summarizer,
 }
 
 impl fmt::Display for AgentId {
@@ -70,6 +72,7 @@ impl fmt::Display for AgentId {
             AgentId::ScaffoldEvolver => "scaffold_evolver",
             AgentId::MemoryConsolidator => "memory_consolidator",
             AgentId::SolutionTree => "solution_tree",
+            AgentId::Summarizer => "summarizer",
         };
         write!(f, "@{}", name)
     }
@@ -109,6 +112,7 @@ impl std::str::FromStr for AgentId {
             "scaffold_evolver" => Ok(AgentId::ScaffoldEvolver),
             "memory_consolidator" => Ok(AgentId::MemoryConsolidator),
             "solution_tree" => Ok(AgentId::SolutionTree),
+            "summarizer" => Ok(AgentId::Summarizer),
             _ => Err(format!("unknown agent: {}", name)),
         }
     }
@@ -150,7 +154,7 @@ impl AgentId {
             Self::Merger | Self::Resolver => AgentPool::Delivery,
             Self::Reflection | Self::SkillEvolver
             | Self::ScaffoldEvolver | Self::MemoryConsolidator
-            | Self::SolutionTree => AgentPool::Evolve,
+            | Self::SolutionTree | Self::Summarizer => AgentPool::Evolve,
         }
     }
 }
