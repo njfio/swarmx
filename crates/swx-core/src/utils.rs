@@ -86,12 +86,20 @@ pub fn format_duration(seconds: u64) -> String {
 /// - Number and unit separated by single space
 /// - No trailing spaces
 ///
+/// # Binary Prefixes
+///
+/// Uses 1024-based (binary) prefixes:
+/// - 1 KB = 1,024 bytes
+/// - 1 MB = 1,048,576 bytes (1024²)
+/// - 1 GB = 1,073,741,824 bytes (1024³)
+/// - And so on...
+///
 /// # Special Cases
 ///
 /// - If `bytes` is 0, returns "0 B"
 /// - Single byte returns "1 B" (no decimal)
 /// - Exact powers of 1024 return whole decimal (e.g., 1024 → "1.0 KB")
-/// - Handles `u64::MAX` without overflow or panics (~16.0 EB range)
+/// - Handles `u64::MAX` without overflow or panics (~16.0 PB range)
 /// - Values that would round to 1024.0 in current unit stay in that unit
 ///
 /// # Examples
@@ -118,15 +126,6 @@ pub fn format_duration(seconds: u64) -> String {
 /// // Large values
 /// assert_eq!(format_bytes(1125899906842624), "1.0 PB");
 /// ```
-///
-/// # Binary vs Decimal Units
-///
-/// This function uses binary prefixes (1024-based) following computer science
-/// conventions:
-/// - 1 KB = 1,024 bytes
-/// - 1 MB = 1,048,576 bytes (1024²)
-/// - 1 GB = 1,073,741,824 bytes (1024³)
-/// - And so on...
 ///
 /// # Performance
 ///
@@ -275,7 +274,8 @@ mod tests {
         let _ = format_duration(u64::MAX - 1);
     }
 
-    // format_bytes tests
+    // Tests for format_bytes function
+
     #[test]
     fn test_zero_bytes() {
         assert_eq!(format_bytes(0), "0 B");
@@ -498,5 +498,92 @@ mod tests {
                 assert_eq!(after_decimal.len(), 1, "Expected exactly 1 decimal digit in '{}'", result);
             }
         }
+    }
+
+    #[test]
+    fn test_edge_case_powers_of_1024() {
+        // Test exact powers of 1024
+        assert_eq!(format_bytes(1), "1 B");
+        assert_eq!(format_bytes(1024), "1.0 KB"); // 1024^1
+        assert_eq!(format_bytes(1048576), "1.0 MB"); // 1024^2
+        assert_eq!(format_bytes(1073741824), "1.0 GB"); // 1024^3
+        assert_eq!(format_bytes(1099511627776), "1.0 TB"); // 1024^4
+        assert_eq!(format_bytes(1125899906842624), "1.0 PB"); // 1024^5
+    }
+
+    #[test]
+    fn test_formatting_consistency() {
+        let result = format_bytes(1536);
+        // Verify single space between number and unit
+        assert!(result.contains("1.5 KB"));
+        assert!(!result.contains("  ")); // No double spaces
+        assert!(!result.contains("1.5KB")); // Space required
+        assert!(!result.ends_with(' ')); // No trailing space
+        assert!(!result.starts_with(' ')); // No leading space
+    }
+
+    #[test]
+    fn test_bytes_vs_larger_units_boundary() {
+        // Ensure proper handling at the bytes/KB boundary
+        for i in 1020..=1028 {
+            let result = format_bytes(i);
+            if i < 1024 {
+                assert!(result.ends_with(" B"), "Value {} should be in bytes: {}", i, result);
+                assert!(!result.contains('.'), "Value {} should not have decimal: {}", i, result);
+            } else {
+                assert!(result.ends_with(" KB"), "Value {} should be in KB: {}", i, result);
+                assert!(result.contains('.'), "Value {} should have decimal: {}", i, result);
+            }
+        }
+    }
+
+    #[test]
+    fn test_edge_case_at_1024_boundaries() {
+        // Test edge cases at 1024 boundaries for all units
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KB");
+        
+        assert_eq!(format_bytes(1048575), "1024.0 KB");
+        assert_eq!(format_bytes(1048576), "1.0 MB");
+        
+        assert_eq!(format_bytes(1073741823), "1024.0 MB");
+        assert_eq!(format_bytes(1073741824), "1.0 GB");
+        
+        assert_eq!(format_bytes(1099511627775), "1024.0 GB");
+        assert_eq!(format_bytes(1099511627776), "1.0 TB");
+        
+        assert_eq!(format_bytes(1125899906842623), "1024.0 TB");
+        assert_eq!(format_bytes(1125899906842624), "1.0 PB");
+    }
+
+    #[test]
+    fn test_specific_fractional_values() {
+        // Test specific fractional values
+        assert_eq!(format_bytes(1024 * 3 / 2), "1.5 KB"); // 1536
+        assert_eq!(format_bytes(1048576 * 3 / 2), "1.5 MB"); // 1572864
+        assert_eq!(format_bytes(1073741824 * 3 / 2), "1.5 GB"); // 1610612736
+        assert_eq!(format_bytes(1099511627776 * 3 / 2), "1.5 TB"); // 1649267441664
+        assert_eq!(format_bytes(1125899906842624 * 3 / 2), "1.5 PB"); // 1688849860263936
+    }
+
+    #[test]
+    fn test_edge_case_zero_and_minimal_values() {
+        // Test edge cases around zero and minimal values
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1), "1 B");
+        assert_eq!(format_bytes(2), "2 B");
+        assert_eq!(format_bytes(511), "511 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(513), "513 B");
+    }
+
+    #[test]
+    fn test_edge_case_maximum_values_per_unit() {
+        // Test maximum values that still display in each unit before promoting
+        assert_eq!(format_bytes(1023), "1023 B"); // Max bytes
+        assert_eq!(format_bytes(1048575), "1024.0 KB"); // Max KB (1048576 - 1)
+        assert_eq!(format_bytes(1073741823), "1024.0 MB"); // Max MB (1073741824 - 1)
+        assert_eq!(format_bytes(1099511627775), "1024.0 GB"); // Max GB (1099511627776 - 1)
+        assert_eq!(format_bytes(1125899906842623), "1024.0 TB"); // Max TB (1125899906842624 - 1)
     }
 }
