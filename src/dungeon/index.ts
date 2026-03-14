@@ -72,3 +72,48 @@ export {
   ValidationMetrics,
   ValidationConfig
 } from './validation';
+
+export {
+  EdgeCaseType,
+  EdgeCaseError,
+  EdgeCaseResult,
+  AIStuckDetector,
+  PerformanceConfig,
+  createAIStuckDetector,
+  updateAIStuckDetector,
+  resetAIStuckDetector,
+  forceCarvePath,
+  handleUnreachableExit,
+  validateBossRoomAccess,
+  findSafeRespawnPosition,
+  handlePlayerFall,
+  resolveEnemyOverlap,
+  handleCorruptedSave,
+  createPerformanceConfig,
+  adjustPerformanceSettings,
+  getRecommendedDungeonSize,
+  validateAllEdgeCases
+} from './edge-cases';
+
+export {
+  validateRuleset,
+  validateCritical,
+  getValidationReport,
+  formatRulesetJSON,
+  RuleSeverity,
+  RuleResult,
+  RulesetResult
+} from './validation-rules';
+
+export {
+  benchmarkFloodFill,
+  benchmarkValidation,
+  benchmarkGenerationPipeline,
+  testReachabilityAcrossSeeds,
+  stressTest,
+  runFullBenchmarkSuite,
+  demoValidation,
+  BenchmarkResult,
+  BenchmarkSuite,
+  ReachabilityTestResult
+} from './validation-benchmark';
