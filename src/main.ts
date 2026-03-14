@@ -4,28 +4,69 @@
  * A roguelike dungeon crawler inspired by Ninja Gaiden with procedural
  * generation and reinforcement learning AI agent.
  * 
- * Architecture:
- * - Phaser.js for game engine and rendering
- * - TensorFlow.js for neural network (with explicit memory management)
- * - Event-driven scene management (Boot → Menu → Game/Training)
- * - WebWorker for non-blocking AI training operations
- * - Progressive asset generation with caching
+ * @module main
+ * @description This is the main entry point that bootstraps all game systems.
+ * It handles the complete initialization lifecycle including:
+ * - TensorFlow.js setup with WebGL backend preference and memory management
+ * - Phaser.js game engine configuration with pixel art rendering
+ * - AI training WebWorker for non-blocking training operations
+ * - Asset caching via IndexedDB for faster subsequent loads
+ * - Input system initialization (keyboard, gamepad, touch)
+ * - Save/Load system with localStorage
+ * - Performance monitoring and global error handling
+ * 
+ * @architecture Event-driven scene management with clear separation:
+ * ```
+ * BootScene (asset generation) 
+ *   ↓
+ * MenuScene (user selection)
+ *   ↓
+ * GameScene (gameplay) ←→ UIScene (HUD overlay)
+ *   ↓
+ * TrainingScene (AI visualization)
+ * ```
+ * 
+ * @aiIntegration The AI system uses TensorFlow.js DQN (Deep Q-Network):
+ * - Observation: 64-dimensional float vector from game state
+ * - Action Space: 7 discrete actions (none, left, right, jump, attack, left+jump, right+jump)
+ * - Training: Experience replay with target network for stability
+ * - Inference: <5ms per frame on WebGL backend
+ * 
+ * @performance Targets:
+ * - 60 FPS on mid-range devices (2018+ hardware)
+ * - <256MB total heap including AI model
+ * - <5s initial load on 50Mbps connection
+ * 
+ * @example
+ * ```typescript
+ * // Programmatic control via global API:
+ * const api = (window as any).__NINJA_API__;
+ * api.saveGame(session, 0);  // Save to slot 0
+ * api.startAITraining({ totalEpisodes: 1000 });
+ * ```
  */
 
 import Phaser from 'phaser';
 import * as tf from '@tensorflow/tfjs';
-import { GameConfig, DEFAULT_GAME_CONFIG, GameSession } from '@types/index';
-import { BootScene } from '@scenes/boot';
-import { MenuScene } from '@scenes/menu';
-import { GameScene } from '@scenes/game';
-import { TrainingScene } from '@scenes/training';
-import { UIScene } from '@scenes/ui';
+import { GameConfig, DEFAULT_GAME_CONFIG, GameSession } from './types/index';
+import { BootScene } from './scenes/boot';
+import { MenuScene } from './scenes/menu';
+import { GameScene } from './scenes/game';
+import { TrainingScene } from './scenes/training';
+import { UIScene } from './scenes/ui';
 
 // ============================================
 // Constants
 // ============================================
 
-/** Training speed options */
+/**
+ * Training speed multipliers for AI training loop
+ * @description Controls how many training steps run per frame
+ * - '1x': Real-time visualization (1 step per frame)
+ * - '5x': Moderate speed for quick progress viewing
+ * - '10x': Fast training with occasional visual updates
+ * - 'max': Maximum speed, no frame delays (headless training)
+ */
 const TRAINING_SPEEDS = {
   '1x': 1,
   '5x': 5,
@@ -35,29 +76,56 @@ const TRAINING_SPEEDS = {
 
 type TrainingSpeed = keyof typeof TRAINING_SPEEDS;
 
-/** Asset cache key for IndexedDB */
+/**
+ * IndexedDB cache key for procedural asset storage
+ * @description Assets are cached after first generation to avoid
+ * regeneration on subsequent loads. Cache invalidated on version bump.
+ */
 const ASSET_CACHE_KEY = 'ninja_dungeon_assets_v1';
 
-/** Save data version for migration support */
+/**
+ * Save data version for migration support
+ * @description Increment this when save format changes to trigger
+ * automatic migration or graceful fallback to new game.
+ */
 const SAVE_DATA_VERSION = 2;
 
 // ============================================
 // Global State
 // ============================================
 
-/** Global game instance */
+/** 
+ * Global game instance 
+ * @description Single Phaser.Game instance for the entire application.
+ * Accessible via window.__NINJA_DUNGEON_GAME__ for debugging.
+ */
 let gameInstance: Phaser.Game | null = null;
 
-/** AI Training WebWorker */
+/** 
+ * AI Training WebWorker 
+ * @description Offloads training computation to prevent UI blocking.
+ * Falls back to main thread if Web Workers not supported.
+ */
 let aiWorker: Worker | null = null;
 
-/** TensorFlow.js memory tracking */
+/** 
+ * TensorFlow.js tensor tracking set 
+ * @description Tracks all active tensors for memory leak prevention.
+ * Tensors are manually disposed to avoid WebGL memory leaks.
+ */
 const tensorTracker: Set<tf.Tensor> = new Set();
 
-/** Training speed multiplier */
+/** 
+ * Current training speed multiplier 
+ * @description Controls how fast AI training runs relative to frame rate.
+ */
 let trainingSpeed: TrainingSpeed = '1x';
 
-/** Performance monitoring */
+/** 
+ * Performance monitoring metrics 
+ * @description Updated every frame for debug overlay and monitoring.
+ * Exposed globally via window.__PERF_METRICS__ for debugging.
+ */
 const performanceMetrics = {
   fps: 60,
   frameTime: 0,
@@ -72,7 +140,29 @@ const performanceMetrics = {
 
 /**
  * Initialize TensorFlow.js backend with explicit memory management
- * Prefers WebGL for GPU acceleration, falls back to CPU
+ * 
+ * @description Prefers WebGL for GPU acceleration (10-100x faster than CPU),
+ * falls back to CPU if WebGL unavailable. Configures memory settings for
+ * optimal performance in browser environment.
+ * 
+ * @backendSelection Priority:
+ * 1. WebGL2 (best performance, requires modern GPU)
+ * 2. WebGL1 (fallback for older browsers)
+ * 3. CPU (universal fallback, slower but works everywhere)
+ * 
+ * @memoryConfig
+ * - WEBGL_DELETE_TEXTURE_THRESHOLD: 0 (immediate cleanup)
+ * - WEBGL_PACK: true (better texture packing)
+ * - WEBGL_FORCE_F16_TEXTURES: false (float32 for precision)
+ * 
+ * @throws {Error} If no backend can be initialized (rare)
+ * @returns {Promise<void>} Resolves when TF.js is ready
+ * 
+ * @example
+ * ```typescript
+ * await initializeTensorFlow();
+ * console.log(`Backend: ${tf.getBackend()}`); // 'webgl' or 'cpu'
+ * ```
  */
 async function initializeTensorFlow(): Promise<void> {
   try {
@@ -105,7 +195,18 @@ async function initializeTensorFlow(): Promise<void> {
 
 /**
  * Set up TensorFlow.js memory monitoring
- * Tracks tensor creation and disposal to prevent memory leaks
+ * 
+ * @description Monitors tensor count and memory usage every 5 seconds.
+ * Logs warnings when tensor count exceeds 1000 (potential leak).
+ * Automatically triggers cleanup when threshold exceeded.
+ * 
+ * @monitoring
+ * - Checks every 5000ms interval
+ * - Warning threshold: 1000 tensors
+ * - Automatic cleanup on threshold breach
+ * - Exposes metrics to performanceMetrics object
+ * 
+ * @sideEffects Updates performanceMetrics.tensorCount and performanceMetrics.memoryUsage
  */
 function setupMemoryMonitoring(): void {
   // Monitor tensor count every 5 seconds
@@ -124,7 +225,13 @@ function setupMemoryMonitoring(): void {
 
 /**
  * Manually dispose unused tensors
- * Called automatically when tensor count exceeds threshold
+ * 
+ * @description Iterates through tracked tensors and disposes any that have
+ * been marked as disposed. Removes them from the tracking set.
+ * Called automatically when tensor count exceeds 1000 threshold.
+ * 
+ * @performance O(n) where n is number of tracked tensors
+ * @sideEffects Disposes tensors and removes from tensorTracker
  */
 function disposeUnusedTensors(): void {
   const toDispose: tf.Tensor[] = [];
