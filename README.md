@@ -105,12 +105,35 @@ npx serve dist
 | **Use Item** | B Button (1) |
 | **Pause** | Start Button |
 
+### Control Remapping
+
+Controls can be remapped in-game:
+
+1. Open **Settings** → **Controls**
+2. Click on the action you want to remap
+3. Press the new key or button
+4. Click **Save** to apply changes
+
+**Export/Import Controls:**
+```javascript
+// Export current mapping
+const mapping = getControlMapping();
+localStorage.setItem('my_controls', JSON.stringify(mapping));
+
+// Import mapping
+const saved = localStorage.getItem('my_controls');
+setControlMapping(JSON.parse(saved));
+```
+
 ### Debug Controls
 
 | Key | Function |
 |-----|----------|
 | `F3` | Toggle debug overlay (player position, velocity, state) |
 | `F4` | Toggle FPS counter |
+| `F5` | Quick save (slot 1) |
+| `F9` | Quick load (slot 1) |
+| `F11` | Toggle fullscreen |
 
 ## 🎯 Game Mechanics
 
@@ -190,6 +213,19 @@ The game includes a Deep Q-Network (DQN) agent that learns to play through reinf
 
 1. **From Main Menu**: Select "AI Training" option
 2. **In-Game**: Enable "AI Mode" in settings before starting
+
+**Training Modes:**
+- **Training Mode**: Agent explores with epsilon-greedy policy
+- **Evaluation Mode**: Test trained agent without exploration
+- **Demonstration Mode**: Watch trained agent play in real-time
+
+**Speed Controls:**
+- Press `+` to increase training speed
+- Press `-` to decrease training speed
+- Press `Space` to pause/resume training
+- Press `R` to reset the agent
+
+For detailed training guidance, see [AI_TRAINING.md](AI_TRAINING.md).
 
 ### Training Dashboard
 
@@ -874,6 +910,16 @@ Validation: Flood Fill Check
 | `npm run clean` | Remove build artifacts |
 | `npm run validate` | Run typecheck, lint, and tests |
 
+### Documentation
+
+| Document | Description |
+|----------|-------------|
+| [CONFIG.md](CONFIG.md) | Complete configuration reference with all options and defaults |
+| [SAVE_DATA.md](SAVE_DATA.md) | Save data format, localStorage schema, and migration strategy |
+| [AI_TRAINING.md](AI_TRAINING.md) | AI training guide, hyperparameter tuning, and troubleshooting |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Detailed troubleshooting for common issues |
+| [SECURITY.md](SECURITY.md) | Security documentation and best practices |
+
 ### Configuration
 
 Game constants are in `src/core/config.ts`:
@@ -936,6 +982,8 @@ export const ACTION_SPACE_SIZE = 7;
 - Check localStorage isn't full
 - Browser may have cleared data
 - Save data format may have changed (check console)
+
+For detailed troubleshooting, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ### Performance Targets
 
