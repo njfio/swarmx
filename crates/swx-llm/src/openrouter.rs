@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -13,7 +15,10 @@ pub struct OpenRouterProvider {
 impl OpenRouterProvider {
     pub fn new(api_key: String) -> Self {
         Self {
-            client: Client::new(),
+            client: Client::builder()
+                .timeout(Duration::from_secs(120))
+                .build()
+                .expect("failed to build HTTP client"),
             api_key,
         }
     }
@@ -228,7 +233,19 @@ impl LlmProvider for OpenRouterProvider {
             anyhow::bail!("OpenRouter API error {}: {}", status, body);
         }
 
-        let response: OpenRouterResponse = resp.json().await?;
+        let body_bytes = resp.bytes().await.map_err(|e| {
+            anyhow::anyhow!("Failed to read OpenRouter response body: {}", e)
+        })?;
+        let body_text = String::from_utf8_lossy(&body_bytes);
+        let response: OpenRouterResponse = serde_json::from_str(&body_text)
+            .map_err(|e| {
+                let preview = if body_text.len() > 500 {
+                    format!("{}...(truncated)", &body_text[..500])
+                } else {
+                    body_text.to_string()
+                };
+                anyhow::anyhow!("Failed to parse OpenRouter response: {}. Body: {}", e, preview)
+            })?;
 
         let choice = response
             .choices

@@ -339,7 +339,14 @@ impl AgentRunner {
                         }
                     } else {
                         error!(error = %e, "LLM call failed");
-                        format!("LLM error: {}", e)
+                        // If we accumulated text from prior iterations, return that
+                        // instead of overwriting with the error message
+                        if !last_text.is_empty() {
+                            warn!(iterations, "returning partial results from {} prior iterations", iterations);
+                            last_text.clone()
+                        } else {
+                            format!("LLM error: {}", e)
+                        }
                     };
                     if let Some(ref fanout) = self.stream_fanout {
                         fanout.send(StreamEvent::Error {
