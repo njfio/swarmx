@@ -107,7 +107,7 @@ if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evoluti
 self.tasks_since_consolidation += 1;
 if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
     self.tasks_since_consolidation = 0;
-    self.send_consolidation_request(&task).await;
+    self.send_consolidate_request(&task).await;
 }
 ```
 
