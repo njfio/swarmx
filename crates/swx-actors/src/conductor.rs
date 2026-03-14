@@ -2540,6 +2540,7 @@ mod tests {
                     verification_report: None,
                     tokens_used: 0,
                     tools_used: vec![],
+                    skills_invoked: vec![],
                 }),
             )])
         }
@@ -2751,6 +2752,7 @@ mod tests {
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
+                skills_invoked: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -2927,6 +2929,7 @@ mod tests {
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
+                skills_invoked: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -3051,7 +3054,7 @@ mod tests {
                     checksum: Sha256("abc".into()), description: "impl".into(),
                 }],
                 limitations: vec![], next_focus: vec![], deviations: vec![],
-                verification_report: None, tokens_used: 0, tools_used: vec![],
+                verification_report: None, tokens_used: 0, tools_used: vec![], skills_invoked: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -3098,7 +3101,7 @@ mod tests {
                     checksum: Sha256("abc".into()), description: "impl".into(),
                 }],
                 limitations: vec![], next_focus: vec![], deviations: vec![],
-                verification_report: None, tokens_used: 0, tools_used: vec![],
+                verification_report: None, tokens_used: 0, tools_used: vec![], skills_invoked: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();

@@ -363,6 +363,7 @@ impl AgentRunner {
                         total_input_tokens: total_input,
                         total_output_tokens: total_output,
                         tools_used: tools_used_set.into_iter().collect(),
+                        skills_invoked: vec![],
                     };
                 }
             }
@@ -544,6 +545,7 @@ impl AgentRunner {
             total_input_tokens: total_input,
             total_output_tokens: total_output,
             tools_used: tools_used_set.into_iter().collect(),
+            skills_invoked: vec![],
         }
     }
 }

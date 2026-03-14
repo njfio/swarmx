@@ -140,6 +140,8 @@ pub struct AgentRunResult {
     pub total_output_tokens: u64,
     /// Deduplicated tool names used during execution.
     pub tools_used: Vec<String>,
+    /// Skill names activated via activate_skill tool during execution.
+    pub skills_invoked: Vec<String>,
 }
 
 /// Create a ToolRegistry with all execution tools bound to the given sandbox.
@@ -200,6 +202,7 @@ pub fn build_handoff(agent_id: AgentId, task_id: TaskId, result: AgentRunResult)
             verification_report: None,
             tokens_used: result.total_input_tokens + result.total_output_tokens,
             tools_used: result.tools_used,
+            skills_invoked: result.skills_invoked,
         }),
     )
 }
@@ -294,6 +297,7 @@ mod tests {
             total_input_tokens: 1000,
             total_output_tokens: 500,
             tools_used: vec!["read_file".into(), "write_file".into()],
+            skills_invoked: vec![],
         };
 
         let msg = build_handoff(AgentId::Backend, task_id, result);
