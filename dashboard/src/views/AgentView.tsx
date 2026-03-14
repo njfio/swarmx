@@ -840,6 +840,8 @@ function AgentCard({
   return (
     <div
       className={`p-3 rounded-lg border transition-all duration-200 cursor-pointer ${poolMeta.bg} ${poolMeta.border} ${
+        isExpanded ? 'col-span-full' : ''
+      } ${
         isHighlighted
           ? 'ring-2 ring-blue-400 border-blue-400 shadow-lg shadow-blue-500/20'
           : isExpanded

@@ -41,6 +41,8 @@ struct OpenRouterRequest {
     messages: Vec<OaiMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<OaiTool>,
+    /// Request token usage data in the response.
+    include: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -208,6 +210,7 @@ impl LlmProvider for OpenRouterProvider {
             temperature: config.temperature,
             messages: oai_messages,
             tools: oai_tools,
+            include: vec!["usage".into()],
         };
 
         debug!(model = %config.model, "calling OpenRouter API");
