@@ -146,7 +146,11 @@ pub struct AgentRunResult {
 }
 
 /// Create a ToolRegistry with all execution tools bound to the given sandbox.
-pub fn build_execution_tools(sandbox: Arc<sandbox::Sandbox>) -> ToolRegistry {
+pub fn build_execution_tools(
+    sandbox: Arc<sandbox::Sandbox>,
+    skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
+) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
+    let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
     registry.register(Arc::new(write_file::WriteFileTool::new(sandbox.clone())));
@@ -157,7 +161,10 @@ pub fn build_execution_tools(sandbox: Arc<sandbox::Sandbox>) -> ToolRegistry {
     registry.register(Arc::new(git::GitStatusTool::new(sandbox.clone())));
     registry.register(Arc::new(git::GitDiffTool::new(sandbox.clone())));
     registry.register(Arc::new(git::GitCommitTool::new(sandbox)));
-    registry
+    if let Some(sr) = skill_registry {
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+    }
+    (registry, skills_tracker)
 }
 
 /// Create a ToolRegistry with execution tools plus the query_peer tool for inter-agent communication.
@@ -167,24 +174,32 @@ pub fn build_execution_tools_with_queries(
     task_id: TaskId,
     conductor_tx: tokio::sync::mpsc::Sender<Message>,
     pending_queries: query_peer::PendingQueries,
-) -> ToolRegistry {
-    let mut registry = build_execution_tools(sandbox);
+    skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
+) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
+    let (mut registry, skills_tracker) = build_execution_tools(sandbox, skill_registry);
     registry.register(Arc::new(query_peer::QueryPeerTool::new(
         agent_id,
         task_id,
         conductor_tx,
         pending_queries,
     )));
-    registry
+    (registry, skills_tracker)
 }
 
 /// Create a ToolRegistry with only read-only tools for planning agents (Spec, Architect, Planner).
-pub fn build_planning_tools(sandbox: Arc<sandbox::Sandbox>) -> ToolRegistry {
+pub fn build_planning_tools(
+    sandbox: Arc<sandbox::Sandbox>,
+    skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
+) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
+    let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
-    registry
+    if let Some(sr) = skill_registry {
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+    }
+    (registry, skills_tracker)
 }
 
 /// Build a Handoff message from an AgentRunResult.
@@ -265,7 +280,7 @@ mod tests {
     fn build_execution_tools_registers_all() {
         let dir = tempfile::tempdir().unwrap();
         let sandbox = Arc::new(sandbox::Sandbox::new(dir.path().to_path_buf()));
-        let registry = build_execution_tools(sandbox);
+        let (registry, _) = build_execution_tools(sandbox, None);
         let defs = registry.definitions();
         assert_eq!(defs.len(), 9);
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
@@ -323,7 +338,7 @@ mod tests {
     fn build_planning_tools_registers_read_only() {
         let dir = tempfile::tempdir().unwrap();
         let sandbox = Arc::new(sandbox::Sandbox::new(dir.path().to_path_buf()));
-        let registry = build_planning_tools(sandbox);
+        let (registry, _) = build_planning_tools(sandbox, None);
         let defs = registry.definitions();
         assert_eq!(defs.len(), 3);
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();

@@ -81,9 +81,9 @@ impl Actor for ArchitectAgent {
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        let tools = build_planning_tools(sandbox);
+        let (tools, skills_tracker) = build_planning_tools(sandbox, None);
         let task_id_str = task_id.to_string();
-        let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools).await;
+        let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools, skills_tracker).await;
 
         self.state = AgentState::Handoff;
         let handoff = build_handoff(self.id(), task_id, result);
