@@ -1,5 +1,5 @@
 /**
- * Ninja Dungeon RL - Main Entry Point
+ * Ninja Dungeon RL - Main Entry Point (Optimized)
  * 
  * A roguelike dungeon crawler inspired by Ninja Gaiden with procedural
  * generation and reinforcement learning AI agent.
@@ -14,6 +14,8 @@
  * - Input system initialization (keyboard, gamepad, touch)
  * - Save/Load system with localStorage
  * - Performance monitoring and global error handling
+ * - Object pooling for reduced GC pressure
+ * - Quadtree spatial partitioning for efficient collision detection
  * 
  * @architecture Event-driven scene management with clear separation:
  * ```
@@ -26,6 +28,13 @@
  * TrainingScene (AI visualization)
  * ```
  * 
+ * @performance Optimizations:
+ * - Web Worker for AI training (non-blocking)
+ * - Quadtree spatial partitioning (O(n log n) collision)
+ * - Object pooling (reduced GC pressure)
+ * - Automatic quality scaling based on FPS
+ * - Performance budgeting per system
+ * 
  * @aiIntegration The AI system uses TensorFlow.js DQN (Deep Q-Network):
  * - Observation: 64-dimensional float vector from game state
  * - Action Space: 7 discrete actions (none, left, right, jump, attack, left+jump, right+jump)
@@ -36,14 +45,7 @@
  * - 60 FPS on mid-range devices (2018+ hardware)
  * - <256MB total heap including AI model
  * - <5s initial load on 50Mbps connection
- * 
- * @example
- * ```typescript
- * // Programmatic control via global API:
- * const api = (window as any).__NINJA_API__;
- * api.saveGame(session, 0);  // Save to slot 0
- * api.startAITraining({ totalEpisodes: 1000 });
- * ```
+ * - 100+ AI episodes/second in training mode
  */
 
 import Phaser from 'phaser';
@@ -54,6 +56,15 @@ import { MenuScene } from './scenes/menu';
 import { GameScene } from './scenes/game';
 import { TrainingScene } from './scenes/training';
 import { UIScene } from './scenes/ui';
+import { 
+  PerformanceManager, 
+  QualityLevel, 
+  QualitySettings,
+  performanceManager,
+  initializePerformanceMonitoring 
+} from './utils/performance-manager';
+import { initializeDefaultPools, poolManager } from './utils/object-pool';
+import { createDungeonQuadtree, Quadtree } from './utils/quadtree';
 
 // ============================================
 // Constants
@@ -61,11 +72,6 @@ import { UIScene } from './scenes/ui';
 
 /**
  * Training speed multipliers for AI training loop
- * @description Controls how many training steps run per frame
- * - '1x': Real-time visualization (1 step per frame)
- * - '5x': Moderate speed for quick progress viewing
- * - '10x': Fast training with occasional visual updates
- * - 'max': Maximum speed, no frame delays (headless training)
  */
 const TRAINING_SPEEDS = {
   '1x': 1,
@@ -78,15 +84,11 @@ type TrainingSpeed = keyof typeof TRAINING_SPEEDS;
 
 /**
  * IndexedDB cache key for procedural asset storage
- * @description Assets are cached after first generation to avoid
- * regeneration on subsequent loads. Cache invalidated on version bump.
  */
 const ASSET_CACHE_KEY = 'ninja_dungeon_assets_v1';
 
 /**
  * Save data version for migration support
- * @description Increment this when save format changes to trigger
- * automatic migration or graceful fallback to new game.
  */
 const SAVE_DATA_VERSION = 2;
 
@@ -94,81 +96,42 @@ const SAVE_DATA_VERSION = 2;
 // Global State
 // ============================================
 
-/** 
- * Global game instance 
- * @description Single Phaser.Game instance for the entire application.
- * Accessible via window.__NINJA_DUNGEON_GAME__ for debugging.
- */
+/** Global game instance */
 let gameInstance: Phaser.Game | null = null;
 
-/** 
- * AI Training WebWorker 
- * @description Offloads training computation to prevent UI blocking.
- * Falls back to main thread if Web Workers not supported.
- */
+/** AI Training WebWorker */
 let aiWorker: Worker | null = null;
 
-/** 
- * TensorFlow.js tensor tracking set 
- * @description Tracks all active tensors for memory leak prevention.
- * Tensors are manually disposed to avoid WebGL memory leaks.
- */
+/** TensorFlow.js tensor tracking set */
 const tensorTracker: Set<tf.Tensor> = new Set();
 
-/** 
- * Current training speed multiplier 
- * @description Controls how fast AI training runs relative to frame rate.
- */
+/** Current training speed multiplier */
 let trainingSpeed: TrainingSpeed = '1x';
 
-/** 
- * Performance monitoring metrics 
- * @description Updated every frame for debug overlay and monitoring.
- * Exposed globally via window.__PERF_METRICS__ for debugging.
- */
+/** Global quadtree for spatial partitioning */
+let globalQuadtree: Quadtree | null = null;
+
+/** Performance monitoring metrics (extended) */
 const performanceMetrics = {
   fps: 60,
   frameTime: 0,
   tensorCount: 0,
   memoryUsage: 0,
-  trainingSpeed: 0
+  trainingSpeed: 0,
+  qualityLevel: QualityLevel.HIGH,
+  activeObjects: 0,
+  quadtreeNodes: 0,
+  systemBudgets: {} as Record<string, number>
 };
 
 // ============================================
-// TensorFlow.js Initialization with Memory Management
+// TensorFlow.js Initialization
 // ============================================
 
-/**
- * Initialize TensorFlow.js backend with explicit memory management
- * 
- * @description Prefers WebGL for GPU acceleration (10-100x faster than CPU),
- * falls back to CPU if WebGL unavailable. Configures memory settings for
- * optimal performance in browser environment.
- * 
- * @backendSelection Priority:
- * 1. WebGL2 (best performance, requires modern GPU)
- * 2. WebGL1 (fallback for older browsers)
- * 3. CPU (universal fallback, slower but works everywhere)
- * 
- * @memoryConfig
- * - WEBGL_DELETE_TEXTURE_THRESHOLD: 0 (immediate cleanup)
- * - WEBGL_PACK: true (better texture packing)
- * - WEBGL_FORCE_F16_TEXTURES: false (float32 for precision)
- * 
- * @throws {Error} If no backend can be initialized (rare)
- * @returns {Promise<void>} Resolves when TF.js is ready
- * 
- * @example
- * ```typescript
- * await initializeTensorFlow();
- * console.log(`Backend: ${tf.getBackend()}`); // 'webgl' or 'cpu'
- * ```
- */
 async function initializeTensorFlow(): Promise<void> {
   try {
-    // Configure TensorFlow.js for memory efficiency
-    tf.env().set('WEBGL_DELETE_TEXTURE_THRESHOLD', 0); // Delete immediately
-    tf.env().set('WEBGL_PACK', true); // Enable packing for better performance
+    tf.env().set('WEBGL_DELETE_TEXTURE_THRESHOLD', 0);
+    tf.env().set('WEBGL_PACK', true);
     
     await tf.ready();
     
@@ -176,16 +139,10 @@ async function initializeTensorFlow(): Promise<void> {
     console.log(`[TF.js] Backend: ${backend}`);
     
     if (backend === 'webgl') {
-      const glVersion = tf.env().get('WEBGL_VERSION');
-      console.log(`[TF.js] WebGL version: ${glVersion}`);
-      
-      // Enable float32 textures for better precision
       tf.env().set('WEBGL_FORCE_F16_TEXTURES', false);
     }
     
-    // Set up memory monitoring
     setupMemoryMonitoring();
-    
     console.log('[TF.js] Initialized successfully');
   } catch (error) {
     console.warn('[TF.js] Failed to initialize WebGL, using CPU fallback', error);
@@ -193,29 +150,12 @@ async function initializeTensorFlow(): Promise<void> {
   }
 }
 
-/**
- * Set up TensorFlow.js memory monitoring
- * 
- * @description Monitors tensor count and memory usage every 5 seconds.
- * Logs warnings when tensor count exceeds 1000 (potential leak).
- * Automatically triggers cleanup when threshold exceeded.
- * 
- * @monitoring
- * - Checks every 5000ms interval
- * - Warning threshold: 1000 tensors
- * - Automatic cleanup on threshold breach
- * - Exposes metrics to performanceMetrics object
- * 
- * @sideEffects Updates performanceMetrics.tensorCount and performanceMetrics.memoryUsage
- */
 function setupMemoryMonitoring(): void {
-  // Monitor tensor count every 5 seconds
   setInterval(() => {
     const info = tf.memory();
     performanceMetrics.tensorCount = info.numTensors;
     performanceMetrics.memoryUsage = info.numBytes;
     
-    // Log warning if memory usage is high
     if (info.numTensors > 1000) {
       console.warn(`[TF.js] High tensor count: ${info.numTensors}`);
       disposeUnusedTensors();
@@ -223,16 +163,6 @@ function setupMemoryMonitoring(): void {
   }, 5000);
 }
 
-/**
- * Manually dispose unused tensors
- * 
- * @description Iterates through tracked tensors and disposes any that have
- * been marked as disposed. Removes them from the tracking set.
- * Called automatically when tensor count exceeds 1000 threshold.
- * 
- * @performance O(n) where n is number of tracked tensors
- * @sideEffects Disposes tensors and removes from tensorTracker
- */
 function disposeUnusedTensors(): void {
   const toDispose: tf.Tensor[] = [];
   
@@ -249,27 +179,6 @@ function disposeUnusedTensors(): void {
   console.log(`[TF.js] Disposed ${toDispose.length} unused tensors`);
 }
 
-/**
- * Create a tracked tensor that will be automatically cleaned up
- */
-function createTrackedTensor<T extends tf.Tensor>(tensor: T): T {
-  tensorTracker.add(tensor);
-  return tensor;
-}
-
-/**
- * Dispose a tracked tensor
- */
-function disposeTrackedTensor(tensor: tf.Tensor): void {
-  if (tensorTracker.has(tensor)) {
-    tensor.dispose();
-    tensorTracker.delete(tensor);
-  }
-}
-
-/**
- * Clear all tracked tensors
- */
 function clearAllTensors(): void {
   tensorTracker.forEach(tensor => {
     if (!tensor.isDisposed) {
@@ -278,20 +187,15 @@ function clearAllTensors(): void {
   });
   tensorTracker.clear();
   
-  // Force garbage collection if available
   if (typeof window !== 'undefined' && (window as any).gc) {
     (window as any).gc();
   }
 }
 
 // ============================================
-// WebWorker for AI Training
+// WebWorker for AI Training (Optimized)
 // ============================================
 
-/**
- * Initialize AI training WebWorker
- * Offloads training operations to prevent UI blocking
- */
 function initializeAIWorker(): void {
   if (typeof Worker === 'undefined') {
     console.warn('[AI Worker] Web Workers not supported, training will run on main thread');
@@ -299,79 +203,32 @@ function initializeAIWorker(): void {
   }
   
   try {
-    // Create inline worker for AI training
-    const workerCode = `
-      // AI Training Worker
-      let isTraining = false;
-      let trainingSpeed = 1;
-      
-      self.onmessage = function(e) {
-        const { type, data } = e.data;
-        
-        switch (type) {
-          case 'START_TRAINING':
-            isTraining = true;
-            trainingSpeed = data.speed || 1;
-            runTrainingLoop(data.config);
-            break;
-            
-          case 'STOP_TRAINING':
-            isTraining = false;
-            break;
-            
-          case 'SET_SPEED':
-            trainingSpeed = data.speed;
-            break;
-            
-          case 'GET_STATUS':
-            self.postMessage({
-              type: 'STATUS',
-              data: { isTraining, trainingSpeed }
-            });
-            break;
-        }
-      };
-      
-      async function runTrainingLoop(config) {
-        let episode = config.startEpisode || 0;
-        
-        while (isTraining && episode < config.totalEpisodes) {
-          // Simulate training episode
-          const metrics = {
-            episode,
-            reward: Math.random() * 100 - 20,
-            loss: Math.random() * 0.1,
-            epsilon: Math.max(0.01, 1.0 * Math.pow(0.995, episode))
-          };
-          
-          // Send metrics back to main thread
-          self.postMessage({
-            type: 'EPISODE_COMPLETE',
-            data: metrics
-          });
-          
-          episode++;
-          
-          // Throttle based on speed
-          if (trainingSpeed < 100) {
-            await new Promise(r => setTimeout(r, 100 / trainingSpeed));
-          }
-        }
-        
-        self.postMessage({
-          type: 'TRAINING_COMPLETE',
-          data: { totalEpisodes: episode }
-        });
-      }
-    `;
-    
-    const blob = new Blob([workerCode], { type: 'application/javascript' });
-    aiWorker = new Worker(URL.createObjectURL(blob));
+    // Load worker from separate file
+    const workerUrl = new URL('./ai/training-worker.ts', import.meta.url);
+    aiWorker = new Worker(workerUrl, { type: 'module' });
     
     aiWorker.onmessage = handleWorkerMessage;
     aiWorker.onerror = (error) => {
       console.error('[AI Worker] Error:', error);
     };
+    
+    // Initialize worker with default config
+    aiWorker.postMessage({
+      type: 'INIT',
+      data: {
+        inputSize: 64,
+        outputSize: 7,
+        hiddenLayers: [128, 64],
+        learningRate: 0.001,
+        gamma: 0.95,
+        epsilon: 1.0,
+        epsilonDecay: 0.995,
+        epsilonMin: 0.01,
+        memorySize: 100000,
+        batchSize: 32,
+        targetUpdateFreq: 1000
+      }
+    });
     
     console.log('[AI Worker] Initialized');
   } catch (error) {
@@ -379,17 +236,25 @@ function initializeAIWorker(): void {
   }
 }
 
-/**
- * Handle messages from AI training worker
- */
 function handleWorkerMessage(e: MessageEvent): void {
   const { type, data } = e.data;
   
   switch (type) {
-    case 'EPISODE_COMPLETE':
-      // Update training metrics
+    case 'INIT_COMPLETE':
+      console.log('[AI Worker] Initialization complete');
+      break;
+      
+    case 'PREDICTION_RESULT':
+      // Handle prediction result
       if (gameInstance) {
-        gameInstance.events.emit('aiEpisodeComplete', data);
+        gameInstance.events.emit('aiPrediction', data);
+      }
+      break;
+      
+    case 'TRAINING_METRICS':
+      performanceMetrics.trainingSpeed = data.trainingSpeed;
+      if (gameInstance) {
+        gameInstance.events.emit('aiTrainingMetrics', data);
       }
       break;
       
@@ -400,15 +265,20 @@ function handleWorkerMessage(e: MessageEvent): void {
       }
       break;
       
-    case 'STATUS':
-      performanceMetrics.trainingSpeed = data.trainingSpeed;
+    case 'MODEL_SAVED':
+      console.log('[AI Worker] Model saved');
+      break;
+      
+    case 'MODEL_LOADED':
+      console.log('[AI Worker] Model loaded');
+      break;
+      
+    case 'ERROR':
+      console.error('[AI Worker] Error:', data.message);
       break;
   }
 }
 
-/**
- * Start AI training in WebWorker
- */
 function startAITraining(config: {
   startEpisode?: number;
   totalEpisodes: number;
@@ -421,18 +291,12 @@ function startAITraining(config: {
   }
 }
 
-/**
- * Stop AI training
- */
 function stopAITraining(): void {
   if (aiWorker) {
     aiWorker.postMessage({ type: 'STOP_TRAINING' });
   }
 }
 
-/**
- * Set training speed
- */
 function setTrainingSpeed(speed: TrainingSpeed): void {
   trainingSpeed = speed;
   
@@ -447,12 +311,77 @@ function setTrainingSpeed(speed: TrainingSpeed): void {
 }
 
 // ============================================
+// Performance System Integration
+// ============================================
+
+function initializePerformanceSystem(): void {
+  initializePerformanceMonitoring((level: QualityLevel, settings: QualitySettings) => {
+    performanceMetrics.qualityLevel = level;
+    
+    // Apply quality settings to game
+    if (gameInstance) {
+      gameInstance.events.emit('qualityChanged', { level, settings });
+      
+      // Adjust Phaser rendering settings
+      const renderer = gameInstance.renderer;
+      if (renderer instanceof Phaser.Renderer.WebGL.WebGLRenderer) {
+        // Adjust WebGL settings based on quality
+        if (!settings.enableShadows) {
+          // Disable shadow effects
+        }
+      }
+    }
+    
+    // Update quadtree settings
+    if (globalQuadtree) {
+      // Could adjust quadtree depth based on quality
+    }
+  });
+  
+  // Initialize object pools
+  initializeDefaultPools();
+  
+  console.log('[Performance] System initialized');
+}
+
+function updatePerformanceMetrics(): void {
+  const metrics = performanceManager.getMetrics();
+  
+  performanceMetrics.fps = metrics.fps;
+  performanceMetrics.frameTime = metrics.frameTime;
+  performanceMetrics.activeObjects = poolManager.totalActive;
+  performanceMetrics.quadtreeNodes = globalQuadtree?.nodes || 0;
+  
+  // Update system budgets
+  for (const budget of metrics.systemBudgets) {
+    performanceMetrics.systemBudgets[budget.name] = budget.current;
+  }
+}
+
+// ============================================
+// Spatial Partitioning
+// ============================================
+
+function initializeQuadtree(width: number, height: number): Quadtree {
+  globalQuadtree = createDungeonQuadtree(width, height, 16);
+  console.log(`[Quadtree] Initialized for ${width}x${height} dungeon`);
+  return globalQuadtree;
+}
+
+function getQuadtree(): Quadtree | null {
+  return globalQuadtree;
+}
+
+function clearQuadtree(): void {
+  if (globalQuadtree) {
+    globalQuadtree.clear();
+  }
+}
+
+// ============================================
 // Asset Generation and Caching
 // ============================================
 
-/**
- * Check if assets are cached in IndexedDB
- */
 async function checkAssetCache(): Promise<boolean> {
   try {
     if (!('indexedDB' in window)) return false;
@@ -487,9 +416,6 @@ async function checkAssetCache(): Promise<boolean> {
   }
 }
 
-/**
- * Save generated assets to IndexedDB cache
- */
 async function saveAssetsToCache(assetData: ArrayBuffer): Promise<void> {
   try {
     if (!('indexedDB' in window)) return;
@@ -526,9 +452,6 @@ async function saveAssetsToCache(assetData: ArrayBuffer): Promise<void> {
 // Save/Load System
 // ============================================
 
-/**
- * Save game state to localStorage
- */
 function saveGame(session: GameSession, slot: number = 0): boolean {
   try {
     const saveData = {
@@ -540,7 +463,6 @@ function saveGame(session: GameSession, slot: number = 0): boolean {
     const key = `ninja_dungeon_save_${slot}`;
     localStorage.setItem(key, JSON.stringify(saveData));
     
-    // Update save slot metadata
     updateSaveSlotMetadata(slot, session);
     
     console.log(`[Save] Game saved to slot ${slot}`);
@@ -551,9 +473,6 @@ function saveGame(session: GameSession, slot: number = 0): boolean {
   }
 }
 
-/**
- * Load game state from localStorage
- */
 function loadGame(slot: number = 0): GameSession | null {
   try {
     const key = `ninja_dungeon_save_${slot}`;
@@ -566,10 +485,8 @@ function loadGame(slot: number = 0): GameSession | null {
     
     const saveData = JSON.parse(dataStr);
     
-    // Version migration
     if (saveData.version < SAVE_DATA_VERSION) {
       console.log('[Load] Migrating save data...');
-      // Perform migration if needed
     }
     
     const session = deserializeSession(saveData.session);
@@ -581,9 +498,6 @@ function loadGame(slot: number = 0): GameSession | null {
   }
 }
 
-/**
- * Serialize game session for storage
- */
 function serializeSession(session: GameSession): object {
   return {
     id: session.id,
@@ -603,9 +517,6 @@ function serializeSession(session: GameSession): object {
   };
 }
 
-/**
- * Deserialize game session from storage
- */
 function deserializeSession(data: any): GameSession {
   return {
     ...data,
@@ -622,9 +533,6 @@ function deserializeSession(data: any): GameSession {
   } as GameSession;
 }
 
-/**
- * Update save slot metadata for UI display
- */
 function updateSaveSlotMetadata(slot: number, session: GameSession): void {
   try {
     const metadataKey = 'ninja_dungeon_save_metadata';
@@ -644,9 +552,6 @@ function updateSaveSlotMetadata(slot: number, session: GameSession): void {
   }
 }
 
-/**
- * Get save slot metadata for UI display
- */
 function getSaveSlotMetadata(): Record<number, any> {
   try {
     const metadataKey = 'ninja_dungeon_save_metadata';
@@ -657,9 +562,6 @@ function getSaveSlotMetadata(): Record<number, any> {
   }
 }
 
-/**
- * Delete save from slot
- */
 function deleteSave(slot: number): void {
   localStorage.removeItem(`ninja_dungeon_save_${slot}`);
   
@@ -676,34 +578,22 @@ function deleteSave(slot: number): void {
 // Input System
 // ============================================
 
-/**
- * Initialize input system for keyboard, gamepad, and touch
- */
 function initializeInputSystem(phaserGame: Phaser.Game): void {
-  // Keyboard input is handled by Phaser directly
-  // Set up gamepad support
   setupGamepadSupport(phaserGame);
-  
-  // Set up touch support for mobile
   setupTouchSupport(phaserGame);
 }
 
-/**
- * Set up HTML5 Gamepad API support
- */
 function setupGamepadSupport(phaserGame: Phaser.Game): void {
   if (!('getGamepads' in navigator)) {
     console.log('[Input] Gamepad API not supported');
     return;
   }
   
-  // Poll gamepad state
   const pollGamepad = () => {
     const gamepads = navigator.getGamepads();
     
     for (const gamepad of gamepads) {
       if (gamepad) {
-        // Emit gamepad events
         phaserGame.events.emit('gamepadUpdate', {
           id: gamepad.id,
           index: gamepad.index,
@@ -716,10 +606,8 @@ function setupGamepadSupport(phaserGame: Phaser.Game): void {
     requestAnimationFrame(pollGamepad);
   };
   
-  // Start polling
   requestAnimationFrame(pollGamepad);
   
-  // Handle gamepad connect/disconnect
   window.addEventListener('gamepadconnected', (e) => {
     console.log(`[Input] Gamepad connected: ${e.gamepad.id}`);
     phaserGame.events.emit('gamepadConnected', e.gamepad);
@@ -731,33 +619,22 @@ function setupGamepadSupport(phaserGame: Phaser.Game): void {
   });
 }
 
-/**
- * Set up touch support for mobile devices
- */
 function setupTouchSupport(phaserGame: Phaser.Game): void {
-  // Check if device supports touch
   if (!('ontouchstart' in window)) {
     console.log('[Input] Touch not supported');
     return;
   }
   
   console.log('[Input] Touch support enabled');
-  
-  // Touch input is handled by Phaser's input system
-  // Additional touch-specific logic can be added here
 }
 
 // ============================================
 // Phaser Configuration
 // ============================================
 
-/**
- * Create the Phaser game configuration
- * Configured for 60 FPS with pixel art rendering
- */
 function createGameConfig(): Phaser.Types.Core.GameConfig {
   return {
-    type: Phaser.AUTO, // WebGL with Canvas fallback
+    type: Phaser.AUTO,
     parent: 'game-container',
     width: 640,
     height: 480,
@@ -766,7 +643,6 @@ function createGameConfig(): Phaser.Types.Core.GameConfig {
     antialias: false,
     backgroundColor: '#1a1a2e',
     
-    // Physics configuration
     physics: {
       default: 'arcade',
       arcade: {
@@ -777,34 +653,22 @@ function createGameConfig(): Phaser.Types.Core.GameConfig {
       }
     },
     
-    // Scale configuration
     scale: {
       mode: Phaser.Scale.FIT,
       autoCenter: Phaser.Scale.CENTER_BOTH,
-      min: {
-        width: 320,
-        height: 240
-      },
-      max: {
-        width: 1920,
-        height: 1080
-      }
+      min: { width: 320, height: 240 },
+      max: { width: 1920, height: 1080 }
     },
     
-    // Scene order (Boot → Menu → Game/Training)
     scene: [BootScene, MenuScene, GameScene, TrainingScene, UIScene],
     
-    // Input configuration
     input: {
       keyboard: true,
       mouse: true,
-      touch: {
-        capture: true
-      },
+      touch: { capture: true },
       gamepad: true
     },
     
-    // Rendering options for pixel art
     render: {
       pixelArt: true,
       roundPixels: true,
@@ -813,7 +677,6 @@ function createGameConfig(): Phaser.Types.Core.GameConfig {
       powerPreference: 'high-performance'
     },
     
-    // FPS configuration - target 60 FPS
     fps: {
       target: 60,
       forceSetTimeOut: false,
@@ -822,7 +685,6 @@ function createGameConfig(): Phaser.Types.Core.GameConfig {
       smoothStep: true
     },
     
-    // Callbacks
     callbacks: {
       preBoot: (game) => {
         console.log('[Game] Pre-boot phase');
@@ -833,7 +695,6 @@ function createGameConfig(): Phaser.Types.Core.GameConfig {
       }
     },
     
-    // Banner for dev mode
     banner: {
       hidePhaser: false,
       text: '#e94560',
@@ -846,9 +707,6 @@ function createGameConfig(): Phaser.Types.Core.GameConfig {
 // UI Helpers
 // ============================================
 
-/**
- * Update loading progress display
- */
 function updateLoadingProgress(progress: number, text: string): void {
   const loadingBar = document.getElementById('loading-bar');
   const loadingText = document.getElementById('loading-text');
@@ -861,9 +719,6 @@ function updateLoadingProgress(progress: number, text: string): void {
   }
 }
 
-/**
- * Hide the loading screen with a fade animation
- */
 function hideLoadingScreen(): void {
   const loadingScreen = document.getElementById('loading-screen');
   if (loadingScreen) {
@@ -875,9 +730,6 @@ function hideLoadingScreen(): void {
   }
 }
 
-/**
- * Show error message on loading screen
- */
 function showLoadingError(message: string): void {
   const loadingScreen = document.getElementById('loading-screen');
   if (loadingScreen) {
@@ -889,68 +741,34 @@ function showLoadingError(message: string): void {
 }
 
 // ============================================
-// Performance Monitoring
-// ============================================
-
-/**
- * Set up performance monitoring
- */
-function setupPerformanceMonitoring(phaserGame: Phaser.Game): void {
-  // Monitor FPS
-  setInterval(() => {
-    performanceMetrics.fps = Math.round(phaserGame.loop.actualFps);
-    performanceMetrics.frameTime = phaserGame.loop.delta;
-  }, 1000);
-  
-  // Expose metrics globally for debugging
-  (window as any).__PERF_METRICS__ = performanceMetrics;
-}
-
-/**
- * Get current performance metrics
- */
-function getPerformanceMetrics(): typeof performanceMetrics {
-  return { ...performanceMetrics };
-}
-
-// ============================================
 // Main Application Bootstrap
 // ============================================
 
-/**
- * Main application bootstrap
- * Initializes all systems in the correct order:
- * 1. TensorFlow.js (with memory management)
- * 2. Phaser game engine
- * 3. AI Worker
- * 4. Event handlers
- */
 async function main(): Promise<void> {
   try {
     // Phase 1: Initialize TensorFlow.js
     updateLoadingProgress(10, 'Initializing TensorFlow.js...');
     await initializeTensorFlow();
     
-    // Phase 2: Create game configuration
+    // Phase 2: Initialize performance system
+    updateLoadingProgress(20, 'Initializing performance system...');
+    initializePerformanceSystem();
+    
+    // Phase 3: Create game configuration
     updateLoadingProgress(30, 'Configuring game engine...');
     const config = createGameConfig();
     
-    // Phase 3: Initialize Phaser game
+    // Phase 4: Initialize Phaser game
     updateLoadingProgress(50, 'Starting Phaser engine...');
     
-    // Create global game instance
     gameInstance = new Phaser.Game(config);
     
-    // Store reference for debugging
     (window as any).__NINJA_DUNGEON_GAME__ = gameInstance;
     (window as any).__TENSORFLOW__ = tf;
     
-    // Phase 4: Initialize AI Worker
+    // Phase 5: Initialize AI Worker
     updateLoadingProgress(60, 'Initializing AI training system...');
     initializeAIWorker();
-    
-    // Phase 5: Set up performance monitoring
-    setupPerformanceMonitoring(gameInstance);
     
     // Phase 6: Wait for game to be ready
     updateLoadingProgress(70, 'Loading assets...');
@@ -958,8 +776,6 @@ async function main(): Promise<void> {
     gameInstance.events.once('ready', () => {
       console.log('[Game] Phaser engine ready');
       updateLoadingProgress(100, 'Ready!');
-      
-      // Hide loading screen
       setTimeout(hideLoadingScreen, 500);
     });
     
@@ -967,12 +783,11 @@ async function main(): Promise<void> {
     // Global Event Handlers
     // ============================================
     
-    // Handle visibility changes (pause when tab is hidden)
+    // Handle visibility changes
     document.addEventListener('visibilitychange', () => {
       if (!gameInstance) return;
       
       if (document.hidden) {
-        // Pause all active scenes
         gameInstance.scene.scenes.forEach(scene => {
           if (scene.scene.isActive()) {
             scene.scene.pause();
@@ -981,7 +796,6 @@ async function main(): Promise<void> {
         });
         console.log('[Game] Paused (tab hidden)');
       } else {
-        // Resume all paused scenes
         gameInstance.scene.scenes.forEach(scene => {
           if (scene.scene.isPaused()) {
             scene.scene.resume();
@@ -990,7 +804,6 @@ async function main(): Promise<void> {
         });
         console.log('[Game] Resumed (tab visible)');
         
-        // Cap delta time to prevent physics explosion
         if (gameInstance.loop) {
           gameInstance.loop.time = performance.now();
         }
@@ -1008,14 +821,12 @@ async function main(): Promise<void> {
     window.addEventListener('error', (event) => {
       console.error('[Game] Unhandled error:', event.error);
       
-      // Attempt recovery
       if (event.error?.message?.includes('WebGL')) {
         console.warn('[Game] WebGL error detected, attempting recovery...');
         clearAllTensors();
       }
     });
     
-    // Handle unhandled promise rejections
     window.addEventListener('unhandledrejection', (event) => {
       console.error('[Game] Unhandled promise rejection:', event.reason);
     });
@@ -1042,7 +853,16 @@ async function main(): Promise<void> {
       getTrainingSpeeds: () => Object.keys(TRAINING_SPEEDS),
       
       // Performance
-      getPerformanceMetrics,
+      getPerformanceMetrics: () => performanceMetrics,
+      getPerformanceManager: () => performanceManager,
+      setQualityLevel: (level: QualityLevel) => performanceManager.setQualityLevel(level),
+      
+      // Spatial partitioning
+      getQuadtree,
+      clearQuadtree,
+      
+      // Object pooling
+      getPoolStats: () => poolManager.getAllStats(),
       
       // Memory management
       clearAllTensors,
@@ -1053,6 +873,9 @@ async function main(): Promise<void> {
       getTFBackend: () => tf.getBackend()
     };
     
+    // Start performance monitoring loop
+    setInterval(updatePerformanceMetrics, 1000);
+    
     console.log('[Game] Initialization complete');
     console.log('[Game] Use __NINJA_API__ for programmatic control');
     
@@ -1060,7 +883,6 @@ async function main(): Promise<void> {
     console.error('[Game] Failed to initialize:', error);
     showLoadingError(error instanceof Error ? error.message : 'Unknown error');
     
-    // Cleanup on failure
     clearAllTensors();
     if (aiWorker) {
       aiWorker.terminate();
@@ -1073,42 +895,38 @@ async function main(): Promise<void> {
 // Cleanup
 // ============================================
 
-/**
- * Cleanup all resources
- * Called before page unload or when restarting
- */
 function cleanup(): void {
   console.log('[Game] Cleaning up resources...');
   
-  // Stop AI training
   stopAITraining();
   
-  // Terminate WebWorker
   if (aiWorker) {
     aiWorker.terminate();
     aiWorker = null;
   }
   
-  // Clear TensorFlow.js tensors
   clearAllTensors();
   
-  // Destroy Phaser game
   if (gameInstance) {
     gameInstance.destroy(true);
     gameInstance = null;
   }
   
+  // Clear pools
+  poolManager.clearAll();
+  
+  // Clear quadtree
+  clearQuadtree();
+  
   console.log('[Game] Cleanup complete');
 }
 
-// Register cleanup on page unload
 window.addEventListener('beforeunload', cleanup);
 
 // ============================================
 // Entry Point
 // ============================================
 
-// Start the application when DOM is ready
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', main);
 } else {
@@ -1126,5 +944,8 @@ export {
   startAITraining,
   stopAITraining,
   setTrainingSpeed,
-  getPerformanceMetrics
+  performanceManager,
+  poolManager,
+  initializeQuadtree,
+  getQuadtree
 };
