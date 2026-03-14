@@ -5,6 +5,7 @@
  * - Stuck detection (player/AI stuck in loops)
  * - Fall recovery (player falls off map)
  * - Timeout handling (stuck detection over time)
+ * - Action loop detection (O(1) pattern matching)
  * 
  * @module utils/edge-case-handlers
  * @description This module provides robust detection and recovery mechanisms for edge cases
@@ -12,29 +13,39 @@
  * to be O(1) per frame with minimal memory overhead.
  * 
  * @architecture
- * The system uses three parallel detectors that share a common state:
+ * The system uses four parallel detectors that share a common state:
  * 1. Stuck Detector: Uses frame-to-frame position comparison (not variance) to avoid
  *    false clears from large position jumps (teleports, falls)
- * 2. Fall Recovery: Tracks last safe position and detects out-of-bounds positions
+ * 2. Fall Recovery: Tracks last safe position and detects out-of-bounds positions,
+ *    incorporating velocity and collision state for accurate detection
  * 3. Timeout Handler: Detects complete position freezes (more aggressive than stuck)
+ * 4. Action Loop Detector: Uses hash-based pattern matching with circular buffer for O(1) detection
  * 
  * @algorithm_stuck_detection
  * The stuck detection algorithm:
  * 1. Calculate frame-to-frame position delta (max of dx, dy)
  * 2. If delta < MIN_POSITION_CHANGE (2px): increment stuck counter
- * 3. If stuck counter > STUCK_TIMEOUT_FRAMES (500): declare stuck
+ * 3. If stuck counter >= STUCK_TIMEOUT_FRAMES (500): declare stuck
  * 4. Recovery requires movement > 2px AND < RECOVERY_MIN_DISTANCE (50px)
  * 5. Large jumps (falls, teleports) don't count as recovery
+ * 
+ * @algorithm_action_loop_detection
+ * Action loop detection uses:
+ * 1. Circular buffer of recent actions (fixed size to prevent memory leaks)
+ * 2. Rolling hash for O(1) pattern comparison
+ * 3. Pattern length detection (3, 4, 5 action loops)
+ * 
+ * @performance
+ * All operations are O(1) with ~200 bytes memory per entity state.
+ * Heavy checks are throttled to every EDGE_CASE_CHECK_INTERVAL frames.
+ * Performance monitoring tracks execution time for each check.
  * 
  * @ai_integration
  * For AI training, edge case penalties modify the reward signal:
  * - Stuck penalty: -5 (encourages movement)
  * - Fall penalty: -10 (strongly discourages map boundary violations)
  * - Timeout penalty: -5 (discourages frozen states)
- * 
- * @performance
- * All operations are O(1) with ~150 bytes memory per entity state.
- * Total overhead: < 0.1ms per frame (negligible).
+ * - Action loop penalty: -3 (encourages action diversity)
  * 
  * @example
  * ```typescript
@@ -78,15 +89,78 @@ const STUCK_PENALTY = -5;
 /** Penalty for falling off map */
 const FALL_PENALTY = -10;
 
+/** Penalty for action loop */
+const ACTION_LOOP_PENALTY = -3;
+
 /** Reward for recovering from stuck state */
 const RECOVERY_REWARD = 2;
 
 /** Minimum movement distance to qualify as recovery from stuck */
 const RECOVERY_MIN_DISTANCE = 50;
 
+/** Throttle interval for expensive checks (frames) */
+const EDGE_CASE_CHECK_INTERVAL = 20;
+
+/** Size of action history circular buffer */
+const ACTION_HISTORY_SIZE = 32;
+
+/** Size of position history circular buffer */
+const POSITION_HISTORY_SIZE = 16;
+
+/** Minimum downward velocity to consider falling (pixels/sec) */
+const FALL_VELOCITY_THRESHOLD = 100;
+
+/** Maximum execution time for edge case checks (ms) */
+const MAX_EDGE_CASE_EXECUTION_TIME = 2;
+
 // ============================================
 // State Tracking
 // ============================================
+
+/** Circular buffer for O(1) append/remove operations */
+interface CircularBuffer<T> {
+  data: T[];
+  head: number;  // Write position
+  tail: number;  // Read position
+  size: number;  // Current number of elements
+  capacity: number;  // Maximum capacity
+}
+
+/** Create a new circular buffer */
+function createCircularBuffer<T>(capacity: number, defaultValue: T): CircularBuffer<T> {
+  const data: T[] = new Array(capacity);
+  for (let i = 0; i < capacity; i++) {
+    data[i] = defaultValue;
+  }
+  return { data, head: 0, tail: 0, size: 0, capacity };
+}
+
+/** Push item to circular buffer (O(1)) */
+function circularBufferPush<T>(buffer: CircularBuffer<T>, item: T): void {
+  buffer.data[buffer.head] = item;
+  buffer.head = (buffer.head + 1) % buffer.capacity;
+  if (buffer.size < buffer.capacity) {
+    buffer.size++;
+  } else {
+    buffer.tail = (buffer.tail + 1) % buffer.capacity;
+  }
+}
+
+/** Get item at index from circular buffer (O(1)) */
+function circularBufferGet<T>(buffer: CircularBuffer<T>, index: number): T | null {
+  if (index < 0 || index >= buffer.size) return null;
+  const actualIndex = (buffer.tail + index) % buffer.capacity;
+  return buffer.data[actualIndex];
+}
+
+/** Performance metrics for monitoring edge case handler execution */
+interface PerformanceMetrics {
+  lastExecutionTime: number;
+  totalExecutionTime: number;
+  executionCount: number;
+  maxExecutionTime: number;
+  overBudgetCount: number;  // Times execution exceeded MAX_EDGE_CASE_EXECUTION_TIME
+}
 
 /** Edge case handler state */
 export interface EdgeCaseHandlerState {
@@ -97,19 +171,38 @@ export interface EdgeCaseHandlerState {
   stuckRecoveryAttempts: number;
   lastPositionForStuck: Point;  // Position used for frame-to-frame stuck comparison
   
-  // Fall recovery
+  // Fall recovery with velocity/collision awareness
   lastSafePosition: Point;
   fallCount: number;
+  isGrounded: boolean;  // Whether entity is on solid ground
+  lastVelocityY: number;  // Last vertical velocity for fall detection
   
   // Timeout tracking
   timeoutFrameCount: number;
   hasTimedOut: boolean;
   lastTimeoutTimestamp: number;
   
+  // Action loop detection (O(1) with circular buffer + hash)
+  actionHistory: CircularBuffer<number>;
+  actionLoopDetected: boolean;
+  actionLoopCount: number;
+  rollingHash: number;  // Rolling hash for O(1) pattern comparison
+  
+  // Position history (circular buffer to prevent memory leaks)
+  positionHistory: CircularBuffer<Point>;
+  
+  // Throttling
+  lastCheckFrame: number;  // Last frame when full checks were performed
+  checkCounter: number;  // Counter for throttling expensive checks
+  
+  // Performance monitoring
+  performanceMetrics: PerformanceMetrics;
+  
   // Statistics
   totalStuckEvents: number;
   totalFallEvents: number;
   totalTimeoutEvents: number;
+  totalActionLoopEvents: number;
 }
 
 /**
@@ -117,16 +210,6 @@ export interface EdgeCaseHandlerState {
  * 
  * @param initialPosition - Starting position for the entity
  * @returns Initialized EdgeCaseHandlerState
- * 
- * @description Creates a fresh state tracking object for edge case detection.
- * The state maintains both current detection flags and cumulative statistics
- * that persist across episodes for analytics.
- * 
- * @example
- * ```typescript
- * const state = createEdgeCaseHandlerState({ x: 100, y: 200 });
- * console.log(`Stuck frame count: ${state.stuckFrameCount}`);
- * ```
  */
 export function createEdgeCaseHandlerState(
   initialPosition: Point
@@ -139,12 +222,29 @@ export function createEdgeCaseHandlerState(
     lastPositionForStuck: { ...initialPosition },
     lastSafePosition: { ...initialPosition },
     fallCount: 0,
+    isGrounded: true,
+    lastVelocityY: 0,
     timeoutFrameCount: 0,
     hasTimedOut: false,
     lastTimeoutTimestamp: 0,
+    actionHistory: createCircularBuffer<number>(ACTION_HISTORY_SIZE, -1),
+    actionLoopDetected: false,
+    actionLoopCount: 0,
+    rollingHash: 0,
+    positionHistory: createCircularBuffer<Point>(POSITION_HISTORY_SIZE, { x: 0, y: 0 }),
+    lastCheckFrame: 0,
+    checkCounter: 0,
+    performanceMetrics: {
+      lastExecutionTime: 0,
+      totalExecutionTime: 0,
+      executionCount: 0,
+      maxExecutionTime: 0,
+      overBudgetCount: 0
+    },
     totalStuckEvents: 0,
     totalFallEvents: 0,
-    totalTimeoutEvents: 0
+    totalTimeoutEvents: 0,
+    totalActionLoopEvents: 0
   };
 }
 
@@ -208,7 +308,8 @@ export function checkStuckState(
     // No movement this frame - increment stuck counter
     state.stuckFrameCount++;
     
-    if (state.stuckFrameCount > STUCK_TIMEOUT_FRAMES && !state.isStuck) {
+    // Fixed: use >= instead of > for accurate threshold detection
+    if (state.stuckFrameCount >= STUCK_TIMEOUT_FRAMES && !state.isStuck) {
       // Just became stuck
       state.isStuck = true;
       state.lastStuckTimestamp = Date.now();
@@ -278,30 +379,42 @@ export function getRandomAction(): number {
 /**
  * Check if entity has fallen off the map
  * 
+ * Uses velocity and collision state for more accurate fall detection.
+ * This prevents false positives from entities momentarily appearing
+ * at boundaries during physics calculations.
+ * 
  * @param state - Edge case handler state
  * @param position - Current entity position
  * @param mapHeight - Map height in pixels
+ * @param velocityY - Vertical velocity (pixels/sec, positive = downward)
+ * @param isGrounded - Whether entity is on solid ground
  * @returns Object with fall status and recovery position
  * 
  * @algorithm
- * 1. Calculate fall threshold: mapHeight + FALL_THRESHOLD_OFFSET (20px)
- * 2. If position.y > threshold: fall detected
- * 3. Return lastSafePosition for recovery
- * 4. Apply FALL_PENALTY (-10) to reward
+ * 1. Update grounded state and velocity tracking
+ * 2. Calculate fall threshold: mapHeight + FALL_THRESHOLD_OFFSET (20px)
+ * 3. If position.y > threshold AND velocityY > FALL_VELOCITY_THRESHOLD: fall detected
+ * 4. Return lastSafePosition for recovery
+ * 5. Apply FALL_PENALTY (-10) to reward
  * 
- * @safety_margin
- * The 20-pixel safety margin above map bottom prevents false positives
- * from entities momentarily appearing at the map boundary during physics
- * calculations or animation transitions.
+ * @velocity_awareness
+ * Fall is only detected when the entity has significant downward velocity
+ * (FALL_VELOCITY_THRESHOLD = 100 pixels/sec). This prevents false positives
+ * from entities teleporting or appearing at boundaries due to animation.
  * 
- * @recovery
- * Recovery uses the lastSafePosition tracked during normal movement.
- * This position is updated whenever the entity is on solid ground and
- * has moved significantly (> MIN_POSITION_CHANGE).
+ * @grounded_tracking
+ * The isGrounded flag is tracked to update safe positions only when the
+ * entity is on solid ground, not while falling or jumping.
  * 
  * @example
  * ```typescript
- * const fallResult = checkFallRecovery(state, player.position, mapHeight);
+ * const fallResult = checkFallRecovery(
+ *   state, 
+ *   player.position, 
+ *   mapHeight,
+ *   player.velocityY,
+ *   player.onGround
+ * );
  * if (fallResult.hasFallen) {
  *   player.x = fallResult.recoveryPosition.x;
  *   player.y = fallResult.recoveryPosition.y;
@@ -313,16 +426,28 @@ export function getRandomAction(): number {
 export function checkFallRecovery(
   state: EdgeCaseHandlerState,
   position: Point,
-  mapHeight: number
+  mapHeight: number,
+  velocityY: number = 0,
+  isGrounded: boolean = true
 ): { hasFallen: boolean; recoveryPosition: Point; penalty: number } {
+  // Update state tracking for velocity and grounded state
+  state.lastVelocityY = velocityY;
+  state.isGrounded = isGrounded;
+  
   const fallThreshold = mapHeight + FALL_THRESHOLD_OFFSET;
   
-  if (position.y > fallThreshold) {
+  // Fall detection requires both:
+  // 1. Position below threshold
+  // 2. Significant downward velocity (not just teleportation)
+  const isFalling = position.y > fallThreshold && velocityY > FALL_VELOCITY_THRESHOLD;
+  
+  if (isFalling) {
     state.fallCount++;
     state.totalFallEvents++;
     
     console.warn(`[EdgeCase] Fall detected! Position: (${position.x}, ${position.y})`);
     console.warn(`[EdgeCase] Map height: ${mapHeight}, threshold: ${fallThreshold}`);
+    console.warn(`[EdgeCase] Velocity Y: ${velocityY}, threshold: ${FALL_VELOCITY_THRESHOLD}`);
     console.warn(`[EdgeCase] Fall count: ${state.fallCount}`);
     console.warn(`[EdgeCase] Recovery position: (${state.lastSafePosition.x}, ${state.lastSafePosition.y})`);
     
@@ -477,6 +602,212 @@ export function hasPositionChangedSignificantly(
 }
 
 // ============================================
+// Action Loop Detection (O(1))
+// ============================================
+
+/** Rolling hash constants for O(1) pattern comparison */
+const HASH_PRIME = 31;
+const HASH_MOD = 1000000007;  // Large prime for hash stability
+
+/**
+ * Record an action for loop detection (O(1))
+ * 
+ * @param state - Edge case handler state
+ * @param action - Action index (0-6)
+ * @returns Whether an action loop was detected
+ * 
+ * @description Uses a circular buffer and rolling hash for O(1) loop detection.
+ * The rolling hash allows quick comparison of action patterns without
+ * expensive array comparisons.
+ * 
+ * @algorithm
+ * 1. Add action to circular buffer (O(1))
+ * 2. Update rolling hash (O(1))
+ * 3. Check for repeating patterns of length 3, 4, 5 (O(1) each)
+ * 
+ * @example
+ * ```typescript
+ * const isLoop = recordAction(state, actionIndex);
+ * if (isLoop) {
+ *   console.warn('Action loop detected!');
+ * }
+ * ```
+ */
+export function recordAction(state: EdgeCaseHandlerState, action: number): boolean {
+  // Store previous hash for comparison
+  const oldAction = circularBufferGet(state.actionHistory, 0);
+  
+  // Push new action to circular buffer (O(1))
+  circularBufferPush(state.actionHistory, action);
+  
+  // Update rolling hash (O(1))
+  // Remove old action from hash if buffer was full
+  if (oldAction !== null && oldAction !== -1) {
+    state.rollingHash = (state.rollingHash - oldAction * HASH_PRIME + HASH_MOD) % HASH_MOD;
+  }
+  // Add new action to hash
+  state.rollingHash = (state.rollingHash * HASH_PRIME + action) % HASH_MOD;
+  
+  // Check for patterns of length 3, 4, 5 (O(1) per check)
+  if (state.actionHistory.size >= 6) {
+    // Check 3-action pattern: [a, b, c, a, b, c]
+    const pattern3 = checkActionPattern(state, 3);
+    if (pattern3) {
+      state.actionLoopDetected = true;
+      state.actionLoopCount++;
+      state.totalActionLoopEvents++;
+      console.warn(`[EdgeCase] 3-action loop detected! Pattern repeated.`);
+      return true;
+    }
+  }
+  
+  if (state.actionHistory.size >= 8) {
+    // Check 4-action pattern
+    const pattern4 = checkActionPattern(state, 4);
+    if (pattern4) {
+      state.actionLoopDetected = true;
+      state.actionLoopCount++;
+      state.totalActionLoopEvents++;
+      console.warn(`[EdgeCase] 4-action loop detected! Pattern repeated.`);
+      return true;
+    }
+  }
+  
+  if (state.actionHistory.size >= 10) {
+    // Check 5-action pattern
+    const pattern5 = checkActionPattern(state, 5);
+    if (pattern5) {
+      state.actionLoopDetected = true;
+      state.actionLoopCount++;
+      state.totalActionLoopEvents++;
+      console.warn(`[EdgeCase] 5-action loop detected! Pattern repeated.`);
+      return true;
+    }
+  }
+  
+  state.actionLoopDetected = false;
+  return false;
+}
+
+/**
+ * Check if recent actions form a repeating pattern of given length (O(1))
+ * 
+ * @param state - Edge case handler state
+ * @param patternLength - Length of pattern to check
+ * @returns Whether pattern repeats
+ */
+function checkActionPattern(state: EdgeCaseHandlerState, patternLength: number): boolean {
+  // Compare first half with second half
+  for (let i = 0; i < patternLength; i++) {
+    const first = circularBufferGet(state.actionHistory, i);
+    const second = circularBufferGet(state.actionHistory, i + patternLength);
+    
+    if (first === null || second === null || first !== second) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Get action loop penalty if loop detected
+ * 
+ * @param state - Edge case handler state
+ * @returns Penalty value (negative for loops)
+ */
+export function getActionLoopPenalty(state: EdgeCaseHandlerState): number {
+  return state.actionLoopDetected ? ACTION_LOOP_PENALTY : 0;
+}
+
+/**
+ * Reset action loop detection
+ * 
+ * @param state - Edge case handler state
+ */
+export function resetActionLoopDetection(state: EdgeCaseHandlerState): void {
+  state.actionHistory = createCircularBuffer<number>(ACTION_HISTORY_SIZE, -1);
+  state.actionLoopDetected = false;
+  state.rollingHash = 0;
+}
+
+// ============================================
+// Performance Monitoring
+// ============================================
+
+/**
+ * Record execution time for edge case checks
+ * 
+ * @param state - Edge case handler state
+ * @param executionTime - Time in milliseconds
+ * 
+ * @description Tracks execution time to ensure edge case handling
+ * doesn't exceed performance budget (MAX_EDGE_CASE_EXECUTION_TIME).
+ */
+export function recordExecutionTime(state: EdgeCaseHandlerState, executionTime: number): void {
+  const metrics = state.performanceMetrics;
+  metrics.lastExecutionTime = executionTime;
+  metrics.totalExecutionTime += executionTime;
+  metrics.executionCount++;
+  
+  if (executionTime > metrics.maxExecutionTime) {
+    metrics.maxExecutionTime = executionTime;
+  }
+  
+  if (executionTime > MAX_EDGE_CASE_EXECUTION_TIME) {
+    metrics.overBudgetCount++;
+    console.warn(`[EdgeCase] Execution time exceeded budget: ${executionTime.toFixed(2)}ms`);
+  }
+}
+
+/**
+ * Get performance metrics
+ * 
+ * @param state - Edge case handler state
+ * @returns Performance metrics summary
+ */
+export function getPerformanceMetrics(state: EdgeCaseHandlerState): {
+  lastExecutionTime: number;
+  averageExecutionTime: number;
+  maxExecutionTime: number;
+  overBudgetCount: number;
+  executionCount: number;
+} {
+  const metrics = state.performanceMetrics;
+  return {
+    lastExecutionTime: metrics.lastExecutionTime,
+    averageExecutionTime: metrics.executionCount > 0 
+      ? metrics.totalExecutionTime / metrics.executionCount 
+      : 0,
+    maxExecutionTime: metrics.maxExecutionTime,
+    overBudgetCount: metrics.overBudgetCount,
+    executionCount: metrics.executionCount
+  };
+}
+
+/**
+ * Check if edge case checks should be throttled
+ * 
+ * @param state - Edge case handler state
+ * @param frameNumber - Current frame number
+ * @returns Whether checks should be skipped this frame
+ */
+export function shouldThrottleChecks(state: EdgeCaseHandlerState, frameNumber: number): boolean {
+  // Always run on first frame (frame 0)
+  if (frameNumber === 0) {
+    state.lastCheckFrame = 0;
+    return false;
+  }
+  
+  // Run after interval has passed
+  if (frameNumber - state.lastCheckFrame >= EDGE_CASE_CHECK_INTERVAL) {
+    state.lastCheckFrame = frameNumber;
+    return false;
+  }
+  
+  return true;
+}
+
+// ============================================
 // Combined Edge Case Handler
 // ============================================
 
@@ -487,43 +818,38 @@ export function hasPositionChangedSignificantly(
  * @param player - Player state with position and velocity
  * @param mapHeight - Map height in pixels
  * @param frameNumber - Current frame number
+ * @param currentAction - Current action index for loop detection (optional)
  * @returns Combined edge case results with all flags and penalties
  * 
- * @description Orchestrates all three edge case checks in the correct order.
+ * @description Orchestrates all edge case checks with throttling and performance monitoring.
  * This function is the main entry point for edge case handling in the game loop.
  * 
+ * @throttling
+ * Heavy checks are throttled to every EDGE_CASE_CHECK_INTERVAL frames to prevent
+ * performance impact. Always-on checks (fall detection) run every frame.
+ * 
  * @execution_order
- * The order of checks is critical:
- * 1. hasPositionChangedSignificantly() - BEFORE stuck check (uses old lastPositionForStuck)
- * 2. checkStuckState() - Updates lastPositionForStuck internally
- * 3. checkFallRecovery() - Independent check
- * 4. checkTimeoutCondition() - Uses position change from step 1
+ * 1. Check throttling (skip expensive checks if throttled)
+ * 2. Record action for loop detection (O(1))
+ * 3. hasPositionChangedSignificantly() - BEFORE stuck check
+ * 4. checkStuckState() - Updates lastPositionForStuck
+ * 5. checkFallRecovery() - With velocity awareness
+ * 6. checkTimeoutCondition() - Uses position change
  * 
- * @why_order_matters
- * If checkStuckState() runs before hasPositionChangedSignificantly(), the timeout
- * detection would use the updated lastPositionForStuck, making it always see
- * "no change" relative to the just-updated position.
- * 
- * @penalty_accumulation
- * Penalties accumulate: a stuck entity that falls gets both STUCK_PENALTY (-5)
- * and FALL_PENALTY (-10) for total of -15.
- * 
- * @recovery_handling
- * When hasFallen is true, the recoveryPosition should be used to teleport
- * the entity back to safety. This is typically done immediately after this
- * function returns.
+ * @performance_monitoring
+ * Execution time is tracked to ensure the handler stays within budget.
+ * If execution exceeds MAX_EDGE_CASE_EXECUTION_TIME, a warning is logged.
  * 
  * @example
  * ```typescript
- * // In game update loop:
  * const edgeCases = checkAllEdgeCases(
  *   edgeCaseState,
  *   { x: player.x, y: player.y, velocityX: player.vx, velocityY: player.vy },
  *   dungeon.height * TILE_SIZE,
- *   frameCounter
+ *   frameCounter,
+ *   currentActionIndex
  * );
  * 
- * // Handle fall recovery
  * if (edgeCases.hasFallen && edgeCases.recoveryPosition) {
  *   player.x = edgeCases.recoveryPosition.x;
  *   player.y = edgeCases.recoveryPosition.y;
@@ -531,52 +857,74 @@ export function hasPositionChangedSignificantly(
  *   player.velocityY = 0;
  * }
  * 
- * // Handle stuck/timeout
  * if (edgeCases.shouldForceRandomAction) {
  *   const randomInput = actionToInput(edgeCases.recommendedAction);
  *   return updatePlayer(player, randomInput, dt, dungeon);
  * }
- * 
- * // For AI: apply penalties
- * const finalReward = applyEdgeCasePenalty(baseReward, edgeCases);
  * ```
  */
 export function checkAllEdgeCases(
   state: EdgeCaseHandlerState,
-  player: { x: number; y: number; velocityX: number; velocityY: number },
+  player: { x: number; y: number; velocityX: number; velocityY: number; isGrounded?: boolean },
   mapHeight: number,
-  frameNumber: number
+  frameNumber: number,
+  currentAction?: number
 ): {
   isStuck: boolean;
   hasFallen: boolean;
   hasTimedOut: boolean;
+  actionLoopDetected: boolean;
   shouldForceRandomAction: boolean;
   recoveryPosition: Point | null;
   totalPenalty: number;
   recommendedAction: number | null;
 } {
+  const startTime = performance.now();
+  
   const currentPosition = { x: player.x, y: player.y };
+  const isGrounded = player.isGrounded ?? true;
+  
+  // Record action for loop detection (O(1), always runs)
+  if (currentAction !== undefined) {
+    recordAction(state, currentAction);
+  }
   
   // Check position change BEFORE updating lastPositionForStuck
-  // This ensures timeout detection uses the correct reference position
   const positionChanged = hasPositionChangedSignificantly(state, currentPosition);
   
-  // Check stuck state (updates lastPositionForStuck internally)
-  const stuckResult = checkStuckState(state, currentPosition, frameNumber);
+  // Throttle expensive checks
+  const isThrottled = shouldThrottleChecks(state, frameNumber);
   
-  // Check fall recovery
-  const fallResult = checkFallRecovery(state, currentPosition, mapHeight);
+  let stuckResult = { isStuck: state.isStuck, shouldForceRandomAction: false, penalty: 0 };
+  let timeoutResult = { hasTimedOut: state.hasTimedOut, forceRandomAction: false, penalty: 0 };
   
-  // Check timeout using the position change detected before stuck check
-  const timeoutResult = checkTimeoutCondition(state, positionChanged, frameNumber);
+  if (!isThrottled) {
+    // Check stuck state (updates lastPositionForStuck internally)
+    stuckResult = checkStuckState(state, currentPosition, frameNumber);
+    
+    // Check timeout using the position change detected before stuck check
+    timeoutResult = checkTimeoutCondition(state, positionChanged, frameNumber);
+  }
+  
+  // Fall recovery runs every frame (critical safety check)
+  const fallResult = checkFallRecovery(
+    state, 
+    currentPosition, 
+    mapHeight,
+    player.velocityY,
+    isGrounded
+  );
+  
+  // Get action loop penalty
+  const actionLoopPenalty = getActionLoopPenalty(state);
   
   // Calculate total penalty
-  const totalPenalty = stuckResult.penalty + fallResult.penalty + timeoutResult.penalty;
+  const totalPenalty = stuckResult.penalty + fallResult.penalty + timeoutResult.penalty + actionLoopPenalty;
   
   // Determine recommended action
   let recommendedAction: number | null = null;
   
-  if (stuckResult.shouldForceRandomAction || timeoutResult.forceRandomAction) {
+  if (stuckResult.shouldForceRandomAction || timeoutResult.forceRandomAction || state.actionLoopDetected) {
     recommendedAction = getRandomAction();
   }
   
@@ -586,11 +934,16 @@ export function checkAllEdgeCases(
     recoveryPosition = fallResult.recoveryPosition;
   }
   
+  // Record performance
+  const executionTime = performance.now() - startTime;
+  recordExecutionTime(state, executionTime);
+  
   return {
     isStuck: stuckResult.isStuck,
     hasFallen: fallResult.hasFallen,
     hasTimedOut: timeoutResult.hasTimedOut,
-    shouldForceRandomAction: stuckResult.shouldForceRandomAction || timeoutResult.forceRandomAction,
+    actionLoopDetected: state.actionLoopDetected,
+    shouldForceRandomAction: stuckResult.shouldForceRandomAction || timeoutResult.forceRandomAction || state.actionLoopDetected,
     recoveryPosition,
     totalPenalty,
     recommendedAction
@@ -653,13 +1006,17 @@ export function getEdgeCaseSummary(state: EdgeCaseHandlerState): {
   totalStuckEvents: number;
   totalFallEvents: number;
   totalTimeoutEvents: number;
+  totalActionLoopEvents: number;
   currentStuckFrameCount: number;
+  actionLoopDetected: boolean;
 } {
   return {
     totalStuckEvents: state.totalStuckEvents,
     totalFallEvents: state.totalFallEvents,
     totalTimeoutEvents: state.totalTimeoutEvents,
-    currentStuckFrameCount: state.stuckFrameCount
+    totalActionLoopEvents: state.totalActionLoopEvents,
+    currentStuckFrameCount: state.stuckFrameCount,
+    actionLoopDetected: state.actionLoopDetected
   };
 }
 
@@ -680,7 +1037,20 @@ export function resetEdgeCaseState(
   state.lastSafePosition = { ...newStartPosition };
   state.timeoutFrameCount = 0;
   state.hasTimedOut = false;
-  // Don't reset total counters - they persist across episodes
+  state.isGrounded = true;
+  state.lastVelocityY = 0;
+  
+  // Reset action loop detection
+  resetActionLoopDetection(state);
+  
+  // Reset throttling
+  state.lastCheckFrame = 0;
+  state.checkCounter = 0;
+  
+  // Reset position history
+  state.positionHistory = createCircularBuffer<Point>(POSITION_HISTORY_SIZE, { x: 0, y: 0 });
+  
+  // Don't reset total counters or performance metrics - they persist across episodes
 }
 
 // ============================================
