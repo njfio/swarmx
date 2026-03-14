@@ -1546,6 +1546,12 @@ impl Conductor {
 
         // Check if it's time to trigger skill evolution
         self.tasks_since_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_evolution,
+            threshold = self.evolution_config.evolution_interval,
+            "skill evolution: {}/{} tasks since last run",
+            self.tasks_since_evolution, self.evolution_config.evolution_interval
+        );
         if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
             self.tasks_since_evolution = 0;
             self.send_skill_evolve_request(task).await;
@@ -1553,6 +1559,12 @@ impl Conductor {
 
         // Check if it's time to trigger scaffold evolution
         self.tasks_since_scaffold_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_scaffold_evolution,
+            threshold = self.evolution_config.scaffold_evolution_interval,
+            "scaffold evolution: {}/{} tasks since last run",
+            self.tasks_since_scaffold_evolution, self.evolution_config.scaffold_evolution_interval
+        );
         if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval {
             self.tasks_since_scaffold_evolution = 0;
             self.send_scaffold_evolve_request(task).await;
@@ -1560,6 +1572,12 @@ impl Conductor {
 
         // Check if it's time to trigger memory consolidation
         self.tasks_since_consolidation += 1;
+        tracing::debug!(
+            counter = self.tasks_since_consolidation,
+            threshold = self.evolution_config.consolidation_interval,
+            "memory consolidation: {}/{} tasks since last run",
+            self.tasks_since_consolidation, self.evolution_config.consolidation_interval
+        );
         if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
             self.tasks_since_consolidation = 0;
             self.send_consolidate_request(task).await;
@@ -1851,6 +1869,12 @@ impl Conductor {
 
         // Count terminal failures toward skill evolution trigger
         self.tasks_since_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_evolution,
+            threshold = self.evolution_config.evolution_interval,
+            "skill evolution: {}/{} tasks since last run",
+            self.tasks_since_evolution, self.evolution_config.evolution_interval
+        );
         if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
             self.tasks_since_evolution = 0;
             self.send_skill_evolve_request(&task).await;
@@ -1858,6 +1882,12 @@ impl Conductor {
 
         // Count terminal failures toward scaffold evolution trigger
         self.tasks_since_scaffold_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_scaffold_evolution,
+            threshold = self.evolution_config.scaffold_evolution_interval,
+            "scaffold evolution: {}/{} tasks since last run",
+            self.tasks_since_scaffold_evolution, self.evolution_config.scaffold_evolution_interval
+        );
         if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval {
             self.tasks_since_scaffold_evolution = 0;
             self.send_scaffold_evolve_request(&task).await;
@@ -1865,6 +1895,12 @@ impl Conductor {
 
         // Count terminal failures toward consolidation trigger
         self.tasks_since_consolidation += 1;
+        tracing::debug!(
+            counter = self.tasks_since_consolidation,
+            threshold = self.evolution_config.consolidation_interval,
+            "memory consolidation: {}/{} tasks since last run",
+            self.tasks_since_consolidation, self.evolution_config.consolidation_interval
+        );
         if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
             self.tasks_since_consolidation = 0;
             self.send_consolidate_request(&task).await;
@@ -2136,6 +2172,7 @@ impl Conductor {
     /// Send a fire-and-forget SkillEvolveRequest to the SkillEvolver (if registered).
     async fn send_skill_evolve_request(&mut self, task: &Task) {
         if !self.agents.contains_key(&AgentId::SkillEvolver) {
+            tracing::warn!("SkillEvolver not registered — skipping skill evolution request");
             return;
         }
 
@@ -2156,6 +2193,7 @@ impl Conductor {
     /// Send a fire-and-forget ConsolidateRequest to the ConsolidationAgent (if registered).
     async fn send_consolidate_request(&mut self, task: &Task) {
         if !self.agents.contains_key(&AgentId::MemoryConsolidator) {
+            tracing::warn!("MemoryConsolidator not registered — skipping consolidation request");
             return;
         }
 
@@ -2260,6 +2298,7 @@ impl Conductor {
     /// Send a fire-and-forget ScaffoldEvolveRequest to the ScaffoldEvolver (if registered).
     async fn send_scaffold_evolve_request(&mut self, task: &Task) {
         if !self.agents.contains_key(&AgentId::ScaffoldEvolver) {
+            tracing::warn!("ScaffoldEvolver not registered — skipping scaffold evolution request");
             return;
         }
 
