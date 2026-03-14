@@ -14,10 +14,35 @@ A browser-based game built with Phaser.js featuring procedural dungeon generatio
 
 - [Features](#-features)
 - [Quick Start](#-quick-start)
-- [Controls](#-controls)
-- [Game Mechanics](#-game-mechanics)
-- [AI Training System](#-ai-training-system)
-- [API Documentation](#-api-documentation)
+- [🎮 Complete Controls Guide](#-complete-controls-guide)
+  - [Keyboard Controls](#keyboard-controls)
+  - [Gamepad Controls](#gamepad-controls)
+  - [Mobile Touch Controls](#mobile-touch-controls)
+  - [Control Remapping](#control-remapping)
+  - [Debug & Hotkeys](#debug--hotkeys)
+- [🎯 Game Mechanics](#-game-mechanics)
+  - [Player Stats & Abilities](#player-stats--abilities)
+  - [Movement System](#movement-system)
+  - [Combat System](#combat-system)
+  - [Enemy Types](#enemy-types)
+  - [Items & Inventory](#items--inventory)
+  - [Dungeon Themes](#dungeon-themes)
+  - [Difficulty Modes](#difficulty-modes)
+- [🤖 AI Training System](#-ai-training-system)
+  - [Getting Started with AI Training](#getting-started-with-ai-training)
+  - [Training Dashboard](#training-dashboard)
+  - [AI Architecture](#ai-architecture)
+  - [Reward System](#reward-system)
+  - [Hyperparameters](#hyperparameters)
+  - [Training Controls](#training-controls)
+  - [AI Performance Metrics](#ai-performance-metrics)
+  - [Exporting Training Data](#exporting-training-data)
+- [📚 API Documentation](#-api-documentation)
+  - [Core Game API](#core-game-api)
+  - [Dungeon Generation API](#dungeon-generation-api)
+  - [Entity API](#entity-api)
+  - [AI Agent API](#ai-agent-api)
+  - [Edge Case Handling API](#edge-case-handling-api)
 - [Test Coverage](#-test-coverage)
 - [Security](#-security)
 - [Architecture](#-architecture)
@@ -79,20 +104,20 @@ npm run build
 npx serve dist
 ```
 
-## 🎮 Controls
+## 🎮 Complete Controls Guide
 
 ### Keyboard Controls
 
-| Action | Primary Key | Alternative Keys |
-|--------|-------------|------------------|
-| **Move Left** | `←` (Arrow Left) | `A` |
-| **Move Right** | `→` (Arrow Right) | `D` |
-| **Jump** | `↑` (Arrow Up) | `W`, `Space` |
-| **Attack** | `J` | `Z` |
-| **Special** | `K` | `X` |
-| **Use Item** | `I` | `C` |
-| **Pause** | `Escape` | `P` |
-| **Toggle Map** | `M` | `Tab` |
+| Action | Primary Key | Alternative Keys | Description |
+|--------|-------------|------------------|-------------|
+| **Move Left** | `←` (Arrow Left) | `A` | Move character left |
+| **Move Right** | `→` (Arrow Right) | `D` | Move character right |
+| **Jump** | `↑` (Arrow Up) | `W`, `Space` | Jump / Wall jump |
+| **Attack** | `J` | `Z` | Primary attack (3-hit combo) |
+| **Special** | `K` | `X` | Special ability |
+| **Use Item** | `I` | `C` | Use selected inventory item |
+| **Toggle Map** | `M` | `Tab` | Show/hide mini-map |
+| **Pause** | `Escape` | `P` | Pause game |
 
 ### Gamepad Controls (HTML5 Gamepad API)
 
@@ -104,6 +129,28 @@ npx serve dist
 | **Special** | Y Button (3) |
 | **Use Item** | B Button (1) |
 | **Pause** | Start Button |
+
+### Mobile Touch Controls
+
+When playing on mobile devices (screens >5"), virtual touch buttons appear:
+
+```
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│  [MAP]  [PAUSE]                                     │
+│                                                     │
+│                         [JUMP]      [SPECIAL]       │
+│                                                     │
+│   [←]    [→]                                       │
+│                                                     │
+│   [ATTACK]  [USE ITEM]                              │
+│                                                     │
+└─────────────────────────────────────────────────────┘
+```
+
+- **D-Pad Area**: Left side of screen for movement
+- **Action Buttons**: Right side for jump, attack, special
+- **Menu Buttons**: Top corners for map and pause
 
 ### Control Remapping
 
@@ -125,48 +172,66 @@ const saved = localStorage.getItem('my_controls');
 setControlMapping(JSON.parse(saved));
 ```
 
-### Debug Controls
+### Debug & Hotkeys
 
-| Key | Function |
-|-----|----------|
-| `F3` | Toggle debug overlay (player position, velocity, state) |
-| `F4` | Toggle FPS counter |
-| `F5` | Quick save (slot 1) |
-| `F9` | Quick load (slot 1) |
-| `F11` | Toggle fullscreen |
+| Key | Function | Availability |
+|-----|----------|--------------|
+| `F3` | Toggle debug overlay (player position, velocity, state) | Always |
+| `F4` | Toggle FPS counter | Always |
+| `F5` | Quick save (slot 1) | In-game |
+| `F9` | Quick load (slot 1) | In-game |
+| `F11` | Toggle fullscreen | Always |
 
 ## 🎯 Game Mechanics
 
-### Player
+### Player Stats & Abilities
 
-- **Health**: 100 HP (displayed in top-left health bar)
-- **Attack Power**: 25 base damage
-- **Movement Speed**: 150 pixels/second
-- **Jump Velocity**: -350 (negative = upward)
+| Stat | Value | Description |
+|------|-------|-------------|
+| **Health** | 100 HP | Current/max health displayed in top-left health bar |
+| **Attack Power** | 25 base damage | Damage per hit (modified by power-ups) |
+| **Movement Speed** | 150 px/s | Horizontal movement velocity |
+| **Jump Velocity** | -350 | Upward velocity on jump (negative = upward) |
+| **Invincibility** | 1000ms | Duration of invincibility after taking damage |
+| **Combo Window** | 500ms | Time window to chain attacks for combo |
 
 ### Movement System
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│  Ground Movement                                         │
-│  • Horizontal: Acceleration-based with friction         │
-│  • Variable jump height (hold jump for higher)          │
-│                                                         │
-│  Air Movement                                           │
-│  • Full air control                                     │
-│  • Coyote time: 100ms grace period after leaving edge   │
-│  • Jump buffer: 100ms input buffer before landing       │
-│                                                         │
-│  Wall Mechanics                                         │
-│  • Wall slide: Reduced fall speed when against wall     │
-│  • Wall jump: Launch away from wall with upward velocity │
-└─────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│  GROUND MOVEMENT                                                 │
+│  ├─ Horizontal: Acceleration-based with friction                 │
+│  ├─ Variable jump height: Hold jump for higher jumps             │
+│  └─ Coyote time: 100ms grace period after leaving edge           │
+│                                                                  │
+│  AIR MOVEMENT                                                    │
+│  ├─ Full air control while airborne                              │
+│  ├─ Jump buffer: 100ms input buffer before landing               │
+│  └─ Fall speed capped at 600 px/s (terminal velocity)            │
+│                                                                  │
+│  WALL MECHANICS                                                  │
+│  ├─ Wall slide: Reduced fall speed when against wall             │
+│  ├─ Wall jump: Launch away from wall with upward velocity        │
+│  └─ Wall jump velocity: X=200, Y=-300 (diagonal launch)         │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+**Movement Constants:**
+```typescript
+GRAVITY = 800;              // pixels/second²
+PLAYER_SPEED = 150;         // pixels/second
+JUMP_VELOCITY = -350;       // upward velocity
+WALL_JUMP_VELOCITY_X = 200; // horizontal wall jump
+WALL_JUMP_VELOCITY_Y = -300;// vertical wall jump
+WALL_SLIDE_VELOCITY = 100;  // reduced fall speed on wall
+COYOTE_TIME = 100;          // ms grace period after leaving edge
+JUMP_BUFFER_TIME = 100;     // ms input buffer before landing
 ```
 
 ### Combat System
 
 ```
-3-Hit Combo Chain:
+3-HIT COMBO CHAIN:
 ┌──────────┐    ┌──────────┐    ┌──────────┐
 │ Attack 1 │ →  │ Attack 2 │ →  │ Attack 3 │
 │ (100ms)  │    │ (120ms)  │    │ (150ms)  │
@@ -175,57 +240,121 @@ setControlMapping(JSON.parse(saved));
        ↑                              │
        └──────── 500ms window ────────┘
                  (chain attacks)
+
+HITBOX:
+┌────────────────────┐
+│ Attack Range: 32px │
+│ Width: 24px        │
+│ Height: 16px       │
+│ Direction: Facing  │
+└────────────────────┘
 ```
+
+**Combat Tips:**
+- Chain attacks within 500ms for combo multiplier
+- Third hit in combo deals 1.5x damage
+- Invincibility frames prevent damage spam
+- Wall-jump attacks can surprise enemies
 
 ### Enemy Types
 
-| Type | Health | Damage | Range | Behavior |
-|------|--------|--------|-------|----------|
-| **Soldier** | 50 HP | 15 | 1.5 tiles | Patrol → Chase → Melee |
-| **Archer** | 30 HP | 20 | 10 tiles | Stationary → Shoot → Retreat |
-| **Boss** | 200 HP | 30 | 2 tiles | Aggressive chase → Heavy attacks |
+| Type | Health | Damage | Speed | Range | Behavior |
+|------|--------|--------|-------|-------|----------|
+| **Soldier** | 50 HP | 15 | 80 px/s | 1.5 tiles | Patrol → Chase → Melee |
+| **Archer** | 30 HP | 20 | 60 px/s | 10 tiles | Stationary → Shoot → Retreat |
+| **Boss** | 200 HP | 30 | 100 px/s | 2 tiles | Aggressive chase → Heavy attacks |
 
-### Items
+**Enemy State Machine:**
+```
+IDLE → PATROL → CHASE → ATTACK
+  ↑       ↓        ↓       ↓
+  └───────┴────────┴───────┘
+                ↓
+              HURT
+                ↓
+              DEAD
+```
 
-| Item | Effect | Drop Rate |
-|------|--------|-----------|
-| ❤️ **Health Potion** | Restores 25 HP | 30% |
-| ⭐ **Power Up** | +10 Attack for 30s | 15% |
-| 🔑 **Key** | Opens locked doors | 10% |
-| ⚡ **Speed Boost** | +30% Speed for 20s | 10% |
-| 💖 **Extra Life** | +50 Max HP | 5% |
+**Enemy AI Behaviors:**
+
+| State | Trigger | Action |
+|-------|---------|--------|
+| **IDLE** | No player in range | Stand still, look around |
+| **PATROL** | After IDLE timer | Follow patrol path |
+| **CHASE** | Player in aggro range | Move toward player |
+| **ATTACK** | Player in attack range | Perform attack |
+| **HURT** | Taking damage | Stunned briefly |
+| **DEAD** | Health ≤ 0 | Remove from game |
+
+### Items & Inventory
+
+| Item | Effect | Duration | Drop Rate | Stack |
+|------|--------|----------|-----------|-------|
+| ❤️ **Health Potion** | Restores 25 HP | Instant | 30% | 5 |
+| ⭐ **Power Up** | +10 Attack | 30s | 15% | 3 |
+| 🔑 **Key** | Opens locked doors | Permanent | 10% | 5 |
+| ⚡ **Speed Boost** | +30% Speed | 20s | 10% | 3 |
+| 💖 **Extra Life** | +50 Max HP | Permanent | 5% | 1 |
+
+**Inventory System:**
+- Press `I` to use selected item
+- Items stack up to maximum stack size
+- Ground items despawn after 30 seconds
+- Full inventory drops new items on ground
 
 ### Dungeon Themes
 
-| Theme | Description | Colors |
-|-------|-------------|--------|
-| 🏔️ **Cave** | Dark stone caverns | Gray tones |
-| 🏛️ **Temple** | Ancient ruins | Brown/gold |
-| 🏰 **Fortress** | Military stronghold | Steel gray |
+| Theme | Description | Colors | Ambience |
+|-------|-------------|--------|----------|
+| 🏔️ **Cave** | Dark stone caverns | Gray tones | 40% light |
+| 🏛️ **Temple** | Ancient ruins | Brown/gold | 50% light |
+| 🏰 **Fortress** | Military stronghold | Steel gray | 30% light |
+
+**Theme Affects:**
+- Floor and wall color palettes
+- Ambient lighting intensity
+- Background color
+- Accent colors for decorations
+
+### Difficulty Modes
+
+| Difficulty | Enemy Damage | Health Drops | Enemy Count |
+|------------|--------------|--------------|-------------|
+| **EASY** | -20% | +50% | -30% |
+| **NORMAL** | Standard | Standard | Standard |
+| **HARD** | +30% | -25% | +30% |
+
+**Difficulty Scaling:**
+- Level 1-5: Base difficulty
+- Level 6-10: +10% enemy stats
+- Level 11-20: +20% enemy stats
+- Level 21+: +30% enemy stats (caps at +50%)
 
 ## 🤖 AI Training System
 
-### Overview
+### Getting Started with AI Training
 
-The game includes a Deep Q-Network (DQN) agent that learns to play through reinforcement learning. The AI observes the game state and learns which actions lead to the highest rewards.
+The game includes a Deep Q-Network (DQN) agent that learns to play through reinforcement learning.
 
-### Starting AI Training
+**Starting AI Training:**
 
 1. **From Main Menu**: Select "AI Training" option
 2. **In-Game**: Enable "AI Mode" in settings before starting
 
 **Training Modes:**
-- **Training Mode**: Agent explores with epsilon-greedy policy
-- **Evaluation Mode**: Test trained agent without exploration
-- **Demonstration Mode**: Watch trained agent play in real-time
+| Mode | Description | Use Case |
+|------|-------------|----------|
+| **Training** | Agent explores with epsilon-greedy policy | Learning phase |
+| **Evaluation** | Test trained agent without exploration | Performance testing |
+| **Demonstration** | Watch trained agent play in real-time | Showcase |
 
 **Speed Controls:**
-- Press `+` to increase training speed
-- Press `-` to decrease training speed
-- Press `Space` to pause/resume training
-- Press `R` to reset the agent
-
-For detailed training guidance, see [AI_TRAINING.md](AI_TRAINING.md).
+| Speed | Description | Use Case |
+|-------|-------------|----------|
+| 1x | Real-time | Watching learning |
+| 5x | 5x faster | Quick training |
+| 10x | 10x faster | Extended training |
+| Max | No rendering | Fastest possible |
 
 ### Training Dashboard
 
@@ -249,6 +378,25 @@ The training visualization shows:
 │0.0234│     12.5     │     8%                                 │
 └─────────────────────────────────────────────────────────────┘
 ```
+
+**Key Metrics Explained:**
+
+| Metric | Description | Good Value | Warning Signs |
+|--------|-------------|------------|---------------|
+| **Episode** | Total training episodes completed | - | - |
+| **Avg Reward** | Rolling 100-episode average reward | > 50 | Stays near 0 |
+| **Best** | Highest single-episode reward | > 100 | Never improves |
+| **Epsilon** | Exploration rate (0-1) | Decreasing | Stuck at 1.0 |
+| **Memory** | Experience buffer utilization | > 50% | Stays empty |
+| **Loss** | Neural network training loss | < 0.1 | Oscillating wildly |
+| **Episodes/sec** | Training speed | > 5 | < 1 |
+| **Success Rate** | % of episodes reaching exit | > 20% | < 1% |
+
+**Reading the Charts:**
+
+- **Reward Chart** (top-left): Upward trend = improving, high variance = exploring
+- **Loss Chart** (top-center): Should decrease, spikes = rare experiences
+- **Epsilon Meter** (top-right): Full = 100% exploration, empty = 100% exploitation
 
 ### AI Architecture
 
@@ -292,61 +440,163 @@ Neural Network:
 
 The AI receives rewards/penalties based on actions:
 
-| Event | Reward |
-|-------|--------|
-| Survive each step | +0.1 |
-| Defeat enemy | +10 |
-| Collect item | +5 |
-| Explore new tile | +2 |
-| Reach exit | +100 |
-| Take damage | -10 |
-| Get stuck | -5 |
-| Die | -50 |
+| Event | Reward | Notes |
+|-------|--------|-------|
+| Survive each step | +0.1 | Passive survival reward |
+| Defeat enemy | +10 | Per enemy killed |
+| Collect item | +5 | Per item picked up |
+| Explore new tile | +2 | Prevents camping |
+| Move toward exit | +0.1 | Per step closer |
+| Take damage | -10 | Penalty for getting hit |
+| Get stuck (500+ frames) | -5 | Prevents looping |
+| Die | -50 | Strong penalty |
+| Reach exit | +100 | Level completion bonus |
+
+**Reward Shaping Tips:**
+- Balance immediate rewards (survival) with long-term goals (exit)
+- Death penalty should discourage risky behavior
+- Exploration bonus prevents local optima
+- Stuck detection automatically penalizes repetitive behavior
 
 ### Hyperparameters
 
-| Parameter | Value | Description |
-|-----------|-------|-------------|
-| Learning Rate | 0.001 | How fast the network learns |
-| Gamma (γ) | 0.95 | Discount factor for future rewards |
-| Epsilon (ε) | 1.0 → 0.01 | Exploration rate (decays) |
-| Epsilon Decay | 0.995 | Epsilon reduction per episode |
-| Batch Size | 32 | Training samples per step |
-| Memory Size | 100,000 | Experience buffer capacity |
-| Target Update | 1,000 steps | Target network sync frequency |
+| Parameter | Default | Range | Description |
+|-----------|---------|-------|-------------|
+| Learning Rate | 0.001 | 0.0001-0.01 | Neural network learning speed |
+| Gamma (γ) | 0.95 | 0.9-0.999 | Discount factor for future rewards |
+| Epsilon (ε) | 1.0 | 0.0-1.0 | Initial exploration rate |
+| Epsilon Decay | 0.995 | 0.99-0.9999 | Epsilon reduction per episode |
+| Epsilon Min | 0.01 | 0.001-0.1 | Minimum exploration rate |
+| Batch Size | 32 | 16-128 | Training samples per step |
+| Memory Size | 100,000 | 10k-1M | Experience buffer capacity |
+| Target Update | 1,000 steps | 100-10,000 | Target network sync frequency |
 
-### Keyboard Shortcuts (Training Mode)
+**Tuning Guidelines:**
 
-| Key | Action |
-|-----|--------|
-| `Space` | Start/Pause training |
-| `R` | Reset agent |
-| `S` | Save model to localStorage |
-| `L` | Load model from localStorage |
-| `P` | Toggle pause |
-| `Esc` | Return to menu |
+| Parameter | Too Low | Optimal | Too High |
+|-----------|---------|---------|----------|
+| Learning Rate | Slow convergence | 0.001 | Unstable, diverges |
+| Gamma | Short-sighted | 0.95 | Too far-sighted |
+| Epsilon Decay | Fast transition | 0.995 | Never exploits |
+| Batch Size | Noisy gradients | 32 | Slow training |
+
+### Training Controls
+
+| Key | Action | Context |
+|-----|--------|---------|
+| `Space` | Start/Pause training | Training mode |
+| `R` | Reset agent | Training mode |
+| `S` | Save model to localStorage | Training mode |
+| `L` | Load model from localStorage | Training mode |
+| `E` | Export training data (CSV) | Training mode |
+| `P` | Toggle pause | Training mode |
+| `Esc` | Return to menu | Training mode |
+| `+` | Increase speed | Training mode |
+| `-` | Decrease speed | Training mode |
+
+### AI Performance Metrics
+
+The AI system tracks comprehensive metrics:
+
+```typescript
+interface AgentMetrics {
+  totalEpisodes: number;      // Total training episodes
+  totalSteps: number;         // Total training steps
+  currentEpsilon: number;     // Current exploration rate
+  averageReward: number;      // Rolling 100-episode average
+  bestReward: number;         // Best episode reward
+  trainingLoss: number;       // Latest training loss
+  memoryUsage: number;        // Replay buffer utilization
+  episodesPerSecond: number;  // Training speed
+}
+```
+
+**Expected Training Phases:**
+
+| Phase | Episodes | Behavior | Metrics |
+|-------|----------|----------|---------|
+| **Exploration** | 0-100 | Random actions, learns basics | High epsilon, low reward |
+| **Early Learning** | 100-500 | Discovers enemies hurt | Epsilon decreasing |
+| **Skill Development** | 500-2000 | Learns to fight/navigate | Reward increasing |
+| **Mastery** | 2000+ | Efficient completion | Low epsilon, high reward |
+
+### Exporting Training Data
+
+**Export as CSV:**
+```javascript
+const csv = agent.exportTrainingData();
+// Returns: episode,reward,avg_reward_100,epsilon
+```
+
+**Export as JSON:**
+```javascript
+const data = {
+  metrics: agent.getMetrics(),
+  history: agent.rewardHistory,
+  config: agent.hyperparams
+};
+```
+
+**Visualize Externally:**
+- Excel/Sheets: Create charts from CSV
+- Python/Matplotlib: Custom plots
+- TensorBoard: Advanced visualization
 
 ## 📚 API Documentation
 
-### Core Game Functions
+This section provides comprehensive documentation for all public APIs, including parameters, return types, and usage examples. For implementation details, see the source files in `src/`.
 
-#### `initGame(config: GameConfig): GameSession`
+### Core Game API
+
+#### `initGame(config: Partial<GameConfig>): GameSession`
 
 Initialize a new game session with the specified configuration.
 
+**Parameters:**
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `config.difficulty` | `Difficulty` | `'NORMAL'` | Game difficulty level |
+| `config.theme` | `DungeonTheme` | `'CAVE'` | Visual dungeon theme |
+| `config.aiMode` | `boolean` | `false` | Enable AI agent control |
+| `config.debugMode` | `boolean` | `false` | Enable debug overlays |
+| `config.seed` | `number?` | `undefined` | Fixed seed for reproducibility |
+| `config.startingLevel` | `number?` | `1` | Starting level number |
+
+**Returns:** `GameSession` - Complete game state ready for gameplay
+
+**Example:**
 ```typescript
-const session = initGame({
-  difficulty: 'NORMAL',
-  theme: 'CAVE',
-  aiMode: false,
-  debugMode: false
+// Human player mode
+const session = initGame({ 
+  difficulty: 'NORMAL', 
+  theme: 'CAVE' 
+});
+
+// AI training mode with reproducible seed
+const aiSession = initGame({ 
+  difficulty: 'NORMAL', 
+  theme: 'TEMPLE', 
+  aiMode: true,
+  seed: 12345
 });
 ```
 
+---
+
 #### `updateGame(session: GameSession, input: InputState, dt: number): GameSession`
 
-Update game state based on input and delta time.
+Update game state for one frame based on input and delta time.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `session` | `GameSession` | Current game session |
+| `input` | `InputState` | Current input state |
+| `dt` | `number` | Delta time in milliseconds |
+
+**Returns:** `GameSession` - Updated game state
+
+**Example:**
 ```typescript
 const input: InputState = {
   left: true,
@@ -358,77 +608,205 @@ const input: InputState = {
   pause: false
 };
 
-const updatedSession = updateGame(currentSession, input, 16.67); // 60 FPS
+const updatedSession = updateGame(currentSession, input, 16.67);
 ```
+
+---
 
 #### `checkLevelComplete(session: GameSession): boolean`
 
 Check if the current level is complete (player reached exit).
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `session` | `GameSession` | Current game session |
+
+**Returns:** `boolean` - True if player is on exit tile
+
+**Example:**
 ```typescript
 if (checkLevelComplete(session)) {
   const nextLevelSession = advanceLevel(session);
 }
 ```
 
+---
+
 #### `advanceLevel(session: GameSession): GameSession`
 
 Advance to the next level with increased difficulty.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `session` | `GameSession` | Current game session |
+
+**Returns:** `GameSession` - New session with next level
+
+**Example:**
 ```typescript
 const nextLevel = advanceLevel(currentSession);
 console.log(`Advanced to level ${nextLevel.currentLevel}`);
 ```
 
-### Dungeon Generation Module
+---
 
-#### `generateDungeon(config: DungeonConfig): DungeonState`
+#### `calculateReward(prev: GameSession, curr: GameSession): number`
 
-Generate a complete dungeon level.
+Calculate reward for AI agent based on state transition.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `prev` | `GameSession` | Previous game state |
+| `curr` | `GameSession` | Current game state |
+
+**Returns:** `number` - Reward value for AI training
+
+**Example:**
+```typescript
+const reward = calculateReward(previousSession, currentSession);
+console.log(`Reward: ${reward}`);
+```
+
+### Dungeon Generation API
+
+#### `generateDungeon(config: Partial<DungeonGenConfig>): DungeonState`
+
+Generate a complete dungeon level using BSP + Cellular Automata hybrid algorithm.
+
+**Parameters:**
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `config.seed` | `number` | `Date.now()` | Random seed for reproducibility |
+| `config.width` | `number` | `51` | Dungeon width (must be odd, 21-201) |
+| `config.height` | `number` | `51` | Dungeon height (must be odd, 21-201) |
+| `config.theme` | `DungeonTheme` | `'CAVE'` | Visual theme |
+| `config.difficulty` | `Difficulty` | `'NORMAL'` | Affects enemy density |
+| `config.minRooms` | `number` | `5` | Minimum number of rooms |
+| `config.maxRooms` | `number` | `12` | Maximum number of rooms |
+| `config.roomConfig` | `RoomConfig` | defaults | Room size constraints |
+| `config.extraConnections` | `number` | `2` | Extra corridors for loops |
+
+**Returns:** `DungeonState` - Complete dungeon with tiles, rooms, entities
+
+**Throws:** `DungeonGenerationError` if dimensions are invalid or generation fails
+
+**Example:**
 ```typescript
 import { generateDungeon } from '@dungeon/generator';
 
 const dungeon = generateDungeon({
-  seed: Date.now(),
+  seed: 12345,
   width: 80,
   height: 80,
   theme: 'TEMPLE',
   difficulty: 'NORMAL',
   minRooms: 6,
   maxRooms: 12,
-  roomMinSize: 6,
-  roomMaxSize: 14
+  roomConfig: {
+    minWidth: 6,
+    maxWidth: 14,
+    minHeight: 6,
+    maxHeight: 14
+  }
 });
+
+console.log(`Generated ${dungeon.rooms.length} rooms`);
+console.log(`Entry: (${dungeon.entryPosition.x}, ${dungeon.entryPosition.y})`);
+console.log(`Exit: (${dungeon.exitPosition.x}, ${dungeon.exitPosition.y})`);
 ```
 
-#### `getTile(dungeon: DungeonState, x: number, y: number): TileType`
+---
+
+#### `getTileAt(dungeon: DungeonState, x: number, y: number): TileType`
 
 Get the tile type at the specified coordinates.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `dungeon` | `DungeonState` | Dungeon to query |
+| `x` | `number` | X coordinate in tile space |
+| `y` | `number` | Y coordinate in tile space |
+
+**Returns:** `TileType` - Tile type at position (VOID if out of bounds)
+
+**Example:**
 ```typescript
-const tile = getTile(dungeon, 10, 15);
+const tile = getTileAt(dungeon, player.tileX, player.tileY);
 if (tile === TileType.EXIT) {
-  console.log('Found exit!');
+  console.log('Player reached the exit!');
 }
 ```
 
-#### `isWalkable(dungeon: DungeonState, x: number, y: number): boolean`
+---
 
-Check if a tile is walkable (floor or exit).
+#### `isWalkableAt(dungeon: DungeonState, x: number, y: number): boolean`
 
+Check if a tile is walkable (not a wall or blocking tile).
+
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `dungeon` | `DungeonState` | Dungeon to query |
+| `x` | `number` | X coordinate |
+| `y` | `number` | Y coordinate |
+
+**Returns:** `boolean` - True if tile can be walked on
+
+**Example:**
 ```typescript
-if (isWalkable(dungeon, playerX, playerY)) {
-  // Player can move here
+if (isWalkableAt(dungeon, newTileX, newTileY)) {
+  player.tileX = newTileX;
+  player.tileY = newTileY;
 }
 ```
 
-### Entity Module
+---
+
+#### `findPath(dungeon: DungeonState, from: Point, to: Point): Point[] | null`
+
+Find an optimal path between two points using A* pathfinding.
+
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `dungeon` | `DungeonState` | Dungeon to pathfind in |
+| `from` | `Point` | Starting position |
+| `to` | `Point` | Target position |
+
+**Returns:** `Point[] | null` - Array of points forming path, or null if unreachable
+
+**Example:**
+```typescript
+const path = findPath(dungeon, 
+  { x: enemy.tileX, y: enemy.tileY },
+  { x: player.tileX, y: player.tileY }
+);
+
+if (path) {
+  const nextStep = path[1]; // Skip current position
+  enemy.tileX = nextStep.x;
+  enemy.tileY = nextStep.y;
+}
+```
+
+### Entity API
 
 #### `createPlayer(spawnPoint: Point): PlayerState`
 
 Create a new player at the specified position.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `spawnPoint` | `Point` | Tile coordinates for spawn |
+
+**Returns:** `PlayerState` - Initialized player state
+
+**Example:**
 ```typescript
 import { createPlayer } from '@entities/player';
 
@@ -436,18 +814,42 @@ const player = createPlayer(dungeon.entryPosition);
 console.log(`Player health: ${player.health}/${player.maxHealth}`);
 ```
 
+---
+
 #### `updatePlayer(player: PlayerState, input: InputState, dt: number, dungeon: DungeonState): PlayerState`
 
 Update player state based on input and environment.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `player` | `PlayerState` | Current player state |
+| `input` | `InputState` | Current input state |
+| `dt` | `number` | Delta time in milliseconds |
+| `dungeon` | `DungeonState` | Current dungeon |
+
+**Returns:** `PlayerState` - Updated player state
+
+**Example:**
 ```typescript
 const updatedPlayer = updatePlayer(player, inputState, dt, dungeon);
 ```
+
+---
 
 #### `applyDamage(player: PlayerState, damage: number): PlayerState`
 
 Apply damage to the player.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `player` | `PlayerState` | Current player state |
+| `damage` | `number` | Damage amount to apply |
+
+**Returns:** `PlayerState` - Updated player state with damage applied
+
+**Example:**
 ```typescript
 const damagedPlayer = applyDamage(player, 15);
 if (damagedPlayer.health <= 0) {
@@ -455,30 +857,68 @@ if (damagedPlayer.health <= 0) {
 }
 ```
 
+---
+
 #### `createEnemy(type: EnemyType, spawnPoint: Point, difficulty: Difficulty): EnemyState`
 
 Create a new enemy.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `type` | `EnemyType` | Type of enemy to create |
+| `spawnPoint` | `Point` | Tile coordinates for spawn |
+| `difficulty` | `Difficulty` | Affects enemy stats |
+
+**Returns:** `EnemyState` - Initialized enemy state
+
+**Example:**
 ```typescript
 import { createEnemy } from '@entities/enemy';
 
 const soldier = createEnemy('SOLDIER', { x: 10, y: 15 }, 'NORMAL');
 ```
 
+---
+
 #### `updateEnemy(enemy: EnemyState, player: PlayerState, dungeon: DungeonState, dt: number): EnemyState`
 
 Update enemy AI and state.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `enemy` | `EnemyState` | Current enemy state |
+| `player` | `PlayerState` | Current player state |
+| `dungeon` | `DungeonState` | Current dungeon |
+| `dt` | `number` | Delta time in milliseconds |
+
+**Returns:** `EnemyState` - Updated enemy state
+
+**Example:**
 ```typescript
 const updatedEnemy = updateEnemy(enemy, player, dungeon, dt);
 ```
 
-### AI Agent Module
+### AI Agent API
 
-#### `DQNAgent`
+#### `new DQNAgent(hyperparams?: Partial<DQNHyperparameters>)`
 
-The Deep Q-Network agent for reinforcement learning.
+Create a new DQN agent for reinforcement learning.
 
+**Parameters:**
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `hyperparams.learningRate` | `number` | `0.001` | Neural network learning rate |
+| `hyperparams.gamma` | `number` | `0.95` | Discount factor |
+| `hyperparams.epsilon` | `number` | `1.0` | Initial exploration rate |
+| `hyperparams.epsilonDecay` | `number` | `0.995` | Epsilon decay per episode |
+| `hyperparams.epsilonMin` | `number` | `0.01` | Minimum exploration rate |
+| `hyperparams.batchSize` | `number` | `32` | Training batch size |
+| `hyperparams.memorySize` | `number` | `100000` | Experience buffer size |
+| `hyperparams.targetUpdateFreq` | `number` | `1000` | Target network update frequency |
+
+**Example:**
 ```typescript
 import { DQNAgent } from '@ai/agent';
 
@@ -486,36 +926,67 @@ const agent = new DQNAgent({
   learningRate: 0.001,
   gamma: 0.95,
   epsilon: 1.0,
-  epsilonDecay: 0.995,
-  memorySize: 100000,
-  batchSize: 32
+  batchSize: 32,
+  memorySize: 100000
 });
 
 await agent.initialize();
 ```
 
+---
+
 #### `agent.observe(state: GameSession): ObservationVector`
 
-Convert game state to observation vector.
+Convert game state to 64-dimensional observation vector.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `state` | `GameSession` | Current game session |
+
+**Returns:** `ObservationVector` (Float32Array) - 64-element normalized observation
+
+**Example:**
 ```typescript
 const observation = agent.observe(gameSession);
 console.log(`Observation size: ${observation.length}`); // 64
 ```
 
+---
+
 #### `agent.act(observation: ObservationVector): number`
 
-Select an action based on current observation.
+Select an action based on current observation using epsilon-greedy policy.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `observation` | `ObservationVector` | Current observation vector |
+
+**Returns:** `number` - Action index (0-6)
+
+**Example:**
 ```typescript
 const action = agent.act(observation);
 // 0: None, 1: Left, 2: Right, 3: Jump, 4: Attack, 5: Left+Jump, 6: Right+Jump
 ```
 
+---
+
 #### `agent.storeTransition(state, action, reward, nextState, done): void`
 
 Store experience in replay buffer.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `state` | `ObservationVector` | Previous observation |
+| `action` | `number` | Action taken |
+| `reward` | `number` | Reward received |
+| `nextState` | `ObservationVector` | Next observation |
+| `done` | `boolean` | Whether episode ended |
+
+**Example:**
 ```typescript
 agent.storeTransition(
   prevState,
@@ -526,36 +997,62 @@ agent.storeTransition(
 );
 ```
 
+---
+
 #### `agent.replay(): Promise<number>`
 
 Train the network on a batch of experiences.
 
+**Returns:** `Promise<number>` - Training loss value
+
+**Example:**
 ```typescript
 const loss = await agent.replay();
 console.log(`Training loss: ${loss}`);
 ```
 
+---
+
 #### `agent.save(location: string): Promise<void>`
 
 Save model to storage.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `location` | `string` | Storage location ('local' for localStorage) |
+
+**Example:**
 ```typescript
-await agent.save('local'); // Saves to localStorage
+await agent.save('local');
 ```
+
+---
 
 #### `agent.load(location: string): Promise<void>`
 
 Load model from storage.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `location` | `string` | Storage location ('local' for localStorage) |
+
+**Example:**
 ```typescript
 await agent.load('local');
 console.log(`Loaded model at episode ${agent.getMetrics().totalEpisodes}`);
 ```
 
+---
+
 #### `agent.getMetrics(): AgentMetrics`
 
 Get current training metrics.
 
+**Returns:** `AgentMetrics` - Object with training statistics
+
+**Example:**
 ```typescript
 const metrics = agent.getMetrics();
 console.log(`Episodes: ${metrics.totalEpisodes}`);
@@ -563,12 +1060,23 @@ console.log(`Avg Reward: ${metrics.averageReward.toFixed(2)}`);
 console.log(`Epsilon: ${metrics.currentEpsilon.toFixed(4)}`);
 ```
 
-### Edge Case Handling
+### Edge Case Handling API
 
 #### `checkAllEdgeCases(state: EdgeCaseHandlerState, player, mapHeight, frameCount): EdgeCaseResult`
 
 Check for stuck, fall, and timeout conditions.
 
+**Parameters:**
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `state` | `EdgeCaseHandlerState` | Edge case handler state |
+| `player` | `PlayerState` | Current player state |
+| `mapHeight` | `number` | Map height in pixels |
+| `frameCount` | `number` | Current frame count |
+
+**Returns:** `EdgeCaseResult` - Object with edge case flags
+
+**Example:**
 ```typescript
 import { checkAllEdgeCases, createEdgeCaseHandlerState } from '@utils/edge-case-handlers';
 
@@ -580,6 +1088,93 @@ if (result.isStuck) {
 }
 if (result.hasFallen) {
   console.log('Player fell, recovering to safe position');
+}
+```
+
+### Phaser Scene Contracts
+
+#### BootScene
+
+Handles asset generation and loading.
+
+```typescript
+export class BootScene extends Phaser.Scene {
+  preload(): void {
+    // Generate procedural sprites
+    // Load any external assets
+  }
+  
+  create(): void {
+    // Initialize game systems
+    // Transition to MenuScene
+  }
+}
+```
+
+#### MenuScene
+
+Main menu with game options.
+
+```typescript
+export class MenuScene extends Phaser.Scene {
+  // Events emitted:
+  // 'startGame' - Start new game
+  // 'loadGame' - Load saved game
+  // 'openSettings' - Open settings
+  // 'startTraining' - Start AI training
+}
+```
+
+#### GameScene
+
+Core gameplay scene.
+
+```typescript
+export class GameScene extends Phaser.Scene {
+  private gameSession: GameSession;
+  private aiAgent: DQNAgent | null;
+  
+  create(data: { session?: GameSession; config: GameConfig }): void {
+    // Initialize game session
+    // Setup input handlers
+    // Create game objects
+  }
+  
+  update(time: number, delta: number): void {
+    // Process input
+    // Update game state
+    // Render entities
+  }
+}
+```
+
+#### TrainingScene
+
+AI training visualization.
+
+```typescript
+export class TrainingScene extends Phaser.Scene {
+  private agent: DQNAgent;
+  private metricsHistory: TrainingMetric[];
+  
+  // Displays:
+  // - Episode count
+  // - Reward chart
+  // - Loss chart
+  // - Epsilon meter
+  // - Training controls
+}
+```
+
+#### UIScene
+
+HUD overlay (runs parallel to GameScene).
+
+```typescript
+export class UIScene extends Phaser.Scene {
+  private healthBar: Phaser.GameObjects.Graphics;
+  private miniMap: MiniMap;
+  private inventoryDisplay: InventoryUI;
 }
 ```
 
