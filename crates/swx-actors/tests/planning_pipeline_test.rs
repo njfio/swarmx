@@ -47,6 +47,12 @@ Build the login feature.
 1. User can log in with valid credentials
 2. Invalid credentials show error message
 
+## Data Design
+N/A — no new data structures required.
+
+## API Contracts
+POST /api/login { email: string, password: string } → 200 { token: string }
+
 ## Edge Cases
 Empty password field.
 
@@ -61,12 +67,18 @@ fn valid_architecture() -> String {
 ## Approach
 Use a layered architecture with separation of concerns.
 
-## Contracts
+## Data Design
+User { id: UUID, email: String, password_hash: String }
+
+## API Contracts
 POST /api/login -> { token: string }
 
 ## File Boundaries
 - src/auth.rs owns authentication logic
 - src/routes.rs owns HTTP handlers
+
+## Shared Types
+AuthToken defined in src/types.rs
 
 ## Risks
 - [low] Minor performance overhead from middleware"
