@@ -53,6 +53,17 @@ api.getPerformanceMetrics();                    // Get FPS, etc.
 - [Quick Start](#-quick-start)
 - [Complete Controls Guide](#-complete-controls-guide)
 - [Game Mechanics](#-game-mechanics)
+  - [Player Stats & Abilities](#player-stats--abilities)
+  - [Movement System](#movement-system)
+  - [Combat System](#combat-system)
+  - [Enemy Types](#enemy-types)
+  - [Items & Inventory](#items--inventory)
+  - [Dungeon Themes](#dungeon-themes)
+  - [Difficulty Modes](#difficulty-modes)
+  - [Mini-Map Overlay System](#mini-map-overlay-system)
+  - [Sound & Music System](#sound--music-system)
+  - [Control Remapping](#control-remapping)
+  - [Room Types](#room-types)
 - [AI Training System](#-ai-training-system)
 - [Edge Cases & Error Handling](#️-edge-cases--error-handling)
 - [Non-Functional Requirements](#-non-functional-requirements)
@@ -410,6 +421,316 @@ IDLE → PATROL → CHASE → ATTACK
 - Level 6-10: +10% enemy stats
 - Level 11-20: +20% enemy stats
 - Level 21+: +30% enemy stats (caps at +50%)
+
+### Mini-Map Overlay System
+
+The mini-map provides real-time navigation assistance with fog-of-war exploration tracking.
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                     MINI-MAP DISPLAY                        │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│   ┌─────────────────┐    LEGEND:                            │
+│   │▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓│    ▓ = Explored area                 │
+│   │▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓│    ░ = Unexplored (fog of war)       │
+│   │▓▓▓▓░░░░░░░░░▓▓▓▓▓│    ● = Player (green)                │
+│   │▓▓▓▓░░░░░░░░░▓▓▓▓▓│    ◆ = Enemy (red)                   │
+│   │▓▓▓▓░░░░░░░░░▓▓▓▓▓│    ★ = Item (yellow)                 │
+│   │▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓│    ◎ = Exit (yellow square)          │
+│   │▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓│    ▣ = Boss (purple)                 │
+│   └─────────────────┘    ░ = Unexplored                     │
+│                                                             │
+│   [M] Toggle Map     [Tab] Quick Peek (hold)                │
+└─────────────────────────────────────────────────────────────┘
+```
+
+**Mini-Map Features:**
+
+| Feature | Description | Controls |
+|---------|-------------|----------|
+| **Fog of War** | Only shows explored areas | Automatic |
+| **Entity Markers** | Shows enemies, items, exit | Color-coded |
+| **Player Position** | Centered green dot | Always visible |
+| **Zoom Levels** | 1x (full), 2x (detailed) | Scroll wheel |
+| **Toggle Display** | Show/hide map overlay | M key |
+| **Quick Peek** | Hold to show temporarily | Tab key |
+
+**Mini-Map Symbols:**
+
+| Symbol | Color | Meaning |
+|--------|-------|---------|
+| ● | Green (#00FF00) | Player position |
+| ◆ | Red (#FF0000) | Enemy (active) |
+| ◆ | Gray (#808080) | Enemy (idle/patrol) |
+| ★ | Yellow (#FFFF00) | Collectible item |
+| ★ | Cyan (#00FFFF) | Key/important item |
+| ◎ | Yellow (#FFFF00) | Level exit |
+| ▣ | Purple (#800080) | Boss enemy |
+| ▓ | Dark gray (#333333) | Explored floor |
+| ░ | Black (#000000) | Unexplored area |
+
+**Mini-Map Settings:**
+- **Show Enemies**: Toggle enemy markers
+- **Show Items**: Toggle item markers
+- **Auto-Center**: Map follows player automatically
+- **Transparency**: Adjustable opacity (25%-100%)
+- **Size**: Small (100x100), Medium (150x150), Large (200x200)
+
+### Sound & Music System
+
+The game features a comprehensive audio system with procedurally generated sound effects and music.
+
+**Audio Architecture:**
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    AUDIO SYSTEM                              │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐    │
+│  │  Audio      │───▶│  Master     │───▶│  Output     │    │
+│  │  Context    │    │  Gain Node  │    │  (Speakers) │    │
+│  └─────────────┘    └──────┬──────┘    └─────────────┘    │
+│                            │                               │
+│         ┌──────────────────┼──────────────────┐            │
+│         ▼                  ▼                  ▼            │
+│  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐    │
+│  │  Music      │    │  SFX        │    │  Ambient    │    │
+│  │  Gain Node  │    │  Gain Node  │    │  Gain Node  │    │
+│  └─────────────┘    └─────────────┘    └─────────────┘    │
+│                                                             │
+│  Volume Controls:                                           │
+│  ├── Master Volume (0-100%)                                 │
+│  ├── Music Volume (0-100%)                                  │
+│  ├── SFX Volume (0-100%)                                    │
+│  └── Mute Toggle (Global)                                   │
+└─────────────────────────────────────────────────────────────┘
+```
+
+**Sound Effects:**
+
+| Event | Sound Type | Description |
+|-------|------------|-------------|
+| **Jump** | Sweep up | Quick ascending frequency |
+| **Land** | Thud | Low frequency impact |
+| **Attack** | Slash | Noise burst with filter |
+| **Wall Jump** | Whoosh | Ascending sweep + impact |
+| **Hurt** | Grunt | Low descending tone |
+| **Death** | Descending | Long descending sweep |
+| **Enemy Alert** | Alert | Short beep sequence |
+| **Enemy Shoot** | Release | Quick noise burst |
+| **Boss Roar** | Deep roar | Low frequency rumble |
+| **Item Pickup** | Chime | Ascending chime |
+| **Heal** | Warm tone | Ascending warm sound |
+| **Power Up** | Fanfare | Triumphant ascending |
+| **Key Pickup** | Metallic | Metallic clink |
+| **UI Select** | Click | Quick click |
+| **Level Complete** | Fanfare | Victory fanfare |
+| **Game Over** | Descending | Sad descending tone |
+| **Door Open** | Creak | Creaking sound |
+| **Spikes** | Impact | Mechanical click |
+| **Torch** | Crackle | Fire crackle loop |
+
+**Background Music:**
+
+| Theme | Music Style | Tempo | Duration |
+|-------|-------------|-------|----------|
+| **Cave** | Dark ambient | Slow | 30s loop |
+| **Temple** | Mystical | Medium | 30s loop |
+| **Fortress** | Military march | Fast | 30s loop |
+| **Boss Battle** | Intense | Fast | 30s loop |
+| **Menu** | Calm | Slow | 30s loop |
+
+**Ambient Sounds:**
+
+| Theme | Ambient | Description |
+|-------|---------|-------------|
+| **Cave** | Dripping water | Random water drops |
+| **Cave** | Wind | Low wind howl |
+| **Temple** | Echoes | Distant echoes |
+| **Temple** | Chanting | Soft background chant |
+| **Fortress** | Metal clanking | Distant metal sounds |
+| **All** | Torches | Crackling fire loops |
+
+**Volume Controls:**
+
+| Control | Range | Default | Storage Key |
+|---------|-------|---------|-------------|
+| **Master Volume** | 0-100% | 100% | `settings.masterVolume` |
+| **Music Volume** | 0-100% | 50% | `settings.musicVolume` |
+| **SFX Volume** | 0-100% | 80% | `settings.sfxVolume` |
+| **Ambient Volume** | 0-100% | 40% | `settings.ambientVolume` |
+| **Mute All** | On/Off | Off | `settings.muted` |
+
+**Audio Controls (In-Game):**
+
+| Key | Action |
+|-----|--------|
+| `M` | Toggle mute (hold 2s) |
+| `+` | Increase master volume |
+| `-` | Decrease master volume |
+| `Shift+↑` | Increase music volume |
+| `Shift+↓` | Decrease music volume |
+
+**Settings Menu Audio Panel:**
+```
+┌─────────────────────────────────────┐
+│         AUDIO SETTINGS              │
+├─────────────────────────────────────┤
+│                                     │
+│  Master Volume:   ████████░░  80%   │
+│  Music Volume:    █████░░░░░  50%   │
+│  SFX Volume:      ███████░░░  70%   │
+│  Ambient Volume:  ████░░░░░░  40%   │
+│                                     │
+│  [ ] Mute All                       │
+│  [ ] Disable Music                  │
+│  [ ] Disable SFX                    │
+│  [ ] Disable Ambient                │
+│                                     │
+│  [Test Sound]  [Reset Defaults]     │
+└─────────────────────────────────────┘
+```
+
+**Audio Performance:**
+
+| Metric | Target | Optimization |
+|--------|--------|--------------|
+| **Simultaneous Sources** | 16 max | Object pooling |
+| **Latency** | <20ms | Web Audio API |
+| **Memory** | <10MB | IndexedDB cache |
+| **Generation Time** | <5ms | Web Worker offload |
+
+**Procedural Audio Generation:**
+
+All sounds are generated procedurally using Web Audio API:
+- **No external files required**
+- **Web Worker for non-blocking generation**
+- **IndexedDB caching for instant playback**
+- **Theme-specific variations**
+
+### Control Remapping
+
+Controls can be fully remapped to suit your preferences.
+
+**Remapping Interface:**
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    CONTROL SETTINGS                         │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│  KEYBOARD:                                                  │
+│  ┌─────────────────┬─────────────────┬─────────────────┐   │
+│  │ Action          │ Primary         │ Secondary       │   │
+│  ├─────────────────┼─────────────────┼─────────────────┤   │
+│  │ Move Left       │ ← Arrow        │ A               │   │
+│  │ Move Right      │ → Arrow        │ D               │   │
+│  │ Jump            │ ↑ Arrow        │ W, Space        │   │
+│  │ Attack          │ J               │ Z               │   │
+│  │ Special         │ K               │ X               │   │
+│  │ Use Item        │ I               │ C               │   │
+│  │ Toggle Map      │ M               │ Tab             │   │
+│  │ Pause           │ Escape          │ P               │   │
+│  └─────────────────┴─────────────────┴─────────────────┘   │
+│                                                             │
+│  GAMEPAD:                                                   │
+│  ┌─────────────────┬─────────────────┐                     │
+│  │ Action          │ Button          │                     │
+│  ├─────────────────┼─────────────────┤                     │
+│  │ Move            │ D-Pad / L-Stick │                     │
+│  │ Jump            │ A (0)           │                     │
+│  │ Attack          │ X (2)           │                     │
+│  │ Special         │ Y (3)           │                     │
+│  │ Use Item        │ B (1)           │                     │
+│  │ Pause           │ Start           │                     │
+│  └─────────────────┴─────────────────┘                     │
+│                                                             │
+│  [Reset to Defaults]  [Import]  [Export]                    │
+└─────────────────────────────────────────────────────────────┘
+```
+
+**How to Remap:**
+1. Open **Settings** → **Controls**
+2. Click on the action you want to remap
+3. Press the new key or button
+4. Click **Save** to apply changes
+5. Click **Reset** to restore defaults
+
+**Export/Import Controls:**
+```javascript
+// Export current mapping
+const mapping = getControlMapping();
+localStorage.setItem('my_controls', JSON.stringify(mapping));
+
+// Import mapping
+const saved = localStorage.getItem('my_controls');
+setControlMapping(JSON.parse(saved));
+```
+
+**Supported Input Devices:**
+
+| Device | Support | Features |
+|--------|---------|----------|
+| **Keyboard** | Full | Multiple bindings per action |
+| **Gamepad** | Full | D-pad, sticks, all buttons |
+| **Touch** | Full | Virtual buttons, gestures |
+| **Hybrid** | Full | Switch between devices seamlessly |
+
+**Gamepad Support Details:**
+- Standard HTML5 Gamepad API
+- Auto-detection on connect/disconnect
+- Button mapping saved per controller ID
+- Dead zone configuration for sticks (0-50%)
+- Vibration/rumble support (if available)
+
+**Touch Controls (Mobile):**
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                     TOUCH LAYOUT                            │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│  [MAP]                                          [PAUSE]    │
+│                                                             │
+│                                                             │
+│                                                  ┌─────┐   │
+│                                                  │JUMP │   │
+│                                                  └─────┘   │
+│  ┌─────┐  ┌─────┐                                        │
+│  │  ←  │  │  →  │                           ┌─────┐      │
+│  └─────┘  └─────┘                           │     │      │
+│                                             │SPEC │      │
+│  ┌─────────┐  ┌─────┐                      │     │      │
+│  │ ATTACK  │  │ITEM │                      └─────┘      │
+│  └─────────┘  └─────┘                                    │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+**Mobile Touch Tips:**
+- Swipe up on left side to jump
+- Tap with two fingers to attack while moving
+- Landscape orientation recommended
+- Enable "Desktop Mode" in browser for best experience
+- Touch zones are configurable in Settings
+
+### Room Types
+
+| Symbol | Room Type | Contents | Size | Enemies |
+|--------|-----------|----------|------|---------|
+| S | Start | Player spawn | 7x7 | None |
+| N | Normal | Standard enemies | 5x5 to 15x15 | 1-3 |
+| T | Treasure | Loot items | 5x5 | 0-1 |
+| B | Boss | Boss enemy | 10x10 | 1 Boss |
+| ? | Secret | Hidden loot | 3x3 | None |
+
+**Navigation Tips:**
+1. **Explore thoroughly**: Visit all rooms for maximum loot
+2. **Check corners**: Secret rooms often hidden behind walls
+3. **Watch for traps**: Spikes deal 10 damage
+4. **Use mini-map**: Toggle with M or Tab key
+5. **Boss rooms**: Marked with purple square - prepare before entering
+6. **Exit priority**: Yellow square shows goal location
 
 ## 🤖 AI Training System
 
