@@ -37,6 +37,11 @@ pub async fn is_repo(path: &Path) -> bool {
     git(path, &["rev-parse", "--git-dir"]).await.is_ok()
 }
 
+/// Check if a repo has at least one commit (HEAD is valid).
+pub async fn has_commits(repo: &Path) -> bool {
+    git(repo, &["rev-parse", "HEAD"]).await.is_ok()
+}
+
 /// Get the root of the git repository.
 pub async fn repo_root(path: &Path) -> GitResult<PathBuf> {
     let root = git(path, &["rev-parse", "--show-toplevel"]).await?;
@@ -113,6 +118,20 @@ mod tests {
     async fn is_repo_false() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!is_repo(dir.path()).await);
+    }
+
+    #[tokio::test]
+    async fn has_commits_true_after_commit() {
+        let (_dir, path) = temp_repo().await;
+        assert!(has_commits(&path).await);
+    }
+
+    #[tokio::test]
+    async fn has_commits_false_on_empty_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        git(&path, &["init"]).await.unwrap();
+        assert!(!has_commits(&path).await);
     }
 
     #[tokio::test]
