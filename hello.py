@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
-"""Simple hello world module.
-
-This module provides a function that returns a greeting message.
-It can be executed as a standalone script or imported as a module.
+"""
+Hello World Script
+A simple Python script that prints "Hello, World!" to the console.
 """
 
-
-def hello_world():
-    """Return the greeting 'Hello World'.
-    
-    Returns:
-        str: The string "Hello World"
-    """
-    return "Hello World"
-
+def main():
+    """Main function that prints Hello World message."""
+    print("Hello, World!")
 
 if __name__ == "__main__":
-    print(hello_world())
+    main()
