@@ -1,370 +1,717 @@
 /**
- * Game Scene - Core gameplay
+ * Ninja Dungeon RL - Game Scene
+ * 
+ * Core gameplay scene handling player controls, enemy AI,
+ * dungeon rendering, and collision detection.
  */
 
 import Phaser from 'phaser';
-import { GameSession, DungeonState, PlayerState, InputState } from '../types/index';
+import { GameSceneData, GameConfig, GameSession, InputState, EMPTY_INPUT } from '@types/index';
+import { TILE_SIZE, GRAVITY, PLAYER_SPEED, JUMP_VELOCITY, INVINCIBILITY_DURATION } from '@core/config';
+import { generateDungeon } from '@dungeon/generator';
 
 export class GameScene extends Phaser.Scene {
   private gameSession: GameSession | null = null;
-  private player!: Phaser.GameObjects.Sprite;
+  private config!: GameConfig;
+  private inputState: InputState = { ...EMPTY_INPUT };
+  
+  // Sprite groups
+  private player!: Phaser.Physics.Arcade.Sprite;
+  private enemies!: Phaser.Physics.Arcade.Group;
+  private items!: Phaser.Physics.Arcade.Group;
+  private tilemap!: Phaser.Tilemaps.Tilemap;
+  
+  // Input handling
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
-  private wasd!: { [key: string]: Phaser.Input.Keyboard.Key };
-  private miniMap!: Phaser.GameObjects.Graphics;
-
+  private wasd!: {
+    W: Phaser.Input.Keyboard.Key;
+    A: Phaser.Input.Keyboard.Key;
+    S: Phaser.Input.Keyboard.Key;
+    D: Phaser.Input.Keyboard.Key;
+  };
+  private actionKeys!: {
+    jump: Phaser.Input.Keyboard.Key;
+    attack: Phaser.Input.Keyboard.Key;
+    special: Phaser.Input.Keyboard.Key;
+    useItem: Phaser.Input.Keyboard.Key;
+    pause: Phaser.Input.Keyboard.Key;
+  };
+  
+  // Game state
+  private isPaused: boolean = false;
+  private playerInvincible: boolean = false;
+  private invincibleTimer: number = 0;
+  
   constructor() {
     super({ key: 'GameScene' });
   }
-
-  create(data: { config?: any }): void {
-    console.log('[GameScene] Creating game scene...', data);
+  
+  /**
+   * Initialize scene with data
+   */
+  init(data: GameSceneData): void {
+    this.config = data.config;
     
-    // Setup input
-    this.setupInput();
+    if (data.session) {
+      this.gameSession = data.session;
+    }
+  }
+  
+  /**
+   * Create game scene
+   */
+  create(): void {
+    // Setup physics
+    this.physics.world.gravity.y = GRAVITY;
+    this.physics.world.setBounds(0, 0, 1600, 1200);
     
-    // Initialize game session with placeholder data
-    this.initGameSession(data?.config);
-    
-    // Render dungeon
-    this.renderDungeon();
+    // Create dungeon
+    this.createDungeon();
     
     // Create player
     this.createPlayer();
     
+    // Create enemies
+    this.createEnemies();
+    
+    // Create items
+    this.createItems();
+    
     // Setup camera
     this.setupCamera();
     
-    // Setup mini-map
-    this.setupMiniMap();
+    // Setup input
+    this.setupInput();
     
-    // Launch UI scene
-    this.scene.launch('UIScene');
+    // Setup collision
+    this.setupCollisions();
     
-    // Setup pause handling
-    this.input.keyboard?.on('keydown-ESC', () => {
-      this.togglePause();
+    // Launch UI scene as overlay
+    this.scene.launch('UIScene', { gameScene: this });
+    
+    // Emit level start event
+    this.events.emit('levelStart');
+  }
+  
+  /**
+   * Create dungeon from generated data
+   */
+  private createDungeon(): void {
+    const seed = this.config.seed || Date.now();
+    const width = 51;
+    const height = 51;
+    
+    // Generate dungeon data
+    const dungeonData = generateDungeon(seed, width, height, this.config.theme);
+    
+    // Create tilemap
+    this.tilemap = this.make.tilemap({
+      tileWidth: TILE_SIZE,
+      tileHeight: TILE_SIZE,
+      width: width,
+      height: height
+    });
+    
+    // Add tileset
+    const tileset = this.tilemap.addTilesetImage('tiles', 'tiles', TILE_SIZE, TILE_SIZE, 0, 0);
+    
+    if (!tileset) return;
+    
+    // Create layers
+    const groundLayer = this.tilemap.createBlankLayer('ground', tileset);
+    const wallLayer = this.tilemap.createBlankLayer('walls', tileset);
+    
+    if (!groundLayer || !wallLayer) return;
+    
+    // Fill tiles from dungeon data
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const tileIndex = y * width + x;
+        const tileType = dungeonData.tiles[tileIndex];
+        
+        if (tileType === 1) { // FLOOR
+          groundLayer.putTileAt(1, x, y);
+        } else if (tileType >= 2 && tileType <= 4) { // WALL
+          wallLayer.putTileAt(tileType, x, y);
+        } else if (tileType === 7) { // EXIT
+          groundLayer.putTileAt(7, x, y);
+        }
+      }
+    }
+    
+    // Set collision for walls
+    wallLayer.setCollision([2, 3, 4, 8]);
+    
+    // Set tile properties for exit
+    groundLayer.setTileIndexCallback(7, this.onReachExit, this);
+  }
+  
+  /**
+   * Create player sprite
+   */
+  private createPlayer(): void {
+    // Find spawn point (entry position or first floor tile)
+    const spawnX = 100;
+    const spawnY = 100;
+    
+    // Create player sprite
+    this.player = this.physics.add.sprite(spawnX, spawnY, 'player');
+    this.player.setCollideWorldBounds(true);
+    this.player.setBounce(0);
+    this.player.setSize(12, 24);
+    this.player.setOffset(2, 0);
+    
+    // Play idle animation
+    this.player.play('player_idle');
+    
+    // Setup player properties
+    this.player.setData('health', 100);
+    this.player.setData('maxHealth', 100);
+    this.player.setData('attackPower', 25);
+    this.player.setData('state', 'idle');
+    this.player.setData('facing', 1);
+  }
+  
+  /**
+   * Create enemy sprites
+   */
+  private createEnemies(): void {
+    this.enemies = this.physics.add.group({
+      defaultKey: 'enemies',
+      maxSize: 20
+    });
+    
+    // Spawn some test enemies
+    const enemyPositions = [
+      { x: 300, y: 200, type: 'SOLDIER' },
+      { x: 500, y: 300, type: 'ARCHER' },
+      { x: 700, y: 250, type: 'SOLDIER' }
+    ];
+    
+    enemyPositions.forEach(pos => {
+      const enemy = this.enemies.create(pos.x, pos.y, 'enemies');
+      if (enemy) {
+        enemy.setCollideWorldBounds(true);
+        enemy.setData('type', pos.type);
+        enemy.setData('health', pos.type === 'SOLDIER' ? 50 : 30);
+        enemy.setData('state', 'idle');
+        enemy.setData('id', Phaser.Math.RND.uuid());
+      }
     });
   }
-
-  private setupInput(): void {
-    this.cursors = this.input.keyboard!.createCursorKeys();
-    this.wasd = {
-      up: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.W),
-      down: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.S),
-      left: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.A),
-      right: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.D),
-      jump: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE),
-      attack: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.J),
-      special: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.K)
-    };
-  }
-
-  private initGameSession(config?: any): void {
-    // Create a basic dungeon state
-    const dungeon: DungeonState = {
-      seed: Date.now(),
-      width: 60,
-      height: 60,
-      theme: config?.theme || 'CAVE',
-      tiles: new Uint8Array(60 * 60).fill(1), // All floors for now
-      explored: new Uint8Array(60 * 60),
-      collisionMap: new Uint8Array(60 * 60),
-      rooms: [],
-      corridors: [],
-      entryPosition: { x: 5, y: 5 },
-      exitPosition: { x: 55, y: 55 },
-      spawnPoints: [],
-      lootPoints: []
-    };
+  
+  /**
+   * Create item sprites
+   */
+  private createItems(): void {
+    this.items = this.physics.add.group({
+      defaultKey: 'items',
+      maxSize: 15
+    });
     
-    // Create basic room layout
-    for (let x = 0; x < dungeon.width; x++) {
-      for (let y = 0; y < dungeon.height; y++) {
-        const idx = y * dungeon.width + x;
-        // Border walls
-        if (x === 0 || x === dungeon.width - 1 || y === 0 || y === dungeon.height - 1) {
-          dungeon.tiles[idx] = 2; // WALL_TOP
-          dungeon.collisionMap[idx] = 1;
-        }
+    // Spawn some test items
+    const itemPositions = [
+      { x: 200, y: 300, type: 'HEALTH_POTION' },
+      { x: 450, y: 250, type: 'POWER_UP' },
+      { x: 600, y: 350, type: 'KEY' }
+    ];
+    
+    itemPositions.forEach(pos => {
+      const item = this.items.create(pos.x, pos.y, 'items');
+      if (item) {
+        item.setImmovable(true);
+        item.body!.allowGravity = false;
+        item.setData('type', pos.type);
+        item.setData('id', Phaser.Math.RND.uuid());
+        
+        // Floating animation
+        this.tweens.add({
+          targets: item,
+          y: pos.y - 5,
+          duration: 1000,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.easeInOut'
+        });
       }
-    }
-    
-    // Create player state
-    const player: PlayerState = {
-      id: 'player',
-      x: dungeon.entryPosition.x * 16,
-      y: dungeon.entryPosition.y * 16,
-      tileX: dungeon.entryPosition.x,
-      tileY: dungeon.entryPosition.y,
-      health: 100,
-      maxHealth: 100,
-      attackPower: 25,
-      velocityX: 0,
-      velocityY: 0,
-      facing: 1,
-      state: 'IDLE' as any,
-      comboCount: 0,
-      comboTimer: 0,
-      invincibleTimer: 0,
-      inventory: [],
-      keys: 0
-    };
-    
-    this.gameSession = {
-      id: crypto.randomUUID ? crypto.randomUUID() : `session-${Date.now()}`,
-      seed: dungeon.seed,
-      currentLevel: 1,
-      player,
-      dungeon,
-      enemies: new Map(),
-      items: new Map(),
-      aiAgent: null,
-      difficulty: config?.difficulty || 'NORMAL',
-      timestamp: Date.now(),
-      paused: false,
-      gameOver: false
-    };
+    });
   }
-
-  private renderDungeon(): void {
-    if (!this.gameSession) return;
-    
-    const { dungeon } = this.gameSession;
-    const tileSize = 16;
-    
-    // Create tile graphics
-    for (let x = 0; x < dungeon.width; x++) {
-      for (let y = 0; y < dungeon.height; y++) {
-        const tileIdx = y * dungeon.width + x;
-        const tileType = dungeon.tiles[tileIdx];
-        
-        let textureKey = 'floor';
-        if (tileType === 2 || tileType === 3) {
-          textureKey = 'wall';
-        } else if (tileType === 7) {
-          textureKey = 'exit';
-        }
-        
-        const tile = this.add.image(x * tileSize + tileSize / 2, y * tileSize + tileSize / 2, textureKey);
-        tile.setOrigin(0.5);
-        
-        // Add exit marker
-        if (x === dungeon.exitPosition.x && y === dungeon.exitPosition.y) {
-          tile.setTint(0x2ecc71);
-        }
-      }
-    }
-  }
-
-  private createPlayer(): void {
-    if (!this.gameSession) return;
-    
-    const { player } = this.gameSession;
-    
-    this.player = this.add.sprite(player.x, player.y, 'player');
-    this.player.setOrigin(0.5);
-    this.player.setScale(1);
-  }
-
+  
+  /**
+   * Setup camera to follow player
+   */
   private setupCamera(): void {
-    if (!this.player) return;
-    
     this.cameras.main.startFollow(this.player, true, 0.1, 0.1);
-    this.cameras.main.setBounds(
-      0, 
-      0, 
-      this.gameSession!.dungeon.width * 16, 
-      this.gameSession!.dungeon.height * 16
-    );
+    this.cameras.main.setDeadzone(64, 64);
+    this.cameras.main.setBounds(0, 0, 1600, 1200);
     this.cameras.main.setZoom(2);
   }
-
-  private setupMiniMap(): void {
-    const miniMapSize = 120;
-    const padding = 10;
+  
+  /**
+   * Setup input handling
+   */
+  private setupInput(): void {
+    // Arrow keys
+    this.cursors = this.input.keyboard!.createCursorKeys();
     
-    this.miniMap = this.add.graphics();
-    this.miniMap.setScrollFactor(0);
-    this.miniMap.setDepth(1000);
+    // WASD keys
+    this.wasd = {
+      W: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.W),
+      A: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.A),
+      S: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.S),
+      D: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.D)
+    };
     
-    // Position in top-right corner
-    this.miniMap.setPosition(
-      this.cameras.main.width - miniMapSize - padding,
-      padding
+    // Action keys
+    this.actionKeys = {
+      jump: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE),
+      attack: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.J),
+      special: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.K),
+      useItem: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.I),
+      pause: this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.ESC)
+    };
+    
+    // Pause handler
+    this.actionKeys.pause.on('down', () => this.togglePause());
+  }
+  
+  /**
+   * Setup collision handlers
+   */
+  private setupCollisions(): void {
+    // Player vs walls
+    const walls = this.tilemap.getLayer('walls')?.tilemapLayer;
+    if (walls) {
+      this.physics.add.collider(this.player, walls);
+      this.physics.add.collider(this.enemies, walls);
+    }
+    
+    // Player vs enemies
+    this.physics.add.overlap(
+      this.player,
+      this.enemies,
+      this.handlePlayerEnemyCollision,
+      undefined,
+      this
+    );
+    
+    // Player vs items
+    this.physics.add.overlap(
+      this.player,
+      this.items,
+      this.handleItemCollection,
+      undefined,
+      this
     );
   }
-
+  
+  /**
+   * Main update loop
+   */
   update(_time: number, delta: number): void {
-    if (!this.gameSession || this.gameSession.paused) return;
+    if (this.isPaused) return;
+    
+    // Update invincibility timer
+    if (this.playerInvincible) {
+      this.invincibleTimer -= delta;
+      if (this.invincibleTimer <= 0) {
+        this.playerInvincible = false;
+        this.player.setAlpha(1);
+      } else {
+        // Flash effect
+        this.player.setAlpha(Math.sin(this.invincibleTimer * 0.01) > 0 ? 1 : 0.5);
+      }
+    }
     
     // Handle input
-    const input = this.getInput();
+    this.handleInput();
     
     // Update player
-    this.updatePlayer(input, delta);
+    this.updatePlayer();
     
     // Update enemies
     this.updateEnemies(delta);
     
-    // Check collisions
-    this.checkCollisions();
-    
-    // Update mini-map
-    this.updateMiniMap();
-    
-    // Check level complete
-    this.checkLevelComplete();
+    // Update items
+    this.updateItems(delta);
   }
-
-  private getInput(): InputState {
-    return {
-      left: (this.cursors.left?.isDown || this.wasd.left?.isDown) ?? false,
-      right: (this.cursors.right?.isDown || this.wasd.right?.isDown) ?? false,
-      jump: (this.cursors.up?.isDown || this.wasd.up?.isDown || this.wasd.jump?.isDown) ?? false,
-      attack: this.wasd.attack?.isDown ?? false,
-      special: this.wasd.special?.isDown ?? false,
-      useItem: false, // TODO: Add item key
+  
+  /**
+   * Handle player input
+   */
+  private handleInput(): void {
+    this.inputState = {
+      left: this.cursors.left.isDown || this.wasd.A.isDown,
+      right: this.cursors.right.isDown || this.wasd.D.isDown,
+      jump: this.cursors.up.isDown || this.wasd.W.isDown || this.actionKeys.jump.isDown,
+      attack: Phaser.Input.Keyboard.JustDown(this.actionKeys.attack),
+      special: Phaser.Input.Keyboard.JustDown(this.actionKeys.special),
+      useItem: Phaser.Input.Keyboard.JustDown(this.actionKeys.useItem),
       pause: false
     };
   }
-
-  private updatePlayer(input: InputState, delta: number): void {
-    if (!this.gameSession) return;
+  
+  /**
+   * Update player state and physics
+   */
+  private updatePlayer(): void {
+    const body = this.player.body as Phaser.Physics.Arcade.Body;
+    const onGround = body.blocked.down;
+    const onWall = body.blocked.left || body.blocked.right;
     
-    const { player } = this.gameSession;
-    const speed = 150;
-    const deltaSec = delta / 1000;
-    
-    // Horizontal movement
-    if (input.left) {
-      player.velocityX = -speed;
-      player.facing = -1;
-      player.state = 'RUN' as any;
-    } else if (input.right) {
-      player.velocityX = speed;
-      player.facing = 1;
-      player.state = 'RUN' as any;
+    // Movement
+    if (this.inputState.left) {
+      this.player.setVelocityX(-PLAYER_SPEED);
+      this.player.setFlipX(true);
+      this.player.setData('facing', -1);
+    } else if (this.inputState.right) {
+      this.player.setVelocityX(PLAYER_SPEED);
+      this.player.setFlipX(false);
+      this.player.setData('facing', 1);
     } else {
-      player.velocityX = 0;
-      if (player.velocityY === 0) {
-        player.state = 'IDLE' as any;
+      this.player.setVelocityX(0);
+    }
+    
+    // Jumping
+    if (this.inputState.jump && onGround) {
+      this.player.setVelocityY(JUMP_VELOCITY);
+      this.player.play('player_jump', true);
+    }
+    
+    // Wall jump
+    if (this.inputState.jump && onWall && !onGround) {
+      const wallDirection = body.blocked.left ? 1 : -1;
+      this.player.setVelocityX(wallDirection * 200);
+      this.player.setVelocityY(JUMP_VELOCITY * 0.8);
+    }
+    
+    // Animation updates
+    if (!onGround) {
+      if (body.velocity.y < 0) {
+        this.player.play('player_jump', true);
+      } else {
+        this.player.play('player_fall', true);
       }
+    } else if (this.inputState.left || this.inputState.right) {
+      this.player.play('player_run', true);
+    } else {
+      this.player.play('player_idle', true);
     }
     
-    // Apply gravity
-    player.velocityY += 800 * deltaSec;
-    if (player.velocityY > 400) player.velocityY = 400;
+    // Attack
+    if (this.inputState.attack) {
+      this.playerAttack();
+    }
     
-    // Update position
-    player.x += player.velocityX * deltaSec;
-    player.y += player.velocityY * deltaSec;
-    
-    // Update tile position
-    player.tileX = Math.floor(player.x / 16);
-    player.tileY = Math.floor(player.y / 16);
-    
-    // Update sprite
-    this.player.setPosition(player.x, player.y);
-    this.player.setFlipX(player.facing < 0);
+    // Use item
+    if (this.inputState.useItem) {
+      this.useItem();
+    }
   }
-
-  private updateEnemies(_delta: number): void {
-    // TODO: Implement enemy AI updates
-  }
-
-  private checkCollisions(): void {
-    if (!this.gameSession) return;
+  
+  /**
+   * Player attack action
+   */
+  private playerAttack(): void {
+    const facing = this.player.getData('facing');
+    const attackX = this.player.x + facing * 32;
+    const attackY = this.player.y;
     
-    const { player, dungeon } = this.gameSession;
-    const tileSize = 16;
+    // Create attack hitbox visual
+    const hitbox = this.add.rectangle(attackX, attackY, 24, 16, 0xe94560, 0.5);
     
-    // Simple bounds checking
-    const tileX = Math.floor(player.x / tileSize);
-    const tileY = Math.floor(player.y / tileSize);
-    const tileIdx = tileY * dungeon.width + tileX;
-    
-    if (tileIdx >= 0 && tileIdx < dungeon.collisionMap.length) {
-      if (dungeon.collisionMap[tileIdx] === 1) {
-        // Collision with wall - push player back
-        player.x -= player.velocityX * 0.016;
-        player.velocityX = 0;
+    // Check for enemy hits
+    this.enemies.getChildren().forEach(enemy => {
+      const e = enemy as Phaser.Physics.Arcade.Sprite;
+      if (Phaser.Math.Distance.Between(attackX, attackY, e.x, e.y) < 40) {
+        this.damageEnemy(e, this.player.getData('attackPower'));
       }
+    });
+    
+    // Remove hitbox after short delay
+    this.time.delayedCall(100, () => hitbox.destroy());
+    
+    // Play attack animation
+    this.player.play('player_attack_1', true);
+  }
+  
+  /**
+   * Use inventory item
+   */
+  private useItem(): void {
+    // TODO: Implement item usage from inventory
+    console.log('[Game] Use item - not yet implemented');
+  }
+  
+  /**
+   * Update enemy AI
+   */
+  private updateEnemies(delta: number): void {
+    this.enemies.getChildren().forEach(enemy => {
+      const e = enemy as Phaser.Physics.Arcade.Sprite;
+      const distance = Phaser.Math.Distance.Between(
+        this.player.x, this.player.y,
+        e.x, e.y
+      );
+      
+      const state = e.getData('state');
+      
+      if (state === 'dead') return;
+      
+      // Simple AI: chase player if close
+      if (distance < 200) {
+        const direction = this.player.x < e.x ? -1 : 1;
+        e.setVelocityX(direction * 60);
+        e.setFlipX(direction < 0);
+        e.setData('state', 'chase');
+      } else {
+        // Patrol/idle
+        e.setVelocityX(0);
+        e.setData('state', 'idle');
+      }
+    });
+  }
+  
+  /**
+   * Update items (timers, animations)
+   */
+  private updateItems(delta: number): void {
+    this.items.getChildren().forEach(item => {
+      const i = item as Phaser.Physics.Arcade.Sprite;
+      let despawnTimer = i.getData('despawnTimer') || 0;
+      
+      if (despawnTimer > 0) {
+        despawnTimer -= delta;
+        i.setData('despawnTimer', despawnTimer);
+        
+        if (despawnTimer <= 0) {
+          i.destroy();
+        } else if (despawnTimer < 3000) {
+          // Flash when about to despawn
+          i.setAlpha(Math.sin(despawnTimer * 0.01) > 0 ? 1 : 0.3);
+        }
+      }
+    });
+  }
+  
+  /**
+   * Handle player-enemy collision
+   */
+  private handlePlayerEnemyCollision(
+    player: Phaser.Types.Physics.Arcade.GameObjectWithBody,
+    enemy: Phaser.Types.Physics.Arcade.GameObjectWithBody
+  ): void {
+    const p = player as Phaser.Physics.Arcade.Sprite;
+    const e = enemy as Phaser.Physics.Arcade.Sprite;
+    
+    if (this.playerInvincible || e.getData('state') === 'dead') return;
+    
+    // Player takes damage
+    this.damagePlayer(15);
+    
+    // Knockback
+    const direction = p.x < e.x ? -1 : 1;
+    p.setVelocityX(direction * 200);
+    p.setVelocityY(-150);
+  }
+  
+  /**
+   * Handle item collection
+   */
+  private handleItemCollection(
+    _player: Phaser.Types.Physics.Arcade.GameObjectWithBody,
+    item: Phaser.Types.Physics.Arcade.GameObjectWithBody
+  ): void {
+    const i = item as Phaser.Physics.Arcade.Sprite;
+    const itemType = i.getData('type');
+    
+    switch (itemType) {
+      case 'HEALTH_POTION':
+        this.healPlayer(25);
+        break;
+      case 'POWER_UP':
+        // TODO: Implement power-up effect
+        break;
+      case 'KEY':
+        // TODO: Implement key collection
+        break;
     }
     
-    // Floor collision (simple)
-    if (player.y > (dungeon.height - 2) * tileSize) {
-      player.y = (dungeon.height - 2) * tileSize;
-      player.velocityY = 0;
-    }
+    // Emit collection event
+    this.events.emit('itemCollected', {
+      type: itemType,
+      position: { x: i.x, y: i.y }
+    });
     
-    // Update sprite position
-    this.player.setPosition(player.x, player.y);
+    // Remove item
+    i.destroy();
   }
-
-  private updateMiniMap(): void {
-    if (!this.gameSession || !this.miniMap) return;
+  
+  /**
+   * Apply damage to player
+   */
+  private damagePlayer(amount: number): void {
+    let health = this.player.getData('health');
+    health = Math.max(0, health - amount);
+    this.player.setData('health', health);
     
-    const { dungeon, player } = this.gameSession;
-    const miniMapSize = 120;
-    const scale = miniMapSize / Math.max(dungeon.width, dungeon.height);
+    // Set invincibility
+    this.playerInvincible = true;
+    this.invincibleTimer = INVINCIBILITY_DURATION;
     
-    this.miniMap.clear();
+    // Emit damage event
+    this.events.emit('playerDamaged', { amount, health });
     
-    // Background
-    this.miniMap.fillStyle(0x000000, 0.7);
-    this.miniMap.fillRect(0, 0, miniMapSize, miniMapSize);
-    
-    // Draw dungeon outline
-    this.miniMap.fillStyle(0x444444, 1);
-    this.miniMap.fillRect(0, 0, dungeon.width * scale, dungeon.height * scale);
-    
-    // Draw player position
-    this.miniMap.fillStyle(0x3498db, 1);
-    const playerMiniX = (player.x / 16) * scale;
-    const playerMiniY = (player.y / 16) * scale;
-    this.miniMap.fillRect(playerMiniX - 2, playerMiniY - 2, 4, 4);
-    
-    // Draw exit
-    this.miniMap.fillStyle(0x2ecc71, 1);
-    const exitMiniX = dungeon.exitPosition.x * scale;
-    const exitMiniY = dungeon.exitPosition.y * scale;
-    this.miniMap.fillRect(exitMiniX - 2, exitMiniY - 2, 4, 4);
-  }
-
-  private checkLevelComplete(): void {
-    if (!this.gameSession) return;
-    
-    const { player, dungeon } = this.gameSession;
-    
-    // Check if player reached exit
-    if (player.tileX === dungeon.exitPosition.x && player.tileY === dungeon.exitPosition.y) {
-      console.log('[GameScene] Level complete!');
-      this.advanceLevel();
+    // Check death
+    if (health <= 0) {
+      this.playerDeath();
     }
   }
-
-  private advanceLevel(): void {
-    if (!this.gameSession) return;
+  
+  /**
+   * Heal player
+   */
+  private healPlayer(amount: number): void {
+    const maxHealth = this.player.getData('maxHealth');
+    let health = this.player.getData('health');
+    health = Math.min(maxHealth, health + amount);
+    this.player.setData('health', health);
     
-    this.gameSession.currentLevel++;
-    
-    // Generate new dungeon (simplified - just reset player position)
-    this.gameSession.player.x = this.gameSession.dungeon.entryPosition.x * 16;
-    this.gameSession.player.y = this.gameSession.dungeon.entryPosition.y * 16;
-    
-    // Re-position player sprite
-    this.player.setPosition(this.gameSession.player.x, this.gameSession.player.y);
+    this.events.emit('playerHealed', { amount, health });
   }
-
+  
+  /**
+   * Player death
+   */
+  private playerDeath(): void {
+    this.player.setData('state', 'dead');
+    this.player.setTint(0xff0000);
+    this.physics.pause();
+    
+    this.events.emit('playerDied');
+    
+    // Game over after delay
+    this.time.delayedCall(2000, () => {
+      this.gameOver();
+    });
+  }
+  
+  /**
+   * Apply damage to enemy
+   */
+  private damageEnemy(enemy: Phaser.Physics.Arcade.Sprite, amount: number): void {
+    let health = enemy.getData('health');
+    health -= amount;
+    enemy.setData('health', health);
+    
+    if (health <= 0) {
+      this.enemyDeath(enemy);
+    } else {
+      enemy.setTint(0xff0000);
+      this.time.delayedCall(200, () => {
+        if (enemy.active) {
+          enemy.clearTint();
+        }
+      });
+    }
+  }
+  
+  /**
+   * Enemy death
+   */
+  private enemyDeath(enemy: Phaser.Physics.Arcade.Sprite): void {
+    enemy.setData('state', 'dead');
+    enemy.setTint(0x808080);
+    
+    // Maybe drop item
+    if (Math.random() < 0.3) {
+      this.spawnItem(enemy.x, enemy.y);
+    }
+    
+    // Death animation then destroy
+    this.tweens.add({
+      targets: enemy,
+      alpha: 0,
+      y: enemy.y - 20,
+      duration: 500,
+      onComplete: () => {
+        enemy.destroy();
+      }
+    });
+    
+    this.events.emit('enemyDied', {
+      type: enemy.getData('type'),
+      id: enemy.getData('id')
+    });
+  }
+  
+  /**
+   * Spawn random item at position
+   */
+  private spawnItem(x: number, y: number): void {
+    const types = ['HEALTH_POTION', 'POWER_UP', 'KEY'];
+    const type = Phaser.Utils.Array.GetRandom(types);
+    
+    const item = this.items.create(x, y, 'items');
+    if (item) {
+      item.setImmovable(true);
+      item.body!.allowGravity = false;
+      item.setData('type', type);
+      item.setData('despawnTimer', 30000);
+    }
+  }
+  
+  /**
+   * Handle reaching exit
+   */
+  private onReachExit(): void {
+    this.events.emit('levelComplete');
+    this.levelComplete();
+  }
+  
+  /**
+   * Level complete logic
+   */
+  private levelComplete(): void {
+    // Victory effect
+    this.cameras.main.flash(500, 0, 255, 0);
+    
+    this.time.delayedCall(1000, () => {
+      // Advance to next level
+      this.scene.restart({
+        config: {
+          ...this.config,
+          seed: Date.now()
+        }
+      });
+    });
+  }
+  
+  /**
+   * Game over logic
+   */
+  private gameOver(): void {
+    this.events.emit('gameOver');
+    
+    // Return to menu
+    this.time.delayedCall(2000, () => {
+      this.scene.stop('UIScene');
+      this.scene.start('MenuScene');
+    });
+  }
+  
+  /**
+   * Toggle pause state
+   */
   private togglePause(): void {
-    if (!this.gameSession) return;
+    this.isPaused = !this.isPaused;
     
-    this.gameSession.paused = !this.gameSession.paused;
-    
-    if (this.gameSession.paused) {
-      console.log('[GameScene] Game paused');
+    if (this.isPaused) {
+      this.physics.pause();
+      this.events.emit('gamePaused');
     } else {
-      console.log('[GameScene] Game resumed');
+      this.physics.resume();
+      this.events.emit('gameResumed');
     }
   }
 }

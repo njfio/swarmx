@@ -1,255 +1,235 @@
-# SwarmX
+# Ninja Dungeon RL
 
-A self-improving multi-agent AI system for autonomous software development, running entirely on a single developer workstation. SwarmX implements the **Sovereign Swarm Architecture (SSA)** — specialized AI agents collaborate through an actor-based message system with quality gates, planning pipelines, and self-evolution.
+A roguelike dungeon crawler inspired by Ninja Gaiden with procedural generation and reinforcement learning AI agent.
 
-## How It Works
+## Overview
 
-You give SwarmX a task. A **Conductor** routes it through a pipeline:
+Ninja Dungeon RL is a browser-based game built with Phaser.js that features:
 
-1. **Planning** (optional) — `@spec` writes requirements, `@architect` designs the system, `@planner` decomposes into sub-tasks
-2. **Execution** — Specialized agents (`@backend`, `@frontend`, `@api`, `@data`, `@infra`, `@integrator`) implement in isolated git worktrees
-3. **Assurance** — Five agents review in parallel: `@reviewer` (code quality), `@tester` (coverage), `@security` (vulnerabilities), `@perf` (performance), `@docs` (documentation)
-4. **Delivery** — `@merger` squash-merges the branch, `@resolver` verifies post-merge
-5. **Evolution** — `@reflection` critiques completed work, skill/scaffold evolvers improve the system over time
+- **Procedural dungeon generation** using BSP (Binary Space Partition) algorithms
+- **Ninja Gaiden-inspired gameplay** with wall-jumping, combos, and fast-paced combat
+- **Deep Q-Network (DQN) AI agent** that learns to play the game using TensorFlow.js
+- **Real-time training visualization** showing reward graphs, loss metrics, and exploration rates
+- **Multiple dungeon themes** (Cave, Temple, Fortress) with pixel-art graphics
+- **3 enemy types** with distinct AI behaviors (Soldier, Archer, Boss)
 
-Six quality gates enforce progression. The human ("Arbiter") retains veto authority but doesn't bottleneck delivery.
+## Prerequisites
 
-## Architecture
+- **Node.js** 18.x or later
+- **npm** 9.x or later
+- A modern web browser (Chrome 90+, Firefox 88+, Safari 14+, Edge 90+)
 
-```
-CLI (swx) ──── gRPC ──┐
-Dashboard ── HTTP/SSE ─┤→ swxd (daemon)
-MCP Server ── gRPC ────┘       │
-                          Conductor
-                         ╱    │    ╲
-                   Planning  Exec  Assurance
-                   Pool      Pool  Pool
-                        ╲     │     ╱
-                         Delivery Pool
-                              │
-                         Evolve Pool
-```
+## Installation
 
-**14 Rust crates** in a Cargo workspace:
+1. **Clone the repository** (if applicable) or ensure you're in the project directory:
+   ```bash
+   cd ninja-dungeon-rl
+   ```
 
-| Crate | Purpose |
-|-------|---------|
-| `swx-core` | Shared types, configuration, and utilities — Task, Message, AgentId, byte/duration formatting |
-| `swx-store` | SQLite persistence (WAL mode) — task/message/event/gate CRUD |
-| `swx-llm` | LLM abstraction — Claude API, OpenRouter, mock provider, token budgets |
-| `swx-git` | Git CLI wrapper — worktree create/list/remove |
-| `swx-sandbox` | Bubblewrap sandboxing — read-only/standard/network profiles, worktree pool |
-| `swx-intel` | Code intelligence — tree-sitter symbol extraction (Rust, TypeScript, Python) |
-| `swx-lsp` | LSP bridge — rust-analyzer, typescript-language-server, pyright |
-| `swx-index` | Semantic code search — Voyage Code 3 embeddings, LanceDB vector store |
-| `swx-memory` | Agent memory — episodic/semantic stores, skill registry, consolidation |
-| `swx-actors` | Actor framework — all agent implementations, tool system, quality gates |
-| `swx-github` | GitHub integration — PR creation, issue sync, CI status checks |
-| `swx-mcp` | MCP server — IDE integration for Claude Code, Cursor, etc. |
-| `swxd` | Daemon binary — Axum HTTP/SSE (port 3000), Tonic gRPC (port 50051) |
-| `swx` | CLI binary — clap + ratatui, connects via gRPC |
+2. **Install dependencies**:
+   ```bash
+   npm install
+   ```
 
-### Agent Registry
+   This will install:
+   - Phaser.js (game engine)
+   - TensorFlow.js (AI/ML framework)
+   - TypeScript and build tools
 
-| Tier | Agents |
-|------|--------|
-| **Orchestration** | `@conductor`, `@merger`, `@resolver` |
-| **Planning** | `@spec`, `@architect`, `@planner` |
-| **Execution** | `@frontend`, `@backend`, `@api`, `@data`, `@infra`, `@integrator` |
-| **Specialist** | `@refactor`, `@debug`, `@migrate`, `@a11y`, `@i18n` |
-| **Assurance** | `@reviewer`, `@tester`, `@security`, `@perf`, `@docs` |
-| **Evolution** | `@reflection`, skill evolver, scaffold evolver, memory consolidator, solution tree |
+## Building
 
-### Key Design Patterns
-
-- **Actor model** — Each agent is a Tokio task with a bounded mpsc mailbox. Supervisor monitors lifecycle.
-- **Event sourcing** — All messages persisted to SQLite. Task history fully reconstructable.
-- **Quality gates** — 6 gates from spec through post-merge verification, enforced by GateKeeper.
-- **Crash recovery** — On restart, non-terminal tasks are reloaded from SQLite and re-dispatched.
-- **File ownership** — `.swx/ownership.toml` maps file globs to owning agents; sandbox enforces boundaries.
-- **Self-improvement** — Reflection (Reflexion pattern), skill evolution, scaffold evolution, memory consolidation, solution tree search (AIDE pattern).
-
-## Quick Start
-
-### Prerequisites
-
-- Rust toolchain (edition 2021)
-- Node.js 18+ (for dashboard)
-- [just](https://github.com/casey/just) (optional, for recipes)
-
-### Build
-
+### Development Build (with hot reload)
 ```bash
-cargo build --workspace
-
-# Or with just:
-just build
+npm run build:dev
 ```
+This creates an unminified build with source maps for debugging.
 
-### Run the Daemon
-
+### Production Build (optimized)
 ```bash
-# Mock LLM (no API key needed, for testing)
-cargo run -p swxd
-
-# Claude API (direct)
-ANTHROPIC_API_KEY=sk-ant-... cargo run -p swxd
-
-# OpenRouter (supports multiple models)
-OPENROUTER_API_KEY=sk-or-... cargo run -p swxd
+npm run build
 ```
+This creates a minified, optimized build for deployment.
 
-### Create a Task
-
+### Type Checking
 ```bash
-# Via CLI
-cargo run -p swx -- task create "Add rate limiting to the REST API" -p /path/to/project
-
-# Via HTTP API
-curl -X POST http://localhost:3000/api/tasks \
-  -H 'Content-Type: application/json' \
-  -d '{"description": "Add rate limiting to the REST API", "project_path": "/path/to/project"}'
+npm run typecheck
 ```
+Runs TypeScript compiler to check for type errors without generating output.
 
-### Monitor
-
+### Linting
 ```bash
-# Dashboard (React SPA on port 5173, proxies to daemon on 3000)
-cd dashboard && npm install && npm run dev
-
-# CLI watch
-cargo run -p swx -- watch <task-id>
-
-# CLI task list
-cargo run -p swx -- task list
+npm run lint
 ```
+Checks code style and potential issues with ESLint.
 
-### Human Controls
+## Running
 
+### Development Server
 ```bash
-# Pause / resume / cancel
-cargo run -p swx -- intervene pause <task-id>
-cargo run -p swx -- intervene resume <task-id>
-cargo run -p swx -- task cancel <task-id>
-
-# Veto (arbiter hold)
-cargo run -p swx -- veto hold <task-id> --reason "needs review"
-cargo run -p swx -- veto lift <task-id>
-
-# Review approve / reject
-cargo run -p swx -- review approve <task-id>
-cargo run -p swx -- review reject <task-id> "needs more tests"
+npm start
 ```
+This starts a development server at `http://localhost:8080` with:
+- Hot module replacement (HMR)
+- Live reloading
+- Error overlay
+- Source maps
 
-## Dashboard
+The browser will automatically open to the game.
 
-React 19 + Vite + Tailwind CSS web UI with:
-
-- **Timeline** — Real-time SSE event stream of all agent activity
-- **Agent Grid** — Agents grouped by pool with pipeline progress, burn rate, heatmap, communication graph
-- **Task Graph** — Kanban board and SVG dependency graph
-- **Diff Viewer** — Per-task git diffs with syntax highlighting
-- **Memory Browser** — Episodic memory search and browsing
-- **Skills** — Skill registry with invocation counts
-- **Evolutions** — Approve/reject/rollback evolution proposals
-
+### Production Preview
+After building, you can serve the production build:
 ```bash
-cd dashboard && npm install && npm run dev
-# Opens at http://localhost:5173
+npx serve dist
 ```
+
+## Controls
+
+### Keyboard
+| Action | Keys |
+|--------|------|
+| Move Left | `←` or `A` |
+| Move Right | `→` or `D` |
+| Jump | `↑`, `W`, or `Space` |
+| Attack | `J` or `Z` |
+| Special | `K` or `X` |
+| Use Item | `I` or `C` |
+| Pause | `Escape` or `P` |
+| Toggle Map | `M` or `Tab` |
+
+### Gamepad
+- **D-Pad/Stick**: Movement
+- **A Button**: Jump
+- **X Button**: Attack
+- **Y Button**: Special
+- **B Button**: Use Item
+- **Start**: Pause
+- **Select**: Toggle Map
+
+## Game Features
+
+### Dungeon Generation
+- Random procedural layouts using BSP algorithm
+- Configurable dimensions (40x40 to 100x100 tiles)
+- Multiple room types (Start, Normal, Treasure, Boss, Secret)
+- Guaranteed path to exit with optional loops
+
+### Player Mechanics
+- Wall-jumping and wall-sliding
+- 3-hit combo system
+- Coyote time (grace period for jumping after leaving platform)
+- Health and inventory system
+- Invincibility frames after damage
+
+### Enemy AI
+- **Soldier**: Melee patrol and chase behavior
+- **Archer**: Ranged attacks with retreat patterns
+- **Boss**: Aggressive with special attacks
+
+### AI Training Mode
+- DQN agent with experience replay
+- Real-time training visualization
+- Configurable hyperparameters
+- Model save/load functionality
+
+## Project Structure
+
+```
+src/
+├── main.ts           # Application entry point
+├── index.html        # HTML template
+├── core/             # Core game systems
+│   └── config.ts     # Game constants and configuration
+├── scenes/           # Phaser.js scenes
+│   ├── boot.ts       # Asset loading and initialization
+│   ├── menu.ts       # Main menu
+│   ├── game.ts       # Core gameplay
+│   ├── training.ts   # AI training visualization
+│   └── ui.ts         # HUD overlay
+├── dungeon/          # Dungeon generation
+│   └── generator.ts  # BSP dungeon generator
+├── ai/               # AI agent
+│   └── agent.ts      # DQN implementation
+├── assets/           # Asset generation
+│   └── sprites.ts    # Procedural sprite generation
+└── types/            # TypeScript type definitions
+    ├── index.ts      # Core shared types
+    ├── entities.ts   # Player and enemy types
+    ├── dungeon.ts    # Dungeon-related types
+    ├── ai.ts         # AI agent types
+    └── input.ts      # Input handling types
+```
+
+## Scripts Reference
+
+| Script | Description |
+|--------|-------------|
+| `npm start` | Start development server with HMR |
+| `npm run build` | Create production build |
+| `npm run build:dev` | Create development build |
+| `npm test` | Run test suite |
+| `npm run test:watch` | Run tests in watch mode |
+| `npm run test:coverage` | Run tests with coverage report |
+| `npm run lint` | Check code style |
+| `npm run lint:fix` | Auto-fix code style issues |
+| `npm run typecheck` | Type check without building |
+| `npm run clean` | Remove build artifacts |
+| `npm run validate` | Run typecheck, lint, and tests |
 
 ## Configuration
 
-```
-~/.swx/config.toml          # Global config
-<project>/.swx/project.toml # Per-project config
-<project>/.swx/ownership.toml # File ownership rules
-```
+### Game Settings (in `src/core/config.ts`)
+- Tile size, gravity, player speed
+- Enemy stats and behaviors
+- Item drop rates and effects
+- AI hyperparameters
 
-Example `.swx/project.toml`:
+### Webpack Configuration
+The build system is configured for:
+- TypeScript compilation with strict mode
+- Code splitting (Phaser, TensorFlow.js, vendors)
+- Source maps for debugging
+- Asset optimization
 
-```toml
-[conductor]
-planning_enabled = true
-max_amend_attempts = 3
-merge_target = "develop"
+### TypeScript Configuration
+- ES2020 target with DOM support
+- Path aliases for clean imports
+- Strict type checking enabled
 
-[conductor.tree_search]
-max_depth = 3
-branching_factor = 3
-max_concurrent = 2
-```
+## Performance Notes
 
-## Skills System
+- **Target**: 60 FPS on mid-range devices (2018+ hardware)
+- **AI Inference**: <5ms per frame
+- **Dungeon Generation**: <100ms for 100x100 tiles
+- **Memory**: <256MB including AI model
 
-Reusable workflow packages in `.agents/skills/{name}/`:
+## Browser Compatibility
 
-```
-{skill-name}/
-├── SKILL.md      # Manifest + instructions (required)
-├── scripts/      # Deterministic shell work (optional)
-├── references/   # Supporting docs (optional)
-└── assets/       # Templates, fixtures (optional)
-```
+| Browser | Minimum Version |
+|---------|----------------|
+| Chrome | 90+ |
+| Firefox | 88+ |
+| Safari | 14+ |
+| Edge | 90+ |
 
-8 mandatory triggers fire automatically on qualifying changes: `code_changed`, `new_file_created`, `test_failure`, `dependency_added`, `api_changed`, `schema_changed`, `security_finding`, `pr_ready`.
+## Troubleshooting
 
-## MCP Server
+### WebGL Not Available
+If TensorFlow.js can't use WebGL, it will fall back to CPU. This is slower but functional.
 
-For IDE integration (Claude Code, Cursor, etc.):
+### Performance Issues
+- Reduce dungeon size in settings
+- Disable AI training visualization
+- Close other browser tabs
 
-```bash
-cargo run -p swx-mcp
-```
-
-Exposes tools (`swx_task`, `swx_status`, `swx_intervene`, `swx_review`, `swx_memory_search`, `swx_veto`) and resources (`swx://tasks`, `swx://agents`, `swx://skills`, `swx://evolution`).
-
-## HTTP API
-
-Daemon serves 15 REST endpoints + 2 SSE streams on port 3000:
-
-```
-GET  /api/health              # Daemon health
-GET  /api/tasks               # List tasks (?state=in_progress)
-POST /api/tasks               # Create task
-GET  /api/tasks/:id           # Task detail
-GET  /api/tasks/:id/report    # Task message history
-GET  /api/tasks/:id/messages  # Rich message payloads
-GET  /api/tasks/:id/diff      # Git diff for task branch
-POST /api/tasks/:id/approve   # Approve task
-POST /api/tasks/:id/veto      # Veto (arbiter hold)
-POST /api/tasks/:id/pause     # Pause task
-POST /api/tasks/:id/resume    # Resume task
-POST /api/tasks/:id/cancel    # Cancel task
-POST /api/tasks/:id/feedback  # Send feedback to agent
-GET  /api/tasks/graph          # Dependency graph (nodes + edges)
-GET  /api/agents              # List agents
-GET  /api/agents/:id/metrics  # Agent metrics
-GET  /api/skills              # List skills
-GET  /api/evolutions          # List evolutions
-GET  /api/events/history      # Recent status events
-GET  /api/memory/search       # Search episodic memory
-GET  /api/memory/browse       # Browse memory with filters
-GET  /api/events              # SSE: all events
-GET  /api/events/:task_id     # SSE: events for one task
-GET  /api/projects            # List projects
-```
-
-## Testing
-
-```bash
-cargo test --workspace           # All tests
-cargo test -p swx-core           # Single crate
-cargo test -p swx-actors --test e2e_task  # Integration tests
-```
-
-## Documentation
-
-- **PRD** — `docs/prd/2026-03-09-swarmx-prd.md` (full product requirements)
-- **Design specs** — `docs/superpowers/specs/` (per-feature architecture)
-- **Implementation plans** — `docs/superpowers/plans/` (per-feature task plans)
-- **Agent contract** — `agents.md` (roles, protocols, workflows)
+### Save Data
+Game progress is stored in localStorage. Clear browser data to reset.
 
 ## License
 
-MIT
+MIT License - see LICENSE file for details.
+
+## Credits
+
+- Built with [Phaser.js](https://phaser.io/)
+- AI powered by [TensorFlow.js](https://www.tensorflow.org/js)
+- Pixel art generated procedurally with Canvas API

@@ -3,7 +3,6 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Ninja Dungeon RL - A roguelike dungeon crawler with AI learning">
   <title>Ninja Dungeon RL</title>
   <style>
     * {
@@ -27,58 +26,65 @@
       align-items: center;
     }
     
-    #game-container canvas {
+    canvas {
+      display: block;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
     }
     
-    .loading-overlay {
+    /* Loading screen styles */
+    #loading-screen {
       position: fixed;
       top: 0;
       left: 0;
       width: 100%;
       height: 100%;
-      background: #1a1a2e;
+      background-color: #1a1a2e;
       display: flex;
       flex-direction: column;
       justify-content: center;
       align-items: center;
-      z-index: 1000;
-      color: #eee;
+      color: #e94560;
       font-family: 'Courier New', monospace;
+      z-index: 1000;
     }
     
-    .loading-overlay.hidden {
-      display: none;
+    #loading-screen h1 {
+      font-size: 2rem;
+      margin-bottom: 1rem;
+      text-shadow: 2px 2px 0 #0f3460;
     }
     
-    .loading-text {
-      font-size: 24px;
-      margin-bottom: 20px;
-    }
-    
-    .loading-bar {
+    #loading-bar-container {
       width: 300px;
       height: 20px;
+      background-color: #16213e;
       border: 2px solid #e94560;
       border-radius: 4px;
       overflow: hidden;
     }
     
-    .loading-bar-fill {
-      height: 100%;
+    #loading-bar {
       width: 0%;
-      background: #e94560;
+      height: 100%;
+      background-color: #e94560;
       transition: width 0.3s ease;
+    }
+    
+    #loading-text {
+      margin-top: 1rem;
+      font-size: 0.9rem;
+      color: #a0a0a0;
     }
   </style>
 </head>
 <body>
-  <div id="loading-overlay" class="loading-overlay">
-    <div class="loading-text">Loading Ninja Dungeon RL...</div>
-    <div class="loading-bar">
-      <div class="loading-bar-fill" id="loading-progress"></div>
+  <div id="loading-screen">
+    <h1>🥷 NINJA DUNGEON RL</h1>
+    <div id="loading-bar-container">
+      <div id="loading-bar"></div>
     </div>
+    <p id="loading-text">Generating pixel art...</p>
   </div>
   <div id="game-container"></div>
 </body>

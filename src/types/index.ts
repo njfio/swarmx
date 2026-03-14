@@ -1,13 +1,27 @@
 /**
- * Core shared types for Ninja Dungeon RL
+ * Ninja Dungeon RL - Shared Type Definitions
+ * 
+ * This file contains all shared interfaces and types used across modules.
+ * Import from '@types/index' for consistency.
  */
 
-// ===== Core Types =====
+// Re-export all module types
+export * from './entities';
+export * from './dungeon';
+export * from './ai';
+export * from './input';
+
+// ============================================
+// Core Utility Types
+// ============================================
+
+/** 2D point coordinates */
 export interface Point {
   x: number;
   y: number;
 }
 
+/** Axis-aligned bounding box */
 export interface Hitbox {
   x: number;
   y: number;
@@ -15,6 +29,7 @@ export interface Hitbox {
   height: number;
 }
 
+/** Rectangle definition */
 export interface Rect {
   x: number;
   y: number;
@@ -22,253 +37,88 @@ export interface Rect {
   height: number;
 }
 
-// ===== Game Configuration =====
-export interface GameConfig {
+/** Size dimensions */
+export interface Size {
   width: number;
   height: number;
-  pixelArt: boolean;
-  antialias: boolean;
-  backgroundColor: string;
-  physics: {
-    default: string;
-    arcade: {
-      gravity: { x: number; y: number };
-      debug: boolean;
-    };
-  };
 }
 
-// ===== Enums =====
-export enum Difficulty {
-  EASY = 'EASY',
-  NORMAL = 'NORMAL',
-  HARD = 'HARD'
+/** Generic state with timestamp */
+export interface Timestamped {
+  timestamp: number;
 }
 
-export enum Facing {
-  LEFT = -1,
-  RIGHT = 1
+// ============================================
+// Save Data Types
+// ============================================
+
+/** Save game metadata */
+export interface SaveSlotInfo {
+  slot: number;
+  timestamp: number;
+  level: number;
+  playerHealth: number;
+  playTime: number;
 }
 
-export enum PlayerStateEnum {
-  IDLE = 'IDLE',
-  RUN = 'RUN',
-  JUMP = 'JUMP',
-  FALL = 'FALL',
-  ATTACK = 'ATTACK',
-  WALL_JUMP = 'WALL_JUMP',
-  WALL_SLIDE = 'WALL_SLIDE',
-  DEAD = 'DEAD'
+/** Complete save data structure */
+export interface SaveData {
+  version: number;
+  session: GameSession;
+  settings: GameSettings;
+  playTime: number;
 }
 
-export enum EnemyType {
-  SOLDIER = 'SOLDIER',
-  ARCHER = 'ARCHER',
-  BOSS = 'BOSS'
+// ============================================
+// Game Settings
+// ============================================
+
+/** User-configurable game settings */
+export interface GameSettings {
+  musicVolume: number;        // 0-1
+  sfxVolume: number;          // 0-1
+  showFPS: boolean;
+  showDebug: boolean;
+  difficulty: string;         // Difficulty enum value
+  theme: string;              // DungeonTheme enum value
+  aiMode: boolean;
+  controls: ControlMapping;
 }
 
-export enum EnemyStateEnum {
-  IDLE = 'IDLE',
-  PATROL = 'PATROL',
-  CHASE = 'CHASE',
-  ATTACK = 'ATTACK',
-  HURT = 'HURT',
-  DEAD = 'DEAD'
-}
+/** Default settings */
+export const DEFAULT_SETTINGS: GameSettings = {
+  musicVolume: 0.5,
+  sfxVolume: 0.7,
+  showFPS: false,
+  showDebug: false,
+  difficulty: 'NORMAL',
+  theme: 'CAVE',
+  aiMode: false,
+  controls: {
+    keyboard: {
+      left: ['ArrowLeft', 'KeyA'],
+      right: ['ArrowRight', 'KeyD'],
+      jump: ['ArrowUp', 'KeyW', 'Space'],
+      attack: ['KeyJ', 'KeyZ'],
+      special: ['KeyK', 'KeyX'],
+      useItem: ['KeyI', 'KeyC'],
+      pause: ['Escape', 'KeyP']
+    },
+    gamepad: {
+      left: 14,
+      right: 15,
+      jump: 0,
+      attack: 2,
+      special: 3
+    }
+  }
+};
 
-export enum DungeonTheme {
-  CAVE = 'CAVE',
-  TEMPLE = 'TEMPLE',
-  FORTRESS = 'FORTRESS'
-}
+// ============================================
+// Game Session (Central State)
+// ============================================
 
-export enum TileType {
-  VOID = 0,
-  FLOOR = 1,
-  WALL_TOP = 2,
-  WALL_MID = 3,
-  WALL_BOTTOM = 4,
-  SPIKES = 5,
-  LADDER = 6,
-  EXIT = 7,
-  DOOR_LOCKED = 8,
-  DOOR_OPEN = 9
-}
-
-export enum ItemType {
-  HEALTH_POTION = 'HEALTH_POTION',
-  POWER_UP = 'POWER_UP',
-  KEY = 'KEY',
-  SPEED_BOOST = 'SPEED_BOOST',
-  EXTRA_LIFE = 'EXTRA_LIFE'
-}
-
-export enum RoomType {
-  START = 'START',
-  NORMAL = 'NORMAL',
-  TREASURE = 'TREASURE',
-  BOSS = 'BOSS',
-  SECRET = 'SECRET'
-}
-
-export enum GameEvent {
-  PLAYER_DAMAGED = 'playerDamaged',
-  PLAYER_HEALED = 'playerHealed',
-  PLAYER_DIED = 'playerDied',
-  ENEMY_DAMAGED = 'enemyDamaged',
-  ENEMY_DIED = 'enemyDied',
-  ITEM_COLLECTED = 'itemCollected',
-  LEVEL_COMPLETE = 'levelComplete',
-  GAME_OVER = 'gameOver',
-  AI_EPISODE_END = 'aiEpisodeEnd',
-  AI_STEP = 'aiStep'
-}
-
-// ===== Entity Types =====
-export interface InventorySlot {
-  type: ItemType;
-  quantity: number;
-  maxStack: number;
-}
-
-export interface PlayerState {
-  id: 'player';
-  x: number;
-  y: number;
-  tileX: number;
-  tileY: number;
-  health: number;
-  maxHealth: number;
-  attackPower: number;
-  velocityX: number;
-  velocityY: number;
-  facing: Facing;
-  state: PlayerStateEnum;
-  comboCount: number;
-  comboTimer: number;
-  invincibleTimer: number;
-  inventory: InventorySlot[];
-  keys: number;
-}
-
-export interface EnemyState {
-  id: string;
-  type: EnemyType;
-  x: number;
-  y: number;
-  tileX: number;
-  tileY: number;
-  health: number;
-  maxHealth: number;
-  attackPower: number;
-  state: EnemyStateEnum;
-  facing: Facing;
-  velocityX: number;
-  velocityY: number;
-  patrolPath: Point[];
-  patrolIndex: number;
-  stateTimer: number;
-  lastAttackTime: number;
-  attackCooldown: number;
-  aggroRange: number;
-  attackRange: number;
-}
-
-export interface ItemState {
-  id: string;
-  type: ItemType;
-  x: number;
-  y: number;
-  active: boolean;
-  despawnTimer: number;
-}
-
-// ===== Dungeon Types =====
-export interface Room {
-  id: number;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  type: RoomType;
-  connected: boolean;
-}
-
-export interface Corridor {
-  points: Point[];
-  roomA: number;
-  roomB: number;
-}
-
-export interface DungeonState {
-  seed: number;
-  width: number;
-  height: number;
-  theme: DungeonTheme;
-  tiles: Uint8Array;
-  explored: Uint8Array;
-  collisionMap: Uint8Array;
-  rooms: Room[];
-  corridors: Corridor[];
-  entryPosition: Point;
-  exitPosition: Point;
-  spawnPoints: Point[];
-  lootPoints: Point[];
-}
-
-// ===== AI Types =====
-export interface Experience {
-  state: Float32Array;
-  action: number;
-  reward: number;
-  nextState: Float32Array;
-  done: boolean;
-}
-
-export interface AIAgentState {
-  modelWeights: Float32Array[];
-  targetWeights: Float32Array[];
-  epsilon: number;
-  epsilonDecay: number;
-  epsilonMin: number;
-  gamma: number;
-  learningRate: number;
-  batchSize: number;
-  memoryBuffer: Experience[];
-  memorySize: number;
-  totalEpisodes: number;
-  totalSteps: number;
-  episodeReward: number;
-  averageReward100: number;
-  bestReward: number;
-  trainingLoss: number;
-}
-
-export interface AgentMetrics {
-  totalEpisodes: number;
-  totalSteps: number;
-  currentEpsilon: number;
-  averageReward: number;
-  bestReward: number;
-  trainingLoss: number;
-  memoryUsage: number;
-}
-
-export interface AgentConfig {
-  inputSize: number;
-  outputSize: number;
-  hiddenLayers: number[];
-  learningRate: number;
-  gamma: number;
-  epsilon: number;
-  epsilonDecay: number;
-  epsilonMin: number;
-  memorySize: number;
-  batchSize: number;
-  targetUpdateFreq: number;
-}
-
-// ===== Game Session Types =====
+/** Complete game session state */
 export interface GameSession {
   id: string;
   seed: number;
@@ -278,13 +128,64 @@ export interface GameSession {
   enemies: Map<string, EnemyState>;
   items: Map<string, ItemState>;
   aiAgent: AIAgentState | null;
-  difficulty: Difficulty;
+  difficulty: string;
+  theme: string;
   timestamp: number;
   paused: boolean;
   gameOver: boolean;
 }
 
-// ===== Input Types =====
+// ============================================
+// Scene Data Types
+// ============================================
+
+/** Data passed to BootScene */
+export interface BootSceneData {
+  config?: Partial<GameConfig>;
+}
+
+/** Data passed to MenuScene */
+export interface MenuSceneData {
+  fromGame?: boolean;
+}
+
+/** Data passed to GameScene */
+export interface GameSceneData {
+  session?: GameSession;
+  config: GameConfig;
+  newGame?: boolean;
+  saveSlot?: number;
+}
+
+/** Data passed to TrainingScene */
+export interface TrainingSceneData {
+  agent?: AIAgentState;
+  resumeTraining?: boolean;
+}
+
+/** Game configuration */
+export interface GameConfig {
+  difficulty: string;
+  theme: string;
+  aiMode: boolean;
+  debugMode: boolean;
+  seed?: number;
+  startingLevel?: number;
+}
+
+/** Default game config */
+export const DEFAULT_GAME_CONFIG: GameConfig = {
+  difficulty: 'NORMAL',
+  theme: 'CAVE',
+  aiMode: false,
+  debugMode: false
+};
+
+// ============================================
+// Input Types
+// ============================================
+
+/** Current input state */
 export interface InputState {
   left: boolean;
   right: boolean;
@@ -295,6 +196,18 @@ export interface InputState {
   pause: boolean;
 }
 
+/** Empty input state */
+export const EMPTY_INPUT: InputState = {
+  left: false,
+  right: false,
+  jump: false,
+  attack: false,
+  special: false,
+  useItem: false,
+  pause: false
+};
+
+/** Control mapping for keyboard and gamepad */
 export interface ControlMapping {
   keyboard: {
     left: string[];
@@ -314,30 +227,160 @@ export interface ControlMapping {
   };
 }
 
-// ===== Save/Load Types =====
-export interface SaveSlotInfo {
-  slot: number;
-  timestamp: number;
-  level: number;
-  difficulty: Difficulty;
+// ============================================
+// Entity Types
+// ============================================
+
+/** Base entity interface */
+export interface Entity {
+  id: string;
+  x: number;
+  y: number;
+  velocityX: number;
+  velocityY: number;
+  facing: number;
+  active: boolean;
 }
 
-export interface GameSettings {
-  musicVolume: number;
-  sfxVolume: number;
-  showFPS: boolean;
-  showDebug: boolean;
-  difficulty: Difficulty;
-  controls: ControlMapping;
+/** Player state */
+export interface PlayerState extends Entity {
+  id: 'player';
+  tileX: number;
+  tileY: number;
+  health: number;
+  maxHealth: number;
+  attackPower: number;
+  state: string;
+  comboCount: number;
+  comboTimer: number;
+  invincibleTimer: number;
+  inventory: InventorySlot[];
+  keys: number;
 }
 
-export interface SaveData {
-  version: number;
-  session: GameSession;
-  aiMetrics: TrainingMetric[];
-  settings: GameSettings;
+/** Inventory slot */
+export interface InventorySlot {
+  type: string;
+  quantity: number;
+  maxStack: number;
 }
 
+/** Enemy state */
+export interface EnemyState extends Entity {
+  type: string;
+  tileX: number;
+  tileY: number;
+  health: number;
+  maxHealth: number;
+  attackPower: number;
+  state: string;
+  patrolPath: Point[];
+  patrolIndex: number;
+  stateTimer: number;
+  lastAttackTime: number;
+  attackCooldown: number;
+  aggroRange: number;
+  attackRange: number;
+}
+
+/** Item state */
+export interface ItemState extends Entity {
+  type: string;
+  active: boolean;
+  despawnTimer: number;
+}
+
+// ============================================
+// Dungeon Types
+// ============================================
+
+/** Complete dungeon state */
+export interface DungeonState {
+  seed: number;
+  width: number;
+  height: number;
+  theme: string;
+  tiles: Uint8Array;
+  explored: Uint8Array;
+  collisionMap: Uint8Array;
+  rooms: Room[];
+  corridors: Corridor[];
+  entryPosition: Point;
+  exitPosition: Point;
+  spawnPoints: Point[];
+  lootPoints: Point[];
+}
+
+/** Room definition */
+export interface Room {
+  id: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  type: string;
+  connected: boolean;
+}
+
+/** Corridor definition */
+export interface Corridor {
+  id: number;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  tiles: Point[];
+}
+
+// ============================================
+// AI Agent Types
+// ============================================
+
+/** AI agent internal state */
+export interface AIAgentState {
+  modelWeights: Float32Array[];
+  targetWeights: Float32Array[];
+  epsilon: number;
+  epsilonDecay: number;
+  epsilonMin: number;
+  gamma: number;
+  learningRate: number;
+  batchSize: number;
+  memoryBuffer: Experience[];
+  memorySize: number;
+  totalEpisodes: number;
+  totalSteps: number;
+  episodeReward: number;
+  averageReward100: number;
+  bestReward: number;
+  trainingLoss: number;
+}
+
+/** Experience tuple for replay buffer */
+export interface Experience {
+  state: ObservationVector;
+  action: number;
+  reward: number;
+  nextState: ObservationVector;
+  done: boolean;
+}
+
+/** Observation vector (fixed-size float array) */
+export type ObservationVector = Float32Array;
+
+/** Agent metrics for display */
+export interface AgentMetrics {
+  totalEpisodes: number;
+  totalSteps: number;
+  currentEpsilon: number;
+  averageReward: number;
+  bestReward: number;
+  trainingLoss: number;
+  memoryUsage: number;
+  episodesPerSecond: number;
+}
+
+/** Training metric record */
 export interface TrainingMetric {
   episode: number;
   totalReward: number;
@@ -347,45 +390,53 @@ export interface TrainingMetric {
   timestamp: number;
 }
 
-// ===== Constants =====
-export const TILE_SIZE = 16;
-export const GRAVITY = 800;
-export const PLAYER_SPEED = 150;
-export const JUMP_VELOCITY = -350;
-export const WALL_JUMP_VELOCITY_X = 200;
-export const WALL_JUMP_VELOCITY_Y = -300;
-export const OBSERVATION_SIZE = 64;
-export const ACTION_SPACE_SIZE = 7;
+// ============================================
+// Event Types
+// ============================================
 
-// ===== Default Controls =====
-export const DEFAULT_CONTROLS: ControlMapping = {
-  keyboard: {
-    left: ['ArrowLeft', 'KeyA'],
-    right: ['ArrowRight', 'KeyD'],
-    jump: ['ArrowUp', 'KeyW', 'Space'],
-    attack: ['KeyJ', 'KeyZ'],
-    special: ['KeyK', 'KeyX'],
-    useItem: ['KeyI', 'KeyC'],
-    pause: ['Escape', 'KeyP']
-  },
-  gamepad: {
-    left: 14,
-    right: 15,
-    jump: 0,
-    attack: 2,
-    special: 3
-  }
-};
-
-// ===== Type Guards =====
-export function isPlayerState(obj: any): obj is PlayerState {
-  return obj && obj.id === 'player';
+/** Event payload base */
+export interface EventPayload {
+  type: string;
+  timestamp: number;
 }
 
-export function isEnemyState(obj: any): obj is EnemyState {
-  return obj && typeof obj.id === 'string' && obj.id !== 'player';
+/** Player damaged event */
+export interface PlayerDamagedEvent extends EventPayload {
+  type: 'playerDamaged';
+  damage: number;
+  source: string;
+  newHealth: number;
 }
 
-export function isItemState(obj: any): obj is ItemState {
-  return obj && obj.type in ItemType;
+/** Enemy defeated event */
+export interface EnemyDefeatedEvent extends EventPayload {
+  type: 'enemyDied';
+  enemyId: string;
+  enemyType: string;
+  position: Point;
+}
+
+/** Item collected event */
+export interface ItemCollectedEvent extends EventPayload {
+  type: 'itemCollected';
+  itemId: string;
+  itemType: string;
+  position: Point;
+}
+
+/** Level complete event */
+export interface LevelCompleteEvent extends EventPayload {
+  type: 'levelComplete';
+  level: number;
+  timeElapsed: number;
+}
+
+// ============================================
+// Phaser Scene Types
+// ============================================
+
+/** Extended Phaser scene with game session */
+export interface GameSceneContext extends Phaser.Scene {
+  gameSession: GameSession;
+  aiAgent: import('@ai/agent').DQNAgent | null;
 }
