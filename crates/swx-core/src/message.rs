@@ -107,6 +107,8 @@ pub enum MessagePayload {
     ReviewRequest {
         description: String,
         handoff_summary: String,
+        #[serde(default)]
+        acceptance_criteria: Option<String>,
     },
     ReflectionRequest {
         task_description: String,
@@ -334,13 +336,15 @@ mod tests {
         let payload = MessagePayload::ReviewRequest {
             description: "Add auth".into(),
             handoff_summary: "Implemented JWT middleware".into(),
+            acceptance_criteria: Some("1. Must validate tokens\n2. Must reject expired".into()),
         };
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"review_request\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::ReviewRequest { description, handoff_summary } = parsed {
+        if let MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria } = parsed {
             assert_eq!(description, "Add auth");
             assert_eq!(handoff_summary, "Implemented JWT middleware");
+            assert!(acceptance_criteria.unwrap().contains("Must validate tokens"));
         } else {
             panic!("expected ReviewRequest payload");
         }

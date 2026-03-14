@@ -52,7 +52,7 @@ impl Actor for PerfAgent {
 
         let task_id = msg.task_ref;
         let (description, handoff_summary) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary } => {
+            MessagePayload::ReviewRequest { description, handoff_summary, .. } => {
                 (description.clone(), handoff_summary.clone())
             }
             _ => return Ok(vec![]),
@@ -167,6 +167,7 @@ mod tests {
             MessagePayload::ReviewRequest {
                 description: "Implement user search with pagination and caching".into(),
                 handoff_summary: "Added paginated search with Redis caching layer and connection pooling for database queries".into(),
+                acceptance_criteria: None,
             },
         )
     }

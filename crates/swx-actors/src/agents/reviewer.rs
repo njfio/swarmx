@@ -52,7 +52,7 @@ impl Actor for ReviewerAgent {
 
         let task_id = msg.task_ref;
         let (description, handoff_summary) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary } => {
+            MessagePayload::ReviewRequest { description, handoff_summary, .. } => {
                 (description.clone(), handoff_summary.clone())
             }
             _ => return Ok(vec![]),
@@ -167,6 +167,7 @@ mod tests {
             MessagePayload::ReviewRequest {
                 description: "Add JWT auth middleware".into(),
                 handoff_summary: "Implemented JWT middleware with token validation".into(),
+                acceptance_criteria: None,
             },
         )
     }
