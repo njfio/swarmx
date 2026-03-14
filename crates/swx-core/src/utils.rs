@@ -88,11 +88,16 @@ pub fn format_duration(seconds: u64) -> String {
 ///
 /// # Binary Prefixes
 ///
-/// Uses 1024-based (binary) prefixes:
+/// Uses 1024-based (binary) prefixes following the IEC standard:
 /// - 1 KB = 1,024 bytes
 /// - 1 MB = 1,048,576 bytes (1024²)
 /// - 1 GB = 1,073,741,824 bytes (1024³)
-/// - And so on...
+/// - 1 TB = 1,099,511,627,776 bytes (1024⁴)
+/// - 1 PB = 1,125,899,906,842,624 bytes (1024⁵)
+///
+/// This differs from decimal (SI) prefixes where 1 KB = 1,000 bytes.
+/// Binary prefixes are used because they align with how computer memory
+/// and storage are actually organized.
 ///
 /// # Special Cases
 ///
