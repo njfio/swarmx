@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, mpsc, Mutex};
 use tracing::{info, warn, error};
 
 use crate::actor::ActorHandle;
+use crate::artifact_materializer;
 use crate::gatekeeper::{GateKeeper, SharedStore};
 use crate::planning::{check_gate1, check_gate2, parse_sub_tasks};
 use crate::router::TaskRouter;
@@ -969,6 +970,14 @@ impl Conductor {
             self.assurance_state.insert(task.id, AssuranceState {
                 pending: assurance_agents.clone(),
             });
+            let acceptance_criteria = {
+                let source_id = task.parent_id.unwrap_or(task.id);
+                let store = self.store.lock().await;
+                store.get_artifact(&source_id.to_string(), "spec")
+                    .ok()
+                    .flatten()
+                    .and_then(|a| artifact_materializer::extract_acceptance_criteria(&a.content))
+            };
             for agent_id in &assurance_agents {
                 self.emit_state_change(task.id, Some(*agent_id), "reviewing", Some(format!("{} started review", agent_id))).await;
                 let review_msg = Message::new(
@@ -979,7 +988,7 @@ impl Conductor {
                     MessagePayload::ReviewRequest {
                         description: task.description.clone(),
                         handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
-                        acceptance_criteria: None,
+                        acceptance_criteria: acceptance_criteria.clone(),
                     },
                 );
                 self.route_to_agent_nonblocking(&review_msg);
@@ -1041,6 +1050,9 @@ impl Conductor {
                 }
                 if let Some(ctx) = self.planning_state.get_mut(&task_id) {
                     ctx.spec_output = Some(summary.clone());
+                }
+                self.store_artifact(task_id, "spec", &summary).await;
+                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
                     let description = format!(
                         "# Original Task\n{}\n\n# Specification\n{}",
                         ctx.original_description, summary
@@ -1071,6 +1083,9 @@ impl Conductor {
                 }
                 if let Some(ctx) = self.planning_state.get_mut(&task_id) {
                     ctx.architecture_output = Some(summary.clone());
+                }
+                self.store_artifact(task_id, "architecture", &summary).await;
+                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
                     let description = format!(
                         "# Original Task\n{}\n\n# Specification\n{}\n\n# Architecture\n{}",
                         ctx.original_description,
@@ -1102,6 +1117,7 @@ impl Conductor {
                 info!(task = %task_id, "planning complete, parsing sub-tasks");
                 let ctx = self.planning_state.remove(&task_id);
                 let sub_tasks = parse_sub_tasks(&summary);
+                self.store_artifact(task_id, "plan", &summary).await;
 
                 let parent_context = if let Some(ref ctx) = ctx {
                     format!(
@@ -1121,6 +1137,11 @@ impl Conductor {
                 };
 
                 let worktree_path = ctx.as_ref().and_then(|c| c.worktree_path.clone());
+
+                // Materialize planning docs into worktree for execution agents
+                if let Some(ref wt) = worktree_path {
+                    self.materialize_planning_docs(task_id, None, wt).await;
+                }
 
                 for sub in &sub_tasks {
                     let sub_description = if parent_context.is_empty() {
@@ -1998,6 +2019,48 @@ impl Conductor {
         let _ = self.event_tx.send(msg.clone());
         self.emit_state_change(task.id, Some(AgentId::Reflection), "reflecting", Some(format!("outcome: {}", outcome))).await;
         self.route_to_agent_nonblocking(&msg);
+    }
+
+    /// Store a planning artifact in the database.
+    async fn store_artifact(&self, task_id: TaskId, artifact_type: &str, content: &str) {
+        let store = self.store.lock().await;
+        let row = swx_store::artifacts::ArtifactRow {
+            id: format!("{}_{}", task_id, artifact_type),
+            task_id: task_id.to_string(),
+            artifact_type: artifact_type.to_string(),
+            content: content.to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        if let Err(e) = store.insert_artifact(&row) {
+            tracing::error!(task = %task_id, artifact = artifact_type, error = %e, "failed to store planning artifact");
+        } else {
+            tracing::info!(task = %task_id, artifact = artifact_type, "stored planning artifact");
+        }
+    }
+
+    /// Load all planning artifacts for a task (or its parent) and materialize
+    /// them as files in the worktree.
+    async fn materialize_planning_docs(&self, task_id: TaskId, parent_id: Option<TaskId>, worktree_path: &std::path::Path) {
+        let source_task = parent_id.unwrap_or(task_id);
+        let store = self.store.lock().await;
+        match store.get_artifacts_for_task(&source_task.to_string()) {
+            Ok(artifacts) => {
+                drop(store); // Release lock before filesystem IO
+                let mut map = std::collections::HashMap::new();
+                for a in &artifacts {
+                    map.insert(a.artifact_type.clone(), a.content.clone());
+                }
+                if !map.is_empty() {
+                    if let Err(e) = artifact_materializer::materialize_artifacts(worktree_path, &map) {
+                        tracing::warn!(task = %task_id, error = %e, "failed to materialize planning docs");
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(task = %task_id, error = %e, "failed to load planning artifacts");
+            }
+        }
     }
 
     /// Send a fire-and-forget SkillEvolveRequest to the SkillEvolver (if registered).
