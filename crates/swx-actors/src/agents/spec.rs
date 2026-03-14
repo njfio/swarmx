@@ -10,15 +10,46 @@ use crate::tools::{build_planning_tools, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are a requirements specification agent. Given a task description and access to the codebase, produce a structured specification with:
+const SYSTEM_PROMPT: &str = "You are a requirements specification agent. Given a task description and access to the codebase, produce a structured specification.
 
-1. Acceptance Criteria — numbered list of testable criteria
-2. Edge Cases — potential failure modes and boundary conditions
-3. Non-Functional Requirements — performance, security, compatibility constraints
-4. Scope — what is in scope and explicitly out of scope
+Your output MUST use these exact markdown headers and follow this structure:
 
-Analyze the existing code to understand current patterns and constraints.
-Output MUST use these exact markdown headers: \"## Acceptance Criteria\", \"## Edge Cases\", \"## Non-Functional Requirements\", \"## Scope\".";
+## Acceptance Criteria
+Numbered list of testable, unambiguous criteria. Each criterion must be verifiable by an automated test or clear manual check. Use the format:
+1. MUST: [required behavior]
+2. MUST: [required behavior]
+3. SHOULD: [recommended behavior]
+
+## Data Design
+Define the data models, schemas, or type structures this feature requires. Include:
+- Entity names and their fields with types
+- Relationships between entities
+- Validation rules and constraints
+- Example: `User { id: UUID, email: String (unique, valid email), created_at: DateTime }`
+
+If the task doesn't involve data modeling, write 'N/A — no new data structures required.'
+
+## API Contracts
+Define the interfaces between components that this feature creates or modifies:
+- Function signatures with parameter types and return types
+- REST endpoints with method, path, request/response shapes
+- Event/message formats if applicable
+- Example: `POST /api/users { email: string, password: string } → 201 { id: string }`
+
+If the task doesn't involve API changes, write 'N/A — no new interfaces required.'
+
+## Edge Cases
+Potential failure modes and boundary conditions. For each:
+- Describe the scenario
+- State the expected behavior
+
+## Non-Functional Requirements
+Performance, security, compatibility, and observability constraints.
+
+## Scope
+What is explicitly in scope and out of scope for this task.
+
+Analyze the existing code with read_file, list_files, and search_files to understand current patterns, data structures, and conventions before writing the spec.";
 
 pub struct SpecAgent {
     state: AgentState,
@@ -75,7 +106,7 @@ mod tests {
     fn mock_gateway() -> Arc<LlmGateway> {
         let mut gw = LlmGateway::new("mock".into(), None);
         let mock = Arc::new(MockProvider::new(vec![
-            MockResponse::text("## Acceptance Criteria\n1. The system must do X\n\n## Edge Cases\n- Empty input handling\n\n## Non-Functional Requirements\n- Performance: respond within 100ms\n\n## Scope\nIn scope: feature X. Out of scope: feature Y."),
+            MockResponse::text("## Acceptance Criteria\n1. MUST: The system must do X\n\n## Data Design\nN/A — no new data structures required.\n\n## API Contracts\nN/A — no new interfaces required.\n\n## Edge Cases\n- Empty input handling\n\n## Non-Functional Requirements\n- Performance: respond within 100ms\n\n## Scope\nIn scope: feature X. Out of scope: feature Y."),
         ]));
         gw.add_provider("mock", mock);
         Arc::new(gw)

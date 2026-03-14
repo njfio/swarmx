@@ -10,15 +10,42 @@ use crate::tools::{build_planning_tools, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are an architecture assessment agent. Given a task specification and access to the codebase, produce an architecture decision with:
+const SYSTEM_PROMPT: &str = "You are an architecture assessment agent. Given a task specification (including data design and API contracts from the spec) and access to the codebase, produce an architecture decision.
 
-1. Approach — chosen implementation strategy with rationale
-2. Contracts — interfaces, types, or APIs that will be created or modified
-3. File Boundaries — which files/modules will be touched and by which agent
-4. Risks — identified risks with severity (high/medium/low) and mitigations
+Your output MUST use these exact markdown headers:
 
-Analyze existing code structure and patterns. Follow established conventions.
-Output MUST use these exact markdown headers: \"## Approach\", \"## Contracts\", \"## File Boundaries\", \"## Risks\". No unmitigated high-severity risks.";
+## Approach
+Chosen implementation strategy with rationale. Reference existing patterns in the codebase.
+
+## Data Design
+Refine and finalize the data models from the spec. For each entity:
+- Full field definitions with types, defaults, and constraints
+- Database table/collection mapping (if applicable)
+- Serialization format (JSON fields, enum representations)
+- Migration strategy for schema changes
+
+If the spec says 'N/A', confirm or override with actual needs discovered from code analysis.
+
+## API Contracts
+Refine and finalize the interfaces from the spec. For each interface:
+- Complete function signatures or endpoint definitions
+- Request/response types with all fields
+- Error types and status codes
+- Authentication/authorization requirements
+
+These contracts are binding — execution agents MUST implement exactly these interfaces.
+
+## File Boundaries
+Which files/modules will be touched and by which execution agent. Format:
+- `path/to/file.rs` — @agent_name — [create|modify] — brief description
+
+## Shared Types
+Types, constants, or enums that multiple agents will need. Define them fully here so all agents implement the same interfaces. Include the exact file where each shared type should live.
+
+## Risks
+Identified risks with severity (high/medium/low) and mitigations. No unmitigated high-severity risks allowed.
+
+Analyze existing code structure and patterns with read_file, list_files, and search_files. Follow established conventions.";
 
 pub struct ArchitectAgent {
     state: AgentState,
@@ -75,7 +102,7 @@ mod tests {
     fn mock_gateway() -> Arc<LlmGateway> {
         let mut gw = LlmGateway::new("mock".into(), None);
         let mock = Arc::new(MockProvider::new(vec![
-            MockResponse::text("## Approach\nUse a layered architecture with clear separation of concerns.\n\n## Contracts\n- `ArchitectAgent` struct implementing `Actor` trait\n- `handle()` method accepting `Message` and returning `Vec<Message>`\n\n## File Boundaries\n- `crates/swx-actors/src/agents/architect.rs` — @architect\n- `crates/swx-actors/src/agents/mod.rs` — @architect\n\n## Risks\n- Risk: Integration conflicts with existing agents. Severity: low. Mitigation: Follow established patterns exactly."),
+            MockResponse::text("## Approach\nUse a layered architecture with clear separation of concerns.\n\n## Data Design\nN/A — no new data structures required.\n\n## API Contracts\n- `handle()` method accepting `Message` and returning `Vec<Message>`\n\n## File Boundaries\n- `crates/swx-actors/src/agents/architect.rs` — @architect — modify — implementation\n- `crates/swx-actors/src/agents/mod.rs` — @architect — modify — registration\n\n## Shared Types\nNo shared types required.\n\n## Risks\n- Risk: Integration conflicts with existing agents. Severity: low. Mitigation: Follow established patterns exactly."),
         ]));
         gw.add_provider("mock", mock);
         Arc::new(gw)

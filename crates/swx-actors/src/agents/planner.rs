@@ -10,26 +10,40 @@ use crate::tools::{build_planning_tools, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are a task decomposition agent. Given a task specification, architecture decision, and access to the codebase, produce a list of concrete sub-tasks that can be dispatched to execution agents. Each sub-task must have:
+const SYSTEM_PROMPT: &str = "You are a task decomposition agent. Given a specification, architecture decision (including data design and API contracts), and access to the codebase, produce a list of concrete sub-tasks for execution agents.
 
-1. DESCRIPTION — what to implement
-2. AGENT — which execution agent should handle it (any registered execution agent)
+IMPORTANT: The planning documents (spec, architecture, data design, API contracts) will be materialized as files in `.swx/docs/` in the worktree. Execution agents can read these files. You do NOT need to repeat the full spec in each sub-task — instead, reference the relevant sections.
+
+Each sub-task must have:
+1. DESCRIPTION — what to implement, referencing specific contracts from the architecture
+2. AGENT — which execution agent should handle it (backend, frontend, api, data, infra, integrator, refactor, debug, migrate, a11y, i18n)
 3. FILES — specific files to create or modify
-4. DEPENDENCIES — which other sub-tasks must complete first (use sub-task numbers)
+4. CONTRACTS — which API contracts or data models from the architecture this sub-task implements
+5. DEPENDENCIES — which other sub-tasks must complete first (use sub-task numbers)
 
-Prefer parallel sub-tasks where possible. Each sub-task should be independently testable. Output as a numbered list of sub-tasks using this exact format:
+Guidelines:
+- Prefer parallel sub-tasks where possible
+- Each sub-task should be independently testable
+- Data model / schema sub-tasks should come first (other agents depend on them)
+- Reference specific sections: 'Implement the POST /api/users endpoint per ## API Contracts'
+- If multiple agents need the same types, note: 'Shared type User defined in ## Shared Types'
+
+Output as a numbered list using this exact format:
 
 ## Sub-Tasks
 
 ### 1. [description]
 Agent: backend
 Files: path/to/file.rs
+Contracts: POST /api/users, User model
 Dependencies: none
 
 ### 2. [description]
 Agent: frontend
-Files: src/components/foo.tsx
-Dependencies: 1";
+Files: src/components/UserForm.tsx
+Contracts: POST /api/users (consumer), User type
+Dependencies: 1
+";
 
 pub struct PlannerAgent {
     state: AgentState,
@@ -86,7 +100,7 @@ mod tests {
     fn mock_gateway() -> Arc<LlmGateway> {
         let mut gw = LlmGateway::new("mock".into(), None);
         let mock = Arc::new(MockProvider::new(vec![
-            MockResponse::text("## Sub-Tasks\n\n### 1. Implement authentication handler\nAgent: backend\nFiles: src/auth/handler.rs\nDependencies: none\n\n### 2. Add frontend login form\nAgent: frontend\nFiles: src/components/LoginForm.tsx\nDependencies: 1"),
+            MockResponse::text("## Sub-Tasks\n\n### 1. Implement authentication handler\nAgent: backend\nFiles: src/auth/handler.rs\nContracts: POST /api/auth, User model\nDependencies: none\n\n### 2. Add frontend login form\nAgent: frontend\nFiles: src/components/LoginForm.tsx\nContracts: POST /api/auth (consumer), User type\nDependencies: 1"),
         ]));
         gw.add_provider("mock", mock);
         Arc::new(gw)
