@@ -166,6 +166,47 @@ impl Conductor {
         self.memory.as_ref().map(|m| Arc::new(m.skills().clone()))
     }
 
+    /// Extract file paths from task artifacts, detect skill triggers, and return
+    /// (skill_id, body) pairs to inject into agent context via `ContextBuilder::active_skill()`.
+    fn auto_inject_skills(&mut self, task: &swx_core::task::Task) -> Vec<(String, String)> {
+        let memory = match self.memory.as_ref() {
+            Some(m) => m,
+            None => return vec![],
+        };
+
+        if task.outputs.is_empty() {
+            return vec![];
+        }
+
+        let file_paths: Vec<String> = task.outputs.iter()
+            .map(|a| a.path.to_string_lossy().to_string())
+            .collect();
+        let triggers = swx_core::skill::detect_triggers(&file_paths);
+
+        if triggers.is_empty() {
+            return vec![];
+        }
+
+        let mut injected = Vec::new();
+        let registry = memory.skills();
+
+        for trigger in &triggers {
+            let skill_id = trigger.default_skill_id();
+            if let Some(_meta) = registry.get(skill_id) {
+                if let Ok(body) = registry.load_body(skill_id) {
+                    tracing::info!(skill = skill_id, "auto-injecting skill for trigger {:?}", trigger);
+                    injected.push((skill_id.to_string(), body));
+                    self.task_skills_invoked
+                        .entry(task.id)
+                        .or_default()
+                        .push(skill_id.to_string());
+                }
+            }
+        }
+
+        injected
+    }
+
     /// Set evolution config for periodic SkillEvolver triggering.
     pub fn set_evolution_config(&mut self, config: EvolutionConfig) {
         self.evolution_config = config;
@@ -934,6 +975,11 @@ impl Conductor {
                             warn!(error = %e, "failed to fetch memory context for gate 3 amend");
                         }
                     }
+                }
+
+                let skill_injections = self.auto_inject_skills(&task);
+                for (skill_id, body) in &skill_injections {
+                    builder = builder.active_skill(skill_id, body);
                 }
 
                 let built = builder.build();
@@ -1734,6 +1780,11 @@ impl Conductor {
                         warn!(error = %e, "failed to fetch memory context for amend, continuing without it");
                     }
                 }
+            }
+
+            let skill_injections = self.auto_inject_skills(&task);
+            for (skill_id, body) in &skill_injections {
+                builder = builder.active_skill(skill_id, body);
             }
 
             let built = builder.build();
