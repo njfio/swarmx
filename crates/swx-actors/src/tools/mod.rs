@@ -17,6 +17,7 @@ pub mod command;
 pub mod git;
 pub mod runner;
 pub mod query_peer;
+pub mod activate_skill;
 
 /// Directories that should always be skipped when listing or searching files.
 /// These are large generated/vendored dirs that blow up LLM context.
