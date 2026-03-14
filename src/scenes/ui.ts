@@ -3,11 +3,35 @@
  * 
  * HUD overlay showing health bar, minimap, inventory, and game status.
  * Runs parallel to GameScene.
+ * 
+ * ## Performance Monitoring API
+ * 
+ * The UIScene provides access to performance monitoring features:
+ * 
+ * ### Methods
+ * - `beginSystemTiming(systemName)` - Begin timing a game system
+ * - `endSystemTiming(systemName)` - End timing a game system
+ * - `getPerformanceMetrics()` - Get current performance metrics
+ * - `getPerformanceSummary()` - Get formatted performance summary
+ * 
+ * ### Keyboard Shortcuts
+ * - **F3** - Toggle debug overlay
+ * - **F4** - Toggle performance overlay (FPS counter, system budgets, memory)
+ * - **F5** - Toggle legacy FPS counter
+ * - **M** - Toggle minimap
+ * 
+ * ### System Names for Timing
+ * - `'physics'` - Collision detection, gravity, movement (budget: 2ms)
+ * - `'ai'` - AI inference, reward calculation (budget: 3ms)
+ * - `'rendering'` - Tile rendering, entity sprites, UI (budget: 8ms)
+ * - `'other'` - Input processing, events, audio (budget: 3ms)
  */
 
 import Phaser from 'phaser';
-import { GameEvent, UI_COLORS } from '@core/config';
+import { UI_COLORS } from '@core/config';
 import { GameScene } from './game';
+import { audioManager, setVolume } from '@assets/audio';
+import { PerformanceOverlay } from '@ui/performance-overlay';
 
 // UI layout constants
 const UI = {
@@ -33,6 +57,12 @@ const UI = {
     slotSize: 32,
     slots: 5
   },
+  audioControls: {
+    x: 10,
+    y: 210,
+    width: 100,
+    height: 60
+  },
   messages: {
     x: 0,
     y: 0,
@@ -46,7 +76,9 @@ const UI = {
     text: '#e94560',
     textDim: '#a0a0a0',
     background: 0x1a1a2e,
-    panel: 0x16213e
+    panel: 0x16213e,
+    audioActive: 0x00ff00,
+    audioMuted: 0xff0000
   }
 };
 
@@ -64,6 +96,14 @@ export class UIScene extends Phaser.Scene {
   // Inventory
   private inventorySlots: Phaser.GameObjects.Container[] = [];
   
+  // Audio controls
+  private audioPanel!: Phaser.GameObjects.Container;
+  private musicVolumeSlider!: Phaser.GameObjects.Graphics;
+  private sfxVolumeSlider!: Phaser.GameObjects.Graphics;
+  private muteButton!: Phaser.GameObjects.Text;
+  private musicVolumeText!: Phaser.GameObjects.Text;
+  private sfxVolumeText!: Phaser.GameObjects.Text;
+  
   // Messages
   private messageQueue: Array<{ text: string; timestamp: number }> = [];
   private messageTexts: Phaser.GameObjects.Text[] = [];
@@ -72,9 +112,18 @@ export class UIScene extends Phaser.Scene {
   private debugText!: Phaser.GameObjects.Text;
   private showDebug: boolean = false;
   
-  // FPS counter
+  // Performance monitoring
+  private performanceOverlay!: PerformanceOverlay;
+  private showPerformanceOverlay: boolean = false;
+  
+  // Legacy FPS counter (kept for backward compatibility)
   private fpsText!: Phaser.GameObjects.Text;
   private showFPS: boolean = false;
+  
+  // Audio settings (for UI display)
+  private musicVolume: number = 0.5;
+  private sfxVolume: number = 0.7;
+  private isMuted: boolean = false;
   
   constructor() {
     super({ key: 'UIScene' });
@@ -105,6 +154,9 @@ export class UIScene extends Phaser.Scene {
     // Create inventory display
     this.createInventory();
     
+    // Create audio controls
+    this.createAudioControls();
+    
     // Create message display area
     this.createMessageDisplay();
     
@@ -113,6 +165,9 @@ export class UIScene extends Phaser.Scene {
     
     // Create FPS counter (hidden by default)
     this.createFPSCounter();
+    
+    // Create performance monitoring overlay
+    this.createPerformanceOverlay();
     
     // Listen to game events
     this.setupEventListeners();
@@ -308,6 +363,172 @@ export class UIScene extends Phaser.Scene {
   }
   
   /**
+   * Create audio controls panel
+   */
+  private createAudioControls(): void {
+    const { x, y, width, height } = UI.audioControls;
+    
+    // Panel container
+    this.audioPanel = this.add.container(x, y);
+    
+    // Panel background
+    const bg = this.add.graphics();
+    bg.fillStyle(UI.colors.background, 0.9);
+    bg.fillRoundedRect(-5, -5, width + 10, height + 10, 5);
+    bg.lineStyle(1, UI.colors.healthBorder);
+    bg.strokeRoundedRect(-5, -5, width + 10, height + 10, 5);
+    this.audioPanel.add(bg);
+    
+    // Title
+    const title = this.add.text(width / 2, -15, 'AUDIO', {
+      fontFamily: '"Courier New", monospace',
+      fontSize: '10px',
+      color: UI.colors.textDim
+    }).setOrigin(0.5);
+    this.audioPanel.add(title);
+    
+    // Music volume control
+    const musicLabel = this.add.text(5, 5, 'Music:', {
+      fontFamily: '"Courier New", monospace',
+      fontSize: '9px',
+      color: UI.colors.textDim
+    });
+    this.audioPanel.add(musicLabel);
+    
+    this.musicVolumeText = this.add.text(width - 5, 5, '50%', {
+      fontFamily: '"Courier New", monospace',
+      fontSize: '9px',
+      color: UI.colors.text
+    }).setOrigin(1, 0);
+    this.audioPanel.add(this.musicVolumeText);
+    
+    // Music volume slider track
+    const musicTrack = this.add.graphics();
+    musicTrack.fillStyle(0x333333, 1);
+    musicTrack.fillRect(5, 18, width - 10, 6);
+    this.audioPanel.add(musicTrack);
+    
+    // Music volume slider fill
+    this.musicVolumeSlider = this.add.graphics();
+    this.updateMusicSlider();
+    this.audioPanel.add(this.musicVolumeSlider);
+    
+    // SFX volume control
+    const sfxLabel = this.add.text(5, 30, 'SFX:', {
+      fontFamily: '"Courier New", monospace',
+      fontSize: '9px',
+      color: UI.colors.textDim
+    });
+    this.audioPanel.add(sfxLabel);
+    
+    this.sfxVolumeText = this.add.text(width - 5, 30, '70%', {
+      fontFamily: '"Courier New", monospace',
+      fontSize: '9px',
+      color: UI.colors.text
+    }).setOrigin(1, 0);
+    this.audioPanel.add(this.sfxVolumeText);
+    
+    // SFX volume slider track
+    const sfxTrack = this.add.graphics();
+    sfxTrack.fillStyle(0x333333, 1);
+    sfxTrack.fillRect(5, 43, width - 10, 6);
+    this.audioPanel.add(sfxTrack);
+    
+    // SFX volume slider fill
+    this.sfxVolumeSlider = this.add.graphics();
+    this.updateSFXSlider();
+    this.audioPanel.add(this.sfxVolumeSlider);
+    
+    // Mute button
+    this.muteButton = this.add.text(width / 2, 55, '🔊', {
+      fontFamily: 'Arial',
+      fontSize: '14px',
+      color: '#ffffff'
+    }).setOrigin(0.5).setInteractive();
+    this.audioPanel.add(this.muteButton);
+    
+    // Setup slider interactions
+    this.setupAudioInteractions();
+  }
+  
+  /**
+   * Update music volume slider display
+   */
+  private updateMusicSlider(): void {
+    const { width } = UI.audioControls;
+    const fillWidth = (width - 10) * this.musicVolume;
+    
+    this.musicVolumeSlider.clear();
+    this.musicVolumeSlider.fillStyle(UI.colors.audioActive, 1);
+    this.musicVolumeSlider.fillRect(5, 18, fillWidth, 6);
+    
+    if (this.musicVolumeText) {
+      this.musicVolumeText.setText(`${Math.round(this.musicVolume * 100)}%`);
+    }
+  }
+  
+  /**
+   * Update SFX volume slider display
+   */
+  private updateSFXSlider(): void {
+    const { width } = UI.audioControls;
+    const fillWidth = (width - 10) * this.sfxVolume;
+    
+    this.sfxVolumeSlider.clear();
+    this.sfxVolumeSlider.fillStyle(UI.colors.audioActive, 1);
+    this.sfxVolumeSlider.fillRect(5, 43, fillWidth, 6);
+    
+    if (this.sfxVolumeText) {
+      this.sfxVolumeText.setText(`${Math.round(this.sfxVolume * 100)}%`);
+    }
+  }
+  
+  /**
+   * Setup audio control interactions
+   */
+  private setupAudioInteractions(): void {
+    const { x, y, width } = UI.audioControls;
+    
+    // Music slider interaction
+    const musicSliderArea = this.add.zone(x + width / 2, y + 21, width - 10, 12).setInteractive();
+    musicSliderArea.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      const localX = pointer.x - x - 5;
+      this.musicVolume = Math.max(0, Math.min(1, localX / (width - 10)));
+      setVolume('music', this.musicVolume);
+      this.updateMusicSlider();
+    });
+    
+    // SFX slider interaction
+    const sfxSliderArea = this.add.zone(x + width / 2, y + 46, width - 10, 12).setInteractive();
+    sfxSliderArea.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      const localX = pointer.x - x - 5;
+      this.sfxVolume = Math.max(0, Math.min(1, localX / (width - 10)));
+      setVolume('sfx', this.sfxVolume);
+      this.updateSFXSlider();
+      
+      // Play test sound
+      audioManager.playSFX('menu_select', 0.5);
+    });
+    
+    // Mute button interaction
+    this.muteButton.on('pointerdown', () => {
+      this.isMuted = !this.isMuted;
+      audioManager.toggleMute();
+      this.muteButton.setText(this.isMuted ? '🔇' : '🔊');
+      this.muteButton.setColor(this.isMuted ? UI.colors.audioMuted.toString() : '#ffffff');
+    });
+    
+    // Hover effects
+    this.muteButton.on('pointerover', () => {
+      this.muteButton.setScale(1.2);
+    });
+    
+    this.muteButton.on('pointerout', () => {
+      this.muteButton.setScale(1);
+    });
+  }
+  
+  /**
    * Create message display area
    */
   private createMessageDisplay(): void {
@@ -328,12 +549,43 @@ export class UIScene extends Phaser.Scene {
   }
   
   /**
+   * Create performance monitoring overlay
+   */
+  private createPerformanceOverlay(): void {
+    this.performanceOverlay = new PerformanceOverlay(this, {
+      x: this.cameras.main.width - 230,
+      y: 10,
+      width: 220,
+      padding: 8,
+      lineHeight: 14,
+      graphHeight: 40,
+      graphWidth: 200,
+      backgroundAlpha: 0.85,
+      borderRadius: 6
+    });
+  }
+  
+  /**
+   * Begin timing a game system (called from GameScene)
+   * @param systemName System to time (physics, ai, rendering, other)
+   */
+  beginSystemTiming(systemName: string): void {
+    this.performanceOverlay.beginSystem(systemName);
+  }
+  
+  /**
+   * End timing a game system (called from GameScene)
+   * @param systemName System to end timing for
+   */
+  endSystemTiming(systemName: string): void {
+    this.performanceOverlay.endSystem(systemName);
+  }
+  
+  /**
    * Create debug overlay
    */
   private createDebugOverlay(): void {
-    const { width, height } = this.cameras.main;
-    
-    this.debugText = this.add.text(width - 10, 10, '', {
+    this.debugText = this.add.text(this.cameras.main.width - 10, 10, '', {
       fontFamily: '"Courier New", monospace',
       fontSize: '10px',
       color: '#00ff00',
@@ -411,8 +663,14 @@ export class UIScene extends Phaser.Scene {
       this.debugText.setAlpha(this.showDebug ? 1 : 0);
     });
     
-    // Toggle FPS
+    // Toggle performance overlay (F4)
     this.input.keyboard!.on('keydown-F4', () => {
+      this.showPerformanceOverlay = !this.showPerformanceOverlay;
+      this.performanceOverlay.setVisible(this.showPerformanceOverlay);
+    });
+    
+    // Toggle legacy FPS counter (F5 - for backward compatibility)
+    this.input.keyboard!.on('keydown-F5', () => {
       this.showFPS = !this.showFPS;
       this.fpsText.setAlpha(this.showFPS ? 1 : 0);
     });
@@ -511,10 +769,29 @@ export class UIScene extends Phaser.Scene {
     // Update debug info
     this.updateDebugInfo();
     
-    // Update FPS
+    // Update FPS (legacy counter)
     this.updateFPS();
+    
+    // Update performance overlay
+    if (this.showPerformanceOverlay) {
+      this.performanceOverlay.update();
+    }
     
     // Update message fade
     this.updateMessages('#ffffff');
+  }
+  
+  /**
+   * Get performance metrics for external use
+   */
+  getPerformanceMetrics(): any {
+    return this.performanceOverlay.getMetrics();
+  }
+  
+  /**
+   * Get performance summary as text
+   */
+  getPerformanceSummary(): string {
+    return this.performanceOverlay.getSummary();
   }
 }
