@@ -51,9 +51,9 @@ impl Actor for TesterAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary, .. } => {
-                (description.clone(), handoff_summary.clone())
+        let (description, handoff_summary, acceptance_criteria) = match &msg.payload {
+            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria } => {
+                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone())
             }
             _ => return Ok(vec![]),
         };
@@ -61,9 +61,13 @@ impl Actor for TesterAgent {
         info!(task = %task_id, "TesterAgent processing test coverage evaluation");
         self.state = AgentState::Executing;
 
+        let criteria_section = acceptance_criteria
+            .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
+            .unwrap_or_default();
+
         let messages = vec![
-            ChatMessage::new(Role::System, "You are a test evaluation agent. Given a task description and implementation summary, evaluate the test coverage and quality. Check for:\n\n1. Are there tests for the main functionality described in the task?\n2. Are edge cases covered (error handling, boundary conditions, empty inputs)?\n3. Are the tests meaningful (not just smoke tests)?\n4. Is there integration test coverage for cross-component interactions?\n\nIf the testing looks adequate, respond with 'APPROVED: [brief assessment]'.\nIf there are gaps, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'blocker' for no tests at all, 'major' for significant coverage gaps, 'minor' for missing edge cases."),
-            ChatMessage::new(Role::User, format!("Task: {}\n\nImplementation summary:\n{}", description, handoff_summary)),
+            ChatMessage::new(Role::System, "You are a test evaluation agent. Given a task description and implementation summary, evaluate the test coverage and quality. Check for:\n\n1. Are there tests for the main functionality described in the task?\n2. Are edge cases covered (error handling, boundary conditions, empty inputs)?\n3. Are the tests meaningful (not just smoke tests)?\n4. Is there integration test coverage for cross-component interactions?\n\nIf acceptance criteria are provided, verify that each criterion has corresponding test coverage. For each criterion, state whether it is TESTED, PARTIALLY TESTED, or NOT TESTED.\n\nIf the testing looks adequate, respond with 'APPROVED: [brief assessment]'.\nIf there are gaps, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'blocker' for no tests at all, 'major' for significant coverage gaps, 'minor' for missing edge cases."),
+            ChatMessage::new(Role::User, format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary)),
         ];
 
         let task_id_str = task_id.to_string();

@@ -51,9 +51,9 @@ impl Actor for ReviewerAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary, .. } => {
-                (description.clone(), handoff_summary.clone())
+        let (description, handoff_summary, acceptance_criteria) = match &msg.payload {
+            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria } => {
+                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone())
             }
             _ => return Ok(vec![]),
         };
@@ -61,9 +61,13 @@ impl Actor for ReviewerAgent {
         info!(task = %task_id, "ReviewerAgent processing review request");
         self.state = AgentState::Executing;
 
+        let criteria_section = acceptance_criteria
+            .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
+            .unwrap_or_default();
+
         let messages = vec![
-            ChatMessage::new(Role::System, "You are a code review agent. Given a task description and the implementation summary, evaluate whether the work is complete, correct, and addresses all requirements. If the work looks good, respond with 'APPROVED: [brief reason]'. If there are issues, respond with 'ISSUES: [severity: blocker|major|minor] [description of the issue]'."),
-            ChatMessage::new(Role::User, format!("Task: {}\n\nImplementation summary:\n{}", description, handoff_summary)),
+            ChatMessage::new(Role::System, "You are a code review agent. Given a task description, acceptance criteria, and the implementation summary, evaluate whether the work is complete, correct, and addresses ALL requirements.\n\nFor each acceptance criterion, explicitly state whether it is MET or NOT MET.\n\nIf all criteria are met and the code quality is good, respond with 'APPROVED: [brief reason]'.\nIf there are issues, respond with 'ISSUES: [severity: blocker|major|minor] [description of the issue]'."),
+            ChatMessage::new(Role::User, format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary)),
         ];
 
         let task_id_str = task_id.to_string();
@@ -233,5 +237,24 @@ mod tests {
         } else {
             panic!("expected Status payload");
         }
+    }
+
+    #[tokio::test]
+    async fn reviewer_checks_acceptance_criteria() {
+        let gateway = mock_gateway_with_response(
+            "APPROVED: All acceptance criteria met. 1. MET 2. MET",
+        );
+        let mut agent = ReviewerAgent::new(gateway);
+        let msg = Message::new(
+            AgentId::Conductor, AgentId::Reviewer,
+            MessageKind::ReviewRequest, TaskId::new(),
+            MessagePayload::ReviewRequest {
+                description: "Add auth".into(),
+                handoff_summary: "Implemented JWT".into(),
+                acceptance_criteria: Some("1. MUST: validate JWT tokens\n2. MUST: return 401 for invalid tokens".into()),
+            },
+        );
+        let responses = agent.handle(msg).await.unwrap();
+        assert!(matches!(responses[0].kind, MessageKind::Status));
     }
 }
