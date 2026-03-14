@@ -117,3 +117,33 @@ export {
   BenchmarkSuite,
   ReachabilityTestResult
 } from './validation-benchmark';
+
+export {
+  PathCache,
+  getPathCache,
+  resetPathCache,
+  DEFAULT_PATH_CACHE_CONFIG,
+  PathCacheConfig,
+  CacheStats
+} from './path-cache';
+
+export {
+  SpatialHashGrid,
+  TileSpatialGrid,
+  getSpatialGrid,
+  resetSpatialGrid,
+  DEFAULT_SPATIAL_HASH_CONFIG,
+  SpatialHashConfig,
+  SpatialHashStats,
+  SpatialEntity
+} from './spatial-hash';
+
+export {
+  ValidationCache,
+  getValidationCache,
+  resetValidationCache,
+  validateDungeonCached,
+  DEFAULT_VALIDATION_CACHE_CONFIG,
+  ValidationCacheConfig,
+  ValidationCacheStats
+} from './validation-cache';
