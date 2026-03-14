@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
-use tracing::info;
+use tracing::{info, warn};
 
-use crate::ops::{git, GitResult};
+use crate::ops::{git, has_commits, GitResult};
 
 #[derive(Debug, Clone)]
 pub struct Worktree {
@@ -36,7 +36,19 @@ pub async fn list(repo: &Path) -> GitResult<Vec<Worktree>> {
 }
 
 /// Create a new worktree with a new branch.
+///
+/// If the repo has no commits (orphaned HEAD), an empty initial commit is
+/// auto-created so that `git worktree add` can succeed.
 pub async fn create(repo: &Path, worktree_dir: &Path, branch: &str) -> GitResult<Worktree> {
+    if !has_commits(repo).await {
+        warn!(repo = %repo.display(), "empty repo detected — creating initial commit for worktree support");
+        git(repo, &[
+            "-c", "user.name=swxd",
+            "-c", "user.email=swxd@localhost",
+            "commit", "--allow-empty", "-m", "chore: initial commit (auto-created by swxd)",
+        ]).await?;
+    }
+
     git(repo, &[
         "worktree", "add", "-b", branch,
         &worktree_dir.to_string_lossy(),
@@ -88,6 +100,23 @@ mod tests {
         // Main worktree + our new one
         assert!(worktrees.len() >= 2);
         assert!(worktrees.iter().any(|w| w.branch == "task/test-1"));
+    }
+
+    #[tokio::test]
+    async fn create_worktree_in_empty_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().to_path_buf();
+        ops::git(&repo, &["init"]).await.unwrap();
+        // No commits — HEAD is orphaned
+        assert!(!crate::ops::has_commits(&repo).await);
+
+        let wt_path = dir.path().join("wt-empty");
+        let wt = create(&repo, &wt_path, "task/empty-repo").await.unwrap();
+        assert_eq!(wt.branch, "task/empty-repo");
+        assert!(wt_path.exists());
+
+        // Repo should now have a commit
+        assert!(crate::ops::has_commits(&repo).await);
     }
 
     #[tokio::test]
