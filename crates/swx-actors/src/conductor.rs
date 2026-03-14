@@ -161,6 +161,11 @@ impl Conductor {
         self.memory = Some(memory);
     }
 
+    /// Return a cloned SkillRegistry wrapped in an Arc, if a memory store is configured.
+    fn skill_registry(&self) -> Option<Arc<swx_memory::skills::SkillRegistry>> {
+        self.memory.as_ref().map(|m| Arc::new(m.skills().clone()))
+    }
+
     /// Set evolution config for periodic SkillEvolver triggering.
     pub fn set_evolution_config(&mut self, config: EvolutionConfig) {
         self.evolution_config = config;
@@ -2020,7 +2025,10 @@ impl Conductor {
                 outcome: outcome.to_string(),
                 project_id: task.project.to_string(),
                 tools_used,
-                skills_invoked: vec![],
+                skills_invoked: self.task_skills_invoked
+                    .get(&task.id)
+                    .cloned()
+                    .unwrap_or_default(),
                 duration_ms: 0,
                 tokens_used: task.tokens_used,
                 is_retry,
