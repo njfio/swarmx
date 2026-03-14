@@ -130,6 +130,7 @@ impl Actor for StubPlanningAgent {
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
+                skills_invoked: vec![],
             }),
         )])
     }
@@ -168,6 +169,7 @@ impl Actor for StubBackendAgent {
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
+                skills_invoked: vec![],
             }),
         )])
     }

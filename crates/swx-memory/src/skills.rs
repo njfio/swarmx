@@ -37,6 +37,7 @@ struct SkillFrontmatter {
 
 fn default_version() -> u32 { 1 }
 
+#[derive(Clone)]
 pub struct SkillRegistry {
     skills: HashMap<String, SkillMeta>,
 }

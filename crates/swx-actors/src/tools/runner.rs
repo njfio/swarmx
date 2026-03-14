@@ -243,6 +243,7 @@ impl AgentRunner {
         system_prompt: &str,
         user_message: &str,
         tools: &ToolRegistry,
+        skills_tracker: Arc<std::sync::Mutex<Vec<String>>>,
     ) -> AgentRunResult {
         let mut messages = vec![
             ChatMessage::new(Role::System, system_prompt),
@@ -356,6 +357,9 @@ impl AgentRunner {
                             error: err_str,
                         });
                     }
+                    let skills_invoked: Vec<String> = skills_tracker.lock()
+                        .map(|mut t| std::mem::take(&mut *t))
+                        .unwrap_or_default();
                     return AgentRunResult {
                         summary,
                         artifacts,
@@ -363,6 +367,7 @@ impl AgentRunner {
                         total_input_tokens: total_input,
                         total_output_tokens: total_output,
                         tools_used: tools_used_set.into_iter().collect(),
+                        skills_invoked,
                     };
                 }
             }
@@ -537,6 +542,9 @@ impl AgentRunner {
             });
         }
 
+        let skills_invoked: Vec<String> = skills_tracker.lock()
+            .map(|mut t| std::mem::take(&mut *t))
+            .unwrap_or_default();
         AgentRunResult {
             summary: last_text,
             artifacts,
@@ -544,6 +552,7 @@ impl AgentRunner {
             total_input_tokens: total_input,
             total_output_tokens: total_output,
             tools_used: tools_used_set.into_iter().collect(),
+            skills_invoked,
         }
     }
 }
@@ -579,6 +588,7 @@ mod tests {
                 "You are a backend agent.",
                 "Analyze the requirements.",
                 &registry,
+                Arc::new(std::sync::Mutex::new(Vec::new())),
             )
             .await;
 
@@ -615,6 +625,7 @@ mod tests {
                 "You are a backend agent.",
                 "Create src/main.rs",
                 &registry,
+                Arc::new(std::sync::Mutex::new(Vec::new())),
             )
             .await;
 
@@ -662,6 +673,7 @@ mod tests {
                 "You are a backend agent.",
                 "Create data.txt and verify contents.",
                 &registry,
+                Arc::new(std::sync::Mutex::new(Vec::new())),
             )
             .await;
 
@@ -714,6 +726,7 @@ mod tests {
                 "You are a backend agent.",
                 "Do something.",
                 &registry,
+                Arc::new(std::sync::Mutex::new(Vec::new())),
             )
             .await;
 
@@ -822,6 +835,7 @@ mod tests {
                 "You are a backend agent.",
                 "Do something.",
                 &registry,
+                Arc::new(std::sync::Mutex::new(Vec::new())),
             )
             .await;
 

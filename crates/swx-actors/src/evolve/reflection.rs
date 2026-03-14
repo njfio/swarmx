@@ -459,6 +459,20 @@ pub fn format_memory_context(context: &swx_memory::MemoryContext) -> String {
         parts.push(section);
     }
 
+    if !context.skills.is_empty() {
+        let mut section = String::from("## Available Skills\nUse activate_skill(\"name\") to load full instructions.\n\n");
+        for skill in &context.skills {
+            let trigger_info = skill.trigger.as_deref()
+                .map(|t| format!(" [trigger: {}]", t))
+                .unwrap_or_default();
+            section.push_str(&format!(
+                "- **{}** — {}{}\n",
+                skill.name, skill.description, trigger_info
+            ));
+        }
+        parts.push(section);
+    }
+
     parts.join("\n")
 }
 
@@ -789,5 +803,61 @@ Hope that helps!"#;
         };
         let formatted = format_memory_context(&ctx);
         assert!(formatted.is_empty());
+    }
+
+    #[test]
+    fn format_memory_context_includes_skills() {
+        use swx_memory::skills::SkillMeta;
+        use std::path::PathBuf;
+
+        let ctx = swx_memory::MemoryContext {
+            episodes: vec![],
+            patterns: vec![],
+            skills: vec![
+                SkillMeta {
+                    id: "code-change-verification".into(),
+                    name: "code-change-verification".into(),
+                    description: "Run format/lint/typecheck/test after code changes".into(),
+                    owner: "tester".into(),
+                    trigger: Some("code_changed".into()),
+                    version: 1,
+                    path: PathBuf::from("/fake/SKILL.md"),
+                    references: vec![],
+                    scripts: vec![],
+                    success_rate: None,
+                    invocation_count: 0,
+                },
+                SkillMeta {
+                    id: "implementation-strategy".into(),
+                    name: "implementation-strategy".into(),
+                    description: "Assess compatibility before editing runtime code".into(),
+                    owner: "architect".into(),
+                    trigger: Some("api_changed".into()),
+                    version: 1,
+                    path: PathBuf::from("/fake/SKILL.md"),
+                    references: vec![],
+                    scripts: vec![],
+                    success_rate: None,
+                    invocation_count: 0,
+                },
+            ],
+        };
+
+        let result = format_memory_context(&ctx);
+        assert!(result.contains("## Available Skills"), "should have skills header");
+        assert!(result.contains("code-change-verification"), "should list skill name");
+        assert!(result.contains("[trigger: code_changed]"), "should show trigger");
+        assert!(result.contains("activate_skill"), "should mention activation tool");
+    }
+
+    #[test]
+    fn format_memory_context_skips_empty_skills() {
+        let ctx = swx_memory::MemoryContext {
+            episodes: vec![],
+            patterns: vec![],
+            skills: vec![],
+        };
+        let result = format_memory_context(&ctx);
+        assert!(!result.contains("Available Skills"));
     }
 }

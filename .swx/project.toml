@@ -9,3 +9,13 @@ max_amend_attempts = 3
 max_depth = 3
 branching_factor = 3
 max_concurrent = 2
+
+[evolution]
+# How many completed tasks between SkillEvolver runs (default: 10)
+# evolution_interval = 10
+
+# How many failed tasks between ScaffoldEvolver runs (default: 20)
+# scaffold_evolution_interval = 20
+
+# How many completed tasks between memory consolidation runs (default: 5)
+# consolidation_interval = 5

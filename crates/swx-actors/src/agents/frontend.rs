@@ -68,13 +68,13 @@ impl Actor for FrontendAgent {
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        let tools = if let Some(ref ctx) = self.query_ctx {
-            build_execution_tools_with_queries(sandbox, self.id(), task_id, ctx.conductor_tx.clone(), ctx.pending_queries.clone())
+        let (tools, skills_tracker) = if let Some(ref ctx) = self.query_ctx {
+            build_execution_tools_with_queries(sandbox, self.id(), task_id, ctx.conductor_tx.clone(), ctx.pending_queries.clone(), None)
         } else {
-            build_execution_tools(sandbox)
+            build_execution_tools(sandbox, None)
         };
         let task_id_str = task_id.to_string();
-        let result = self.runner.run(&self.id(), &task_id_str, &system_prompt(), &description, &tools).await;
+        let result = self.runner.run(&self.id(), &task_id_str, &system_prompt(), &description, &tools, skills_tracker).await;
 
         self.state = AgentState::Handoff;
         let handoff = build_handoff(self.id(), task_id, result);

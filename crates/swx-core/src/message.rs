@@ -250,6 +250,9 @@ pub struct Handoff {
     /// Tool names used during the agent run.
     #[serde(default)]
     pub tools_used: Vec<String>,
+    /// Skill names activated during the agent run.
+    #[serde(default)]
+    pub skills_invoked: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +319,7 @@ mod tests {
             verification_report: None,
             tokens_used: 0,
             tools_used: vec![],
+            skills_invoked: vec![],
         });
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"handoff\""));

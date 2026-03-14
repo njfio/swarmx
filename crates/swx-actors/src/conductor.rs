@@ -93,6 +93,8 @@ pub struct Conductor {
     pending_queries: Option<PendingQueries>,
     /// Tools used per task, populated from Handoff messages for reflection metadata.
     task_tools_used: HashMap<TaskId, Vec<String>>,
+    /// Skills invoked per task, populated from Handoff messages for reflection metadata.
+    task_skills_invoked: HashMap<TaskId, Vec<String>>,
 }
 
 impl Conductor {
@@ -132,6 +134,7 @@ impl Conductor {
             pending_sends: Vec::new(),
             pending_queries: None,
             task_tools_used: HashMap::new(),
+            task_skills_invoked: HashMap::new(),
         }
     }
 
@@ -156,6 +159,52 @@ impl Conductor {
     /// Set the memory store for injecting context into task descriptions.
     pub fn set_memory_store(&mut self, memory: swx_memory::MemoryStore) {
         self.memory = Some(memory);
+    }
+
+    /// Return a cloned SkillRegistry wrapped in an Arc, if a memory store is configured.
+    fn skill_registry(&self) -> Option<Arc<swx_memory::skills::SkillRegistry>> {
+        self.memory.as_ref().map(|m| Arc::new(m.skills().clone()))
+    }
+
+    /// Extract file paths from task artifacts, detect skill triggers, and return
+    /// (skill_id, body) pairs to inject into agent context via `ContextBuilder::active_skill()`.
+    fn auto_inject_skills(&mut self, task: &swx_core::task::Task) -> Vec<(String, String)> {
+        let memory = match self.memory.as_ref() {
+            Some(m) => m,
+            None => return vec![],
+        };
+
+        if task.outputs.is_empty() {
+            return vec![];
+        }
+
+        let file_paths: Vec<String> = task.outputs.iter()
+            .map(|a| a.path.to_string_lossy().to_string())
+            .collect();
+        let triggers = swx_core::skill::detect_triggers(&file_paths);
+
+        if triggers.is_empty() {
+            return vec![];
+        }
+
+        let mut injected = Vec::new();
+        let registry = memory.skills();
+
+        for trigger in &triggers {
+            let skill_id = trigger.default_skill_id();
+            if let Some(_meta) = registry.get(skill_id) {
+                if let Ok(body) = registry.load_body(skill_id) {
+                    tracing::info!(skill = skill_id, "auto-injecting skill for trigger {:?}", trigger);
+                    injected.push((skill_id.to_string(), body));
+                    self.task_skills_invoked
+                        .entry(task.id)
+                        .or_default()
+                        .push(skill_id.to_string());
+                }
+            }
+        }
+
+        injected
     }
 
     /// Set evolution config for periodic SkillEvolver triggering.
@@ -844,6 +893,12 @@ impl Conductor {
                     .or_default()
                     .extend(handoff.tools_used.iter().cloned());
             }
+            if !handoff.skills_invoked.is_empty() {
+                self.task_skills_invoked
+                    .entry(task_id)
+                    .or_default()
+                    .extend(handoff.skills_invoked.iter().cloned());
+            }
         }
 
         // Gate 3: Implementation Complete
@@ -920,6 +975,11 @@ impl Conductor {
                             warn!(error = %e, "failed to fetch memory context for gate 3 amend");
                         }
                     }
+                }
+
+                let skill_injections = self.auto_inject_skills(&task);
+                for (skill_id, body) in &skill_injections {
+                    builder = builder.active_skill(skill_id, body);
                 }
 
                 let built = builder.build();
@@ -1482,9 +1542,16 @@ impl Conductor {
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
         self.task_tools_used.remove(&task.id);
+        self.task_skills_invoked.remove(&task.id);
 
         // Check if it's time to trigger skill evolution
         self.tasks_since_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_evolution,
+            threshold = self.evolution_config.evolution_interval,
+            "skill evolution: {}/{} tasks since last run",
+            self.tasks_since_evolution, self.evolution_config.evolution_interval
+        );
         if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
             self.tasks_since_evolution = 0;
             self.send_skill_evolve_request(task).await;
@@ -1492,6 +1559,12 @@ impl Conductor {
 
         // Check if it's time to trigger scaffold evolution
         self.tasks_since_scaffold_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_scaffold_evolution,
+            threshold = self.evolution_config.scaffold_evolution_interval,
+            "scaffold evolution: {}/{} tasks since last run",
+            self.tasks_since_scaffold_evolution, self.evolution_config.scaffold_evolution_interval
+        );
         if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval {
             self.tasks_since_scaffold_evolution = 0;
             self.send_scaffold_evolve_request(task).await;
@@ -1499,6 +1572,12 @@ impl Conductor {
 
         // Check if it's time to trigger memory consolidation
         self.tasks_since_consolidation += 1;
+        tracing::debug!(
+            counter = self.tasks_since_consolidation,
+            threshold = self.evolution_config.consolidation_interval,
+            "memory consolidation: {}/{} tasks since last run",
+            self.tasks_since_consolidation, self.evolution_config.consolidation_interval
+        );
         if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
             self.tasks_since_consolidation = 0;
             self.send_consolidate_request(task).await;
@@ -1721,6 +1800,11 @@ impl Conductor {
                 }
             }
 
+            let skill_injections = self.auto_inject_skills(&task);
+            for (skill_id, body) in &skill_injections {
+                builder = builder.active_skill(skill_id, body);
+            }
+
             let built = builder.build();
             let amended_description = built.user_message;
 
@@ -1785,6 +1869,12 @@ impl Conductor {
 
         // Count terminal failures toward skill evolution trigger
         self.tasks_since_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_evolution,
+            threshold = self.evolution_config.evolution_interval,
+            "skill evolution: {}/{} tasks since last run",
+            self.tasks_since_evolution, self.evolution_config.evolution_interval
+        );
         if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
             self.tasks_since_evolution = 0;
             self.send_skill_evolve_request(&task).await;
@@ -1792,6 +1882,12 @@ impl Conductor {
 
         // Count terminal failures toward scaffold evolution trigger
         self.tasks_since_scaffold_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_scaffold_evolution,
+            threshold = self.evolution_config.scaffold_evolution_interval,
+            "scaffold evolution: {}/{} tasks since last run",
+            self.tasks_since_scaffold_evolution, self.evolution_config.scaffold_evolution_interval
+        );
         if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval {
             self.tasks_since_scaffold_evolution = 0;
             self.send_scaffold_evolve_request(&task).await;
@@ -1799,6 +1895,12 @@ impl Conductor {
 
         // Count terminal failures toward consolidation trigger
         self.tasks_since_consolidation += 1;
+        tracing::debug!(
+            counter = self.tasks_since_consolidation,
+            threshold = self.evolution_config.consolidation_interval,
+            "memory consolidation: {}/{} tasks since last run",
+            self.tasks_since_consolidation, self.evolution_config.consolidation_interval
+        );
         if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
             self.tasks_since_consolidation = 0;
             self.send_consolidate_request(&task).await;
@@ -1811,6 +1913,7 @@ impl Conductor {
         self.handoff_summaries.remove(&task_id);
         self.assurance_state.remove(&task_id);
         self.task_tools_used.remove(&task_id);
+        self.task_skills_invoked.remove(&task_id);
     }
 
     async fn load_task(&self, task_id: &TaskId) -> Option<Task> {
@@ -2009,7 +2112,10 @@ impl Conductor {
                 outcome: outcome.to_string(),
                 project_id: task.project.to_string(),
                 tools_used,
-                skills_invoked: vec![],
+                skills_invoked: self.task_skills_invoked
+                    .get(&task.id)
+                    .cloned()
+                    .unwrap_or_default(),
                 duration_ms: 0,
                 tokens_used: task.tokens_used,
                 is_retry,
@@ -2066,6 +2172,7 @@ impl Conductor {
     /// Send a fire-and-forget SkillEvolveRequest to the SkillEvolver (if registered).
     async fn send_skill_evolve_request(&mut self, task: &Task) {
         if !self.agents.contains_key(&AgentId::SkillEvolver) {
+            tracing::warn!("SkillEvolver not registered — skipping skill evolution request");
             return;
         }
 
@@ -2086,6 +2193,7 @@ impl Conductor {
     /// Send a fire-and-forget ConsolidateRequest to the ConsolidationAgent (if registered).
     async fn send_consolidate_request(&mut self, task: &Task) {
         if !self.agents.contains_key(&AgentId::MemoryConsolidator) {
+            tracing::warn!("MemoryConsolidator not registered — skipping consolidation request");
             return;
         }
 
@@ -2190,6 +2298,7 @@ impl Conductor {
     /// Send a fire-and-forget ScaffoldEvolveRequest to the ScaffoldEvolver (if registered).
     async fn send_scaffold_evolve_request(&mut self, task: &Task) {
         if !self.agents.contains_key(&AgentId::ScaffoldEvolver) {
+            tracing::warn!("ScaffoldEvolver not registered — skipping scaffold evolution request");
             return;
         }
 
@@ -2540,6 +2649,7 @@ mod tests {
                     verification_report: None,
                     tokens_used: 0,
                     tools_used: vec![],
+                    skills_invoked: vec![],
                 }),
             )])
         }
@@ -2751,6 +2861,7 @@ mod tests {
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
+                skills_invoked: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -2927,6 +3038,7 @@ mod tests {
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
+                skills_invoked: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -3051,7 +3163,7 @@ mod tests {
                     checksum: Sha256("abc".into()), description: "impl".into(),
                 }],
                 limitations: vec![], next_focus: vec![], deviations: vec![],
-                verification_report: None, tokens_used: 0, tools_used: vec![],
+                verification_report: None, tokens_used: 0, tools_used: vec![], skills_invoked: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -3098,7 +3210,7 @@ mod tests {
                     checksum: Sha256("abc".into()), description: "impl".into(),
                 }],
                 limitations: vec![], next_focus: vec![], deviations: vec![],
-                verification_report: None, tokens_used: 0, tools_used: vec![],
+                verification_report: None, tokens_used: 0, tools_used: vec![], skills_invoked: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
