@@ -93,6 +93,8 @@ pub struct Conductor {
     pending_queries: Option<PendingQueries>,
     /// Tools used per task, populated from Handoff messages for reflection metadata.
     task_tools_used: HashMap<TaskId, Vec<String>>,
+    /// Skills invoked per task, populated from Handoff messages for reflection metadata.
+    task_skills_invoked: HashMap<TaskId, Vec<String>>,
 }
 
 impl Conductor {
@@ -132,6 +134,7 @@ impl Conductor {
             pending_sends: Vec::new(),
             pending_queries: None,
             task_tools_used: HashMap::new(),
+            task_skills_invoked: HashMap::new(),
         }
     }
 
@@ -844,6 +847,12 @@ impl Conductor {
                     .or_default()
                     .extend(handoff.tools_used.iter().cloned());
             }
+            if !handoff.skills_invoked.is_empty() {
+                self.task_skills_invoked
+                    .entry(task_id)
+                    .or_default()
+                    .extend(handoff.skills_invoked.iter().cloned());
+            }
         }
 
         // Gate 3: Implementation Complete
@@ -1482,6 +1491,7 @@ impl Conductor {
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
         self.task_tools_used.remove(&task.id);
+        self.task_skills_invoked.remove(&task.id);
 
         // Check if it's time to trigger skill evolution
         self.tasks_since_evolution += 1;
@@ -1811,6 +1821,7 @@ impl Conductor {
         self.handoff_summaries.remove(&task_id);
         self.assurance_state.remove(&task_id);
         self.task_tools_used.remove(&task_id);
+        self.task_skills_invoked.remove(&task_id);
     }
 
     async fn load_task(&self, task_id: &TaskId) -> Option<Task> {
