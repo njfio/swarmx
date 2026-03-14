@@ -110,7 +110,11 @@ pub fn format_duration(seconds: u64) -> String {
 /// # Examples
 ///
 /// ```
-/// use swx_core::utils::format_bytes;
+/// // Import directly from the crate root (recommended)
+/// use swx_core::format_bytes;
+/// 
+/// // Or import from the utils module
+/// // use swx_core::utils::format_bytes;
 ///
 /// // Small values (no decimal places)
 /// assert_eq!(format_bytes(0), "0 B");
