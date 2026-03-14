@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, Task } from '../api/client';
+import type { Task } from '../api/client';
+import { api } from '../api/client';
 
 interface ArbiterBannerProps {
   onSelectTask?: (taskId: string) => void;

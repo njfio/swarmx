@@ -992,7 +992,7 @@ async fn main() -> anyhow::Result<()> {
     let default_model = std::env::var("SWX_MODEL")
         .unwrap_or_else(|_| {
             if std::env::var("OPENROUTER_API_KEY").is_ok() {
-                "anthropic/claude-sonnet-4-20250514".into()
+                "openrouter/hunter-alpha".into()
             } else {
                 "claude-opus-4-6".into()
             }

@@ -1278,6 +1278,20 @@ impl Conductor {
         self.update_task_in_store(task).await;
         self.emit_state_change(task.id, task.agent, "approved", Some("gate 5 passed, all assurance agents approved".into())).await;
 
+        // Sub-tasks share the parent's worktree branch — skip individual merge.
+        // Only the parent task should be merged once all sub-tasks complete.
+        if task.parent_id.is_some() {
+            info!(task = %task.id, "sub-task approved, skipping individual merge (parent branch will be merged)");
+            if let Err(e) = task.transition(TaskState::Merged) {
+                error!(task = %task.id, error = %e, "failed to transition sub-task to Merged");
+                return;
+            }
+            self.update_task_in_store(task).await;
+            self.emit_state_change(task.id, task.agent, "merged", Some("sub-task merged (commits on parent branch)".into())).await;
+            self.post_merge_actions(task).await;
+            return;
+        }
+
         // Route to @merger if registered, otherwise direct merge
         if self.agents.contains_key(&AgentId::Merger) {
             let branch = task.branch.clone().unwrap_or_else(|| format!("task/{}", task.id));
