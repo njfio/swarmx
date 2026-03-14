@@ -1391,10 +1391,9 @@ impl Conductor {
     /// Runs Gate 6 (post-merge verification), then reflection + evolution.
     /// Called from both the direct-merge path and the merge-complete handler.
     async fn post_merge_actions(&mut self, task: &Task) {
-        // Cleanup intermediate state
+        // Cleanup intermediate state (task_tools_used deferred until after reflection)
         self.handoff_summaries.remove(&task.id);
         self.assurance_state.remove(&task.id);
-        self.task_tools_used.remove(&task.id);
 
         // Gate 6: Post-Merge Verification
         // Run verification on target branch if worktree path is available.
@@ -1460,6 +1459,7 @@ impl Conductor {
 
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
+        self.task_tools_used.remove(&task.id);
 
         // Check if it's time to trigger skill evolution
         self.tasks_since_evolution += 1;
