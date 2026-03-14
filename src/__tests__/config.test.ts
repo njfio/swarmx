@@ -604,6 +604,185 @@ describe('Core Configuration Module', () => {
   });
   
   // ============================================
+  // Control Mapping Tests
+  // ============================================
+  
+  describe('Control Mapping Constants', () => {
+    test('Keyboard control bindings are defined', () => {
+      // Verify keyboard controls exist in the types module
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      expect(DEFAULT_INPUT_MAPPING).toBeDefined();
+      expect(DEFAULT_INPUT_MAPPING.bindings).toBeDefined();
+      expect(Array.isArray(DEFAULT_INPUT_MAPPING.bindings)).toBe(true);
+    });
+    
+    test('Movement keys include ArrowLeft and KeyA', () => {
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      const moveLeftBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'MOVE_LEFT'
+      );
+      
+      expect(moveLeftBinding).toBeDefined();
+      expect(moveLeftBinding.keys).toContain('ArrowLeft');
+      expect(moveLeftBinding.keys).toContain('KeyA');
+    });
+    
+    test('Movement keys include ArrowRight and KeyD', () => {
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      const moveRightBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'MOVE_RIGHT'
+      );
+      
+      expect(moveRightBinding).toBeDefined();
+      expect(moveRightBinding.keys).toContain('ArrowRight');
+      expect(moveRightBinding.keys).toContain('KeyD');
+    });
+    
+    test('Jump keys include ArrowUp, KeyW, and Space', () => {
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      const jumpBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'JUMP'
+      );
+      
+      expect(jumpBinding).toBeDefined();
+      expect(jumpBinding.keys).toContain('ArrowUp');
+      expect(jumpBinding.keys).toContain('KeyW');
+      expect(jumpBinding.keys).toContain('Space');
+    });
+    
+    test('Attack keys include KeyJ and KeyZ', () => {
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      const attackBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'ATTACK'
+      );
+      
+      expect(attackBinding).toBeDefined();
+      expect(attackBinding.keys).toContain('KeyJ');
+      expect(attackBinding.keys).toContain('KeyZ');
+    });
+    
+    test('Special keys include KeyK and KeyX', () => {
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      const specialBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'SPECIAL'
+      );
+      
+      expect(specialBinding).toBeDefined();
+      expect(specialBinding.keys).toContain('KeyK');
+      expect(specialBinding.keys).toContain('KeyX');
+    });
+    
+    test('Use item keys include KeyI and KeyC', () => {
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      const useItemBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'USE_ITEM'
+      );
+      
+      expect(useItemBinding).toBeDefined();
+      expect(useItemBinding.keys).toContain('KeyI');
+      expect(useItemBinding.keys).toContain('KeyC');
+    });
+    
+    test('Pause keys include Escape and KeyP', () => {
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      const pauseBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'PAUSE'
+      );
+      
+      expect(pauseBinding).toBeDefined();
+      expect(pauseBinding.keys).toContain('Escape');
+      expect(pauseBinding.keys).toContain('KeyP');
+    });
+    
+    test('Gamepad button mappings are defined', () => {
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      DEFAULT_INPUT_MAPPING.bindings.forEach((binding: any) => {
+        if (binding.gamepadButton !== undefined) {
+          expect(typeof binding.gamepadButton).toBe('number');
+          expect(binding.gamepadButton).toBeGreaterThanOrEqual(0);
+          expect(binding.gamepadButton).toBeLessThanOrEqual(16);
+        }
+      });
+    });
+    
+    test('Gamepad D-pad left is mapped', () => {
+      const { DEFAULT_INPUT_MAPPING, GamepadButton } = require('@types/input');
+      
+      const moveLeftBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'MOVE_LEFT'
+      );
+      
+      expect(moveLeftBinding.gamepadButton).toBe(GamepadButton.DPAD_LEFT);
+    });
+    
+    test('Gamepad D-pad right is mapped', () => {
+      const { DEFAULT_INPUT_MAPPING, GamepadButton } = require('@types/input');
+      
+      const moveRightBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'MOVE_RIGHT'
+      );
+      
+      expect(moveRightBinding.gamepadButton).toBe(GamepadButton.DPAD_RIGHT);
+    });
+    
+    test('Gamepad A button is jump', () => {
+      const { DEFAULT_INPUT_MAPPING, GamepadButton } = require('@types/input');
+      
+      const jumpBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'JUMP'
+      );
+      
+      expect(jumpBinding.gamepadButton).toBe(GamepadButton.A);
+    });
+    
+    test('Gamepad X button is attack', () => {
+      const { DEFAULT_INPUT_MAPPING, GamepadButton } = require('@types/input');
+      
+      const attackBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'ATTACK'
+      );
+      
+      expect(attackBinding.gamepadButton).toBe(GamepadButton.X);
+    });
+    
+    test('Gamepad Y button is special', () => {
+      const { DEFAULT_INPUT_MAPPING, GamepadButton } = require('@types/input');
+      
+      const specialBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'SPECIAL'
+      );
+      
+      expect(specialBinding.gamepadButton).toBe(GamepadButton.Y);
+    });
+    
+    test('Gamepad START button is pause', () => {
+      const { DEFAULT_INPUT_MAPPING, GamepadButton } = require('@types/input');
+      
+      const pauseBinding = DEFAULT_INPUT_MAPPING.bindings.find(
+        (b: any) => b.action === 'PAUSE'
+      );
+      
+      expect(pauseBinding.gamepadButton).toBe(GamepadButton.START);
+    });
+    
+    test('Control mapping version is positive', () => {
+      const { DEFAULT_INPUT_MAPPING } = require('@types/input');
+      
+      expect(DEFAULT_INPUT_MAPPING.version).toBeGreaterThan(0);
+      expect(Number.isInteger(DEFAULT_INPUT_MAPPING.version)).toBe(true);
+    });
+  });
+  
+  // ============================================
   // Value Validation Tests
   // ============================================
   
