@@ -1203,6 +1203,11 @@ impl Conductor {
                     self.materialize_planning_docs(task_id, None, wt).await;
                 }
 
+                // Pass 1: create all sub-tasks and build 1-indexed → TaskId mapping
+                let parent_task = self.load_task(&task_id).await;
+                let mut sub_task_ids: Vec<TaskId> = Vec::with_capacity(sub_tasks.len());
+                let mut sub_descriptions: Vec<String> = Vec::with_capacity(sub_tasks.len());
+
                 for sub in &sub_tasks {
                     let sub_description = if parent_context.is_empty() {
                         sub.description.clone()
@@ -1216,19 +1221,35 @@ impl Conductor {
                         project_id,
                     );
                     sub_task.parent_id = Some(task_id);
-                    // Inherit project_path from parent task
-                    if let Some(parent) = self.load_task(&task_id).await {
+                    if let Some(ref parent) = parent_task {
                         sub_task.project_path = parent.project_path.clone();
                     }
-                    let sub_task_id = sub_task.id;
+                    sub_task_ids.push(sub_task.id);
+                    sub_descriptions.push(sub_description);
                     {
                         let store = self.store.lock().await;
                         if let Err(e) = store.insert_task(&sub_task) {
                             error!(error = %e, "failed to insert sub-task");
-                            continue;
                         }
                     }
-                    self.route_sub_task(sub_task_id, &sub_description, &worktree_path, &sub.agent_hint).await;
+                }
+
+                // Pass 2: wire dependencies (1-indexed → TaskId) and route
+                for (i, sub) in sub_tasks.iter().enumerate() {
+                    let sub_task_id = sub_task_ids[i];
+                    if !sub.depends_on.is_empty() {
+                        if let Some(mut sub_task) = self.load_task(&sub_task_id).await {
+                            for &dep_idx in &sub.depends_on {
+                                // depends_on is 1-indexed
+                                if dep_idx >= 1 && dep_idx <= sub_task_ids.len() {
+                                    let dep_id = sub_task_ids[dep_idx - 1];
+                                    sub_task.depends_on.push(dep_id);
+                                }
+                            }
+                            self.update_task_in_store(&sub_task).await;
+                        }
+                    }
+                    self.route_sub_task(sub_task_id, &sub_descriptions[i], &worktree_path, &sub.agent_hint).await;
                 }
                 // Transition parent task to Blocked
                 if let Some(mut parent) = self.load_task(&task_id).await {
