@@ -1,8 +1,19 @@
+/// Normalize Unicode hyphens/dashes to ASCII hyphen-minus for reliable comparison.
+fn normalize_hyphens(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
+            | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}' => '-',
+            _ => c,
+        })
+        .collect()
+}
+
 /// Check if a line matches a section header (case-insensitive, tolerates markdown heading levels).
 fn has_section(summary: &str, name: &str) -> bool {
     let lower = name.to_lowercase();
     summary.lines().any(|l| {
-        let trimmed = l.trim().to_lowercase();
+        let trimmed = normalize_hyphens(&l.trim().to_lowercase());
         // Match "## Name", "### Name", "# Name", or just heading text
         let stripped = trimmed.trim_start_matches('#').trim();
         stripped == lower || stripped.starts_with(&format!("{} ", lower))
@@ -302,6 +313,24 @@ Covers login.
 Empty password.
 
 ## non-functional requirements
+Response under 200ms.
+";
+        assert_eq!(check_gate1(spec), Ok(()));
+    }
+
+    #[test]
+    fn gate1_passes_unicode_hyphens() {
+        let spec = "\
+## Scope
+Covers login.
+
+## Acceptance Criteria
+1. User can log in
+
+## Edge Cases
+Empty password.
+
+## Non\u{2011}Functional Requirements
 Response under 200ms.
 ";
         assert_eq!(check_gate1(spec), Ok(()));

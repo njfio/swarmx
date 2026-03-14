@@ -60,7 +60,7 @@ impl TaskState {
             Merged => vec![Verified, Reverting],
             Verified => vec![Closed],
             Amending { .. } => vec![InProgress],
-            Blocked { .. } => vec![Assigned, Cancelled],
+            Blocked { .. } => vec![Assigned, InProgress, Cancelled],
             Escalated { .. } => vec![Assigned, Cancelled],
             ArbiterHold { .. } => vec![Assigned, InProgress, Amending { attempt: 0 }, Cancelled],
             Reverting => vec![Amending { attempt: 0 }, Cancelled],

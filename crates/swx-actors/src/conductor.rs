@@ -1077,6 +1077,18 @@ impl Conductor {
                 }
             }
             AgentId::Planner => {
+                // If planner output is an LLM error, don't try to parse it as sub-tasks
+                if summary.starts_with("LLM error:") {
+                    error!(task = %task_id, error = %summary, "planner failed with LLM error, escalating");
+                    self.planning_state.remove(&task_id);
+                    if let Some(mut task) = self.load_task(&task_id).await {
+                        let reason = format!("Planner LLM failure: {}", summary);
+                        let _ = task.transition(TaskState::ArbiterHold { reason: reason.clone() });
+                        self.update_task_in_store(&task).await;
+                        self.emit_state_change(task.id, task.agent, "arbiter_hold", Some(reason)).await;
+                    }
+                    return;
+                }
                 info!(task = %task_id, "planning complete, parsing sub-tasks");
                 let ctx = self.planning_state.remove(&task_id);
                 let sub_tasks = parse_sub_tasks(&summary);
