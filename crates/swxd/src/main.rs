@@ -967,23 +967,28 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    // Load ConductorConfig from .swx/project.toml (or default)
-    let conductor_config = match std::fs::read_to_string(".swx/project.toml") {
+    // Load ConductorConfig and EvolutionConfig from .swx/project.toml (or defaults)
+    let (conductor_config, evolution_config) = match std::fs::read_to_string(".swx/project.toml") {
         Ok(contents) => {
             match toml::from_str::<ProjectFile>(&contents) {
                 Ok(pf) => {
-                    info!(max_amend = pf.conductor.max_amend_attempts, "loaded project config");
-                    pf.conductor
+                    info!(
+                        max_amend = pf.conductor.max_amend_attempts,
+                        evolution_interval = pf.evolution.evolution_interval,
+                        scaffold_interval = pf.evolution.scaffold_evolution_interval,
+                        "loaded project config"
+                    );
+                    (pf.conductor, pf.evolution)
                 }
                 Err(e) => {
                     info!(error = %e, "failed to parse project.toml, using defaults");
-                    ConductorConfig::default()
+                    (ConductorConfig::default(), swx_core::config::EvolutionConfig::default())
                 }
             }
         }
         Err(_) => {
-            info!("no .swx/project.toml found, using default conductor config");
-            ConductorConfig::default()
+            info!("no .swx/project.toml found, using default config");
+            (ConductorConfig::default(), swx_core::config::EvolutionConfig::default())
         }
     };
 
@@ -1140,8 +1145,7 @@ async fn main() -> anyhow::Result<()> {
     let merger = MergerAgent::new();
     conductor.register_agent(mailbox::spawn(Box::new(merger), outbox_tx.clone()));
 
-    // Evolution agents: Reflection, SkillEvolver, ScaffoldEvolver
-    let evolution_config = swx_core::config::EvolutionConfig::default();
+    // Evolution agents: Reflection, SkillEvolver, ScaffoldEvolver, ConsolidationAgent
     conductor.set_evolution_config(evolution_config.clone());
 
     match swx_actors::evolve::ReflectionAgent::new(gateway.clone(), shared_store.clone()) {
@@ -1173,13 +1177,45 @@ async fn main() -> anyhow::Result<()> {
         gateway.clone(),
         shared_store.clone(),
         scaffolds_path.clone(),
-        evolution_config,
+        evolution_config.clone(),
     ) {
         Ok(scaffold_evolver) => {
             conductor.register_agent(mailbox::spawn(Box::new(scaffold_evolver), outbox_tx.clone()));
             info!("ScaffoldEvolver registered");
         }
         Err(e) => warn!(error = %e, "failed to create ScaffoldEvolver — scaffold evolution disabled"),
+    }
+
+    // ConsolidationAgent: requires MemoryStore with embedding provider
+    {
+        let embedder: std::sync::Arc<dyn swx_index::embed::EmbeddingProvider> =
+            std::sync::Arc::new(swx_index::embed::MockProvider::new(128));
+        let memory_db_path = std::path::PathBuf::from(
+            std::env::var("SWX_MEMORY_DB").unwrap_or_else(|_| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                format!("{}/.swx/memory_vectors", home)
+            }),
+        );
+        let export_path = std::path::PathBuf::from(".swx/patterns");
+        match swx_memory::MemoryStore::new(
+            shared_store.clone(),
+            embedder,
+            &memory_db_path,
+            global_skills_path,
+            if project_skills_path.exists() { Some(project_skills_path) } else { None },
+        ).await {
+            Ok(memory_store) => {
+                let memory_arc = std::sync::Arc::new(memory_store);
+                let consolidator = swx_actors::evolve::ConsolidationAgent::new(
+                    memory_arc,
+                    evolution_config,
+                    export_path,
+                );
+                conductor.register_agent(mailbox::spawn(Box::new(consolidator), outbox_tx.clone()));
+                info!("ConsolidationAgent registered");
+            }
+            Err(e) => warn!(error = %e, "failed to create MemoryStore — consolidation disabled"),
+        }
     }
 
     // Wire evolution paths into conductor for apply/rollback operations

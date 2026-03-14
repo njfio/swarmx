@@ -256,6 +256,7 @@ impl AgentRunner {
         let mut artifacts = Vec::new();
         let mut loop_detector = LoopDetector::new();
         let mut artifact_nudges = 0u32;
+        let mut tools_used_set = std::collections::HashSet::new();
 
         loop {
             iterations += 1;
@@ -361,6 +362,7 @@ impl AgentRunner {
                         iterations,
                         total_input_tokens: total_input,
                         total_output_tokens: total_output,
+                        tools_used: tools_used_set.into_iter().collect(),
                     };
                 }
             }
@@ -431,6 +433,7 @@ impl AgentRunner {
                 let mut tool_results = Vec::new();
                 for tc in &turn_tool_calls {
                     info!(tool = %tc.name, id = %tc.id, "executing tool call");
+                    tools_used_set.insert(tc.name.clone());
                     let result = tools.execute(&tc.name, &tc.id, tc.input.clone()).await;
                     if let Some(ref fanout) = self.stream_fanout {
                         fanout.send(StreamEvent::ToolResult {
@@ -540,6 +543,7 @@ impl AgentRunner {
             iterations,
             total_input_tokens: total_input,
             total_output_tokens: total_output,
+            tools_used: tools_used_set.into_iter().collect(),
         }
     }
 }

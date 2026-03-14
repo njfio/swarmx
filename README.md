@@ -34,7 +34,7 @@ MCP Server ── gRPC ────┘       │
 
 | Crate | Purpose |
 |-------|---------|
-| `swx-core` | Shared types — Task, Message, AgentId, Config, SkillTrigger, OwnershipMap |
+| `swx-core` | Shared types, configuration, and utilities — Task, Message, AgentId, byte/duration formatting |
 | `swx-store` | SQLite persistence (WAL mode) — task/message/event/gate CRUD |
 | `swx-llm` | LLM abstraction — Claude API, OpenRouter, mock provider, token budgets |
 | `swx-git` | Git CLI wrapper — worktree create/list/remove |

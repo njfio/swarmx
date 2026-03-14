@@ -222,6 +222,8 @@ pub struct ProjectFile {
     #[serde(default)]
     pub conductor: ConductorConfig,
     #[serde(default)]
+    pub evolution: EvolutionConfig,
+    #[serde(default)]
     pub repos: Vec<RepoEntry>,
     #[serde(default)]
     pub github: GitHubConfig,

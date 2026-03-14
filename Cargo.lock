@@ -5914,6 +5914,7 @@ dependencies = [
  "swx-actors",
  "swx-core",
  "swx-git",
+ "swx-index",
  "swx-llm",
  "swx-memory",
  "swx-sandbox",

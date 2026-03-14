@@ -11,6 +11,7 @@ swx-actors = { path = "../swx-actors" }
 swx-sandbox = { path = "../swx-sandbox" }
 swx-git = { path = "../swx-git" }
 swx-memory = { path = "../swx-memory" }
+swx-index = { path = "../swx-index" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

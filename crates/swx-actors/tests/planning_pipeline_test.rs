@@ -117,6 +117,7 @@ impl Actor for StubPlanningAgent {
                 deviations: vec![],
                 verification_report: None,
                 tokens_used: 0,
+                tools_used: vec![],
             }),
         )])
     }
@@ -154,6 +155,7 @@ impl Actor for StubBackendAgent {
                 deviations: vec![],
                 verification_report: None,
                 tokens_used: 0,
+                tools_used: vec![],
             }),
         )])
     }
