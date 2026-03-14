@@ -7,3 +7,4 @@ pub mod episodes;
 pub mod evolutions;
 pub mod tree_nodes;
 pub mod projects;
+pub mod artifacts;

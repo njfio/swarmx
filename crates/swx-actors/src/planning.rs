@@ -79,6 +79,14 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
         missing.push("Scope");
     }
 
+    if !has_section(summary, "data design") {
+        missing.push("Data Design");
+    }
+
+    if !has_section(summary, "api contracts") && !has_section(summary, "api contract") {
+        missing.push("API Contracts");
+    }
+
     if missing.is_empty() {
         Ok(())
     } else {
@@ -96,8 +104,16 @@ pub fn check_gate2(summary: &str) -> Result<(), String> {
         missing.push("Approach");
     }
 
-    if !has_section(summary, "contracts") && !has_section(summary, "interface") && !has_section(summary, "api") {
-        missing.push("Contracts");
+    if !has_section(summary, "data design") {
+        missing.push("Data Design");
+    }
+
+    if !has_section(summary, "api contracts") && !has_section(summary, "api contract") && !has_section(summary, "contracts") {
+        missing.push("API Contracts");
+    }
+
+    if !has_section(summary, "shared types") {
+        missing.push("Shared Types");
     }
 
     if !has_section(summary, "file boundaries") && !has_section(summary, "file changes") && !has_section(summary, "files") {
@@ -250,6 +266,12 @@ This covers the login feature.
 1. User can log in with valid credentials
 2. Invalid credentials show error
 
+## Data Design
+N/A — no new data structures required.
+
+## API Contracts
+POST /api/login { email: string, password: string } → 200 { token: string }
+
 ## Edge Cases
 Empty password field.
 
@@ -267,6 +289,12 @@ Covers login.
 
 ## Acceptance Criteria
 1. User can log in
+
+## Data Design
+N/A
+
+## API Contracts
+N/A
 
 ## Edge Cases
 Empty password.
@@ -290,6 +318,12 @@ Covers login.
 - User can log in
 - Invalid credentials show error
 
+## Data Design
+N/A
+
+## API Contracts
+N/A
+
 ## Edge Cases
 Empty password.
 
@@ -309,6 +343,12 @@ Covers login.
 ## acceptance criteria
 1. User can log in
 
+## data design
+N/A
+
+## api contracts
+N/A
+
 ## edge cases
 Empty password.
 
@@ -326,6 +366,12 @@ Covers login.
 
 ## Acceptance Criteria
 1. User can log in
+
+## Data Design
+N/A
+
+## API Contracts
+N/A
 
 ## Edge Cases
 Empty password.
@@ -353,12 +399,18 @@ Response under 200ms.
 ## Approach
 Use a layered architecture with separation of concerns.
 
-## Contracts
+## Data Design
+User { id: UUID, email: String, password_hash: String }
+
+## API Contracts
 POST /api/login → { token: string }
 
 ## File Boundaries
 - src/auth.rs owns authentication logic
 - src/routes.rs owns HTTP handlers
+
+## Shared Types
+AuthToken defined in src/types.rs
 
 ## Risks
 - [low] Minor performance overhead from middleware
@@ -372,8 +424,14 @@ POST /api/login → { token: string }
 ## Approach
 Use a layered architecture.
 
-## Contracts
+## Data Design
+N/A
+
+## API Contracts
 POST /api/login → { token: string }
+
+## Shared Types
+N/A
 ";
         let result = check_gate2(arch);
         assert!(result.is_err());
@@ -394,11 +452,17 @@ POST /api/login → { token: string }
 ## Approach
 Use a layered architecture.
 
-## Contracts
+## Data Design
+N/A
+
+## API Contracts
 POST /api/login → { token: string }
 
 ## File Boundaries
 - src/auth.rs owns authentication logic
+
+## Shared Types
+N/A
 
 ## Risks
 - [high] SQL injection possible
@@ -418,11 +482,17 @@ POST /api/login → { token: string }
 ## Approach
 Use a layered architecture.
 
-## Contracts
+## Data Design
+N/A
+
+## API Contracts
 POST /api/login → { token: string }
 
 ## File Boundaries
 - src/auth.rs owns authentication logic
+
+## Shared Types
+N/A
 
 ## Risks
 - [high] SQL injection: mitigation via parameterized queries
@@ -533,11 +603,17 @@ Files: src/eleven.rs
 ## Approach
 Use a layered architecture.
 
-## Contracts
+## Data Design
+N/A
+
+## API Contracts
 POST /api/login → { token: string }
 
 ## File Boundaries
 - src/auth.rs owns authentication logic
+
+## Shared Types
+N/A
 
 ## Risks
 - [High] SQL injection possible

@@ -14,3 +14,4 @@ pub mod recovery;
 pub mod supervisor;
 pub mod streaming;
 pub mod worktree_provisioner;
+pub mod artifact_materializer;

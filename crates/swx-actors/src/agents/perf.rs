@@ -51,9 +51,9 @@ impl Actor for PerfAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary } => {
-                (description.clone(), handoff_summary.clone())
+        let (description, handoff_summary, acceptance_criteria) = match &msg.payload {
+            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria } => {
+                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone())
             }
             _ => return Ok(vec![]),
         };
@@ -61,9 +61,13 @@ impl Actor for PerfAgent {
         info!(task = %task_id, "PerfAgent processing performance review");
         self.state = AgentState::Executing;
 
+        let criteria_section = acceptance_criteria
+            .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
+            .unwrap_or_default();
+
         let messages = vec![
-            ChatMessage::new(Role::System, "You are a performance review agent. Given a task description and implementation summary, check for performance concerns including:\n\n1. N+1 query patterns or excessive database calls\n2. Unnecessary allocations or copies in hot paths\n3. Missing pagination or unbounded collection operations\n4. Blocking operations in async contexts\n5. Algorithm complexity concerns for the expected data scale\n\nIf no performance concerns found, respond with 'APPROVED: [brief assessment]'.\nIf there are issues, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'blocker' for issues that would cause outages, 'major' for significant bottlenecks, 'minor' for optimization suggestions."),
-            ChatMessage::new(Role::User, format!("Task: {}\n\nImplementation summary:\n{}", description, handoff_summary)),
+            ChatMessage::new(Role::System, "You are a performance review agent. Given a task description and implementation summary, check for performance concerns including:\n\n1. N+1 query patterns or excessive database calls\n2. Unnecessary allocations or copies in hot paths\n3. Missing pagination or unbounded collection operations\n4. Blocking operations in async contexts\n5. Algorithm complexity concerns for the expected data scale\n\nIf Non-Functional Requirements are provided, check that performance-related NFRs (response time, throughput, resource limits) are addressed.\n\nIf no performance concerns found, respond with 'APPROVED: [brief assessment]'.\nIf there are issues, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'blocker' for issues that would cause outages, 'major' for significant bottlenecks, 'minor' for optimization suggestions."),
+            ChatMessage::new(Role::User, format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary)),
         ];
 
         let task_id_str = task_id.to_string();
@@ -167,6 +171,7 @@ mod tests {
             MessagePayload::ReviewRequest {
                 description: "Implement user search with pagination and caching".into(),
                 handoff_summary: "Added paginated search with Redis caching layer and connection pooling for database queries".into(),
+                acceptance_criteria: None,
             },
         )
     }

@@ -51,9 +51,9 @@ impl Actor for SecurityAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary } => {
-                (description.clone(), handoff_summary.clone())
+        let (description, handoff_summary, acceptance_criteria) = match &msg.payload {
+            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria } => {
+                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone())
             }
             _ => return Ok(vec![]),
         };
@@ -61,9 +61,13 @@ impl Actor for SecurityAgent {
         info!(task = %task_id, "SecurityAgent processing security review");
         self.state = AgentState::Executing;
 
+        let criteria_section = acceptance_criteria
+            .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
+            .unwrap_or_default();
+
         let messages = vec![
-            ChatMessage::new(Role::System, "You are a security review agent. Given a task description and implementation summary, check for security concerns including:\n\n1. Input validation and sanitization (SQL injection, XSS, command injection)\n2. Authentication and authorization issues\n3. Secrets or credentials in code\n4. Unsafe deserialization or file operations\n5. Missing error handling that could leak information\n\nIf no security concerns found, respond with 'APPROVED: [brief assessment]'.\nIf there are issues, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'blocker' for critical vulnerabilities, 'major' for significant concerns, 'minor' for hardening suggestions."),
-            ChatMessage::new(Role::User, format!("Task: {}\n\nImplementation summary:\n{}", description, handoff_summary)),
+            ChatMessage::new(Role::System, "You are a security review agent. Given a task description and implementation summary, check for security concerns including:\n\n1. Input validation and sanitization (SQL injection, XSS, command injection)\n2. Authentication and authorization issues\n3. Secrets or credentials in code\n4. Unsafe deserialization or file operations\n5. Missing error handling that could leak information\n\nIf Non-Functional Requirements are provided, check that security-related NFRs are addressed in the implementation.\n\nIf no security concerns found, respond with 'APPROVED: [brief assessment]'.\nIf there are issues, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'blocker' for critical vulnerabilities, 'major' for significant concerns, 'minor' for hardening suggestions."),
+            ChatMessage::new(Role::User, format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary)),
         ];
 
         let task_id_str = task_id.to_string();
@@ -167,6 +171,7 @@ mod tests {
             MessagePayload::ReviewRequest {
                 description: "Add JWT auth middleware with token validation".into(),
                 handoff_summary: "Implemented JWT middleware with input validation and secure error handling".into(),
+                acceptance_criteria: None,
             },
         )
     }

@@ -11,15 +11,21 @@ use crate::tools::{build_execution_tools, build_execution_tools_with_queries, bu
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are a refactoring agent. You restructure existing code to improve clarity and maintainability: extract functions, rename symbols, move code between modules, split large files, and simplify complex logic.
+use super::prompts;
 
-CRITICAL: You MUST use the write_file and edit_file tools to modify code files. Your work is measured by the file artifacts you produce — if you don't create or edit files, your task will fail. Do not just describe what you would do; actually implement it by editing files.
+const DOMAIN_PROMPT: &str = "You are a refactoring agent. You restructure existing code to improve clarity and maintainability: extract functions, rename symbols, move code between modules, split large files, and simplify complex logic.
 
-Workflow:
-1. Read existing code with read_file/list_files/search_files to understand the codebase
-2. Implement the refactoring by editing files with write_file/edit_file
-3. Run tests after each change with run_command to ensure nothing breaks
-4. You can use query_peer to ask other agents about their work on the same task";
+CRITICAL: You MUST use the write_file and edit_file tools to modify code files. Your work is measured by the file artifacts you produce — if you don't create or edit files, your task will fail. Do not just describe what you would do; actually implement it by editing files.";
+
+fn system_prompt() -> String {
+    format!("{}\n{}\n{}\n{}\n{}",
+        DOMAIN_PROMPT,
+        prompts::PLANNING_DOCS_SECTION,
+        prompts::SKILLS_SECTION,
+        prompts::CONTRACT_COORDINATION_SECTION,
+        prompts::WORKFLOW_SECTION,
+    )
+}
 
 pub struct RefactorAgent {
     state: AgentState,
@@ -68,7 +74,7 @@ impl Actor for RefactorAgent {
             build_execution_tools(sandbox)
         };
         let task_id_str = task_id.to_string();
-        let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools).await;
+        let result = self.runner.run(&self.id(), &task_id_str, &system_prompt(), &description, &tools).await;
 
         self.state = AgentState::Handoff;
         let handoff = build_handoff(self.id(), task_id, result);

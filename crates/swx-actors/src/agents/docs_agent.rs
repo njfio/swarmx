@@ -51,9 +51,9 @@ impl Actor for DocsAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary } => {
-                (description.clone(), handoff_summary.clone())
+        let (description, handoff_summary, acceptance_criteria) = match &msg.payload {
+            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria } => {
+                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone())
             }
             _ => return Ok(vec![]),
         };
@@ -61,9 +61,13 @@ impl Actor for DocsAgent {
         info!(task = %task_id, "DocsAgent processing documentation review");
         self.state = AgentState::Executing;
 
+        let criteria_section = acceptance_criteria
+            .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
+            .unwrap_or_default();
+
         let messages = vec![
-            ChatMessage::new(Role::System, "You are a documentation review agent. Given a task description and implementation summary, check documentation completeness:\n\n1. Are public APIs documented with doc comments?\n2. Are complex algorithms or non-obvious logic explained?\n3. Are configuration options documented?\n4. Do new features have corresponding user-facing documentation?\n\nIf documentation is adequate, respond with 'APPROVED: [brief assessment]'.\nIf there are gaps, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'major' for undocumented public APIs, 'minor' for missing inline comments."),
-            ChatMessage::new(Role::User, format!("Task: {}\n\nImplementation summary:\n{}", description, handoff_summary)),
+            ChatMessage::new(Role::System, "You are a documentation review agent. Given a task description and implementation summary, check documentation completeness:\n\n1. Are public APIs documented with doc comments?\n2. Are complex algorithms or non-obvious logic explained?\n3. Are configuration options documented?\n4. Do new features have corresponding user-facing documentation?\n\nIf architecture documents specify API contracts, verify that all public APIs defined in the contracts have corresponding documentation.\n\nIf documentation is adequate, respond with 'APPROVED: [brief assessment]'.\nIf there are gaps, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'major' for undocumented public APIs, 'minor' for missing inline comments."),
+            ChatMessage::new(Role::User, format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary)),
         ];
 
         let task_id_str = task_id.to_string();
@@ -167,6 +171,7 @@ mod tests {
             MessagePayload::ReviewRequest {
                 description: "Add JWT auth middleware with token validation".into(),
                 handoff_summary: "Implemented JWT middleware with validation logic and token expiry handling".into(),
+                acceptance_criteria: None,
             },
         )
     }
