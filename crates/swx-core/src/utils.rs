@@ -156,6 +156,136 @@ pub fn format_bytes(bytes: u64) -> String {
     format!("{:.1} {}", size, UNITS[unit_index])
 }
 
+/// Parses a human-readable byte string back into a byte count.
+///
+/// This function is the inverse of `format_bytes`, taking a string with
+/// a number and unit suffix and converting it back to a `u64` byte count.
+/// It supports the same binary units used by `format_bytes`.
+///
+/// # Arguments
+///
+/// * `input` - A string representation of bytes (e.g., "1.5 KB", "2 MB", "512 B")
+///
+/// # Return Value
+///
+/// A `Result<u64, ParseBytesError>` containing:
+/// - `Ok(u64)` - The parsed byte count
+/// - `Err(ParseBytesError)` - Error details if parsing fails
+///
+/// # Supported Units
+///
+/// - B (bytes) - exact value
+/// - KB (kilobytes) - multiplied by 1,024
+/// - MB (megabytes) - multiplied by 1,024²
+/// - GB (gigabytes) - multiplied by 1,024³  
+/// - TB (terabytes) - multiplied by 1,024⁴
+/// - PB (petabytes) - multiplied by 1,024⁵
+///
+/// Units are case-insensitive and can be with or without the "B" suffix.
+///
+/// # Examples
+///
+/// ```
+/// use swx_core::utils::parse_bytes;
+///
+/// assert_eq!(parse_bytes("0 B").unwrap(), 0);
+/// assert_eq!(parse_bytes("1024").unwrap(), 1024);
+/// assert_eq!(parse_bytes("1.0 KB").unwrap(), 1024);
+/// assert_eq!(parse_bytes("1.5 mb").unwrap(), 1572864);
+/// assert_eq!(parse_bytes("2 GB").unwrap(), 2147483648);
+/// ```
+///
+/// # Errors
+///
+/// Returns `ParseBytesError` if:
+/// - The input contains no numeric value
+/// - The numeric value is invalid (negative, too large)
+/// - The unit is not recognized
+/// - The result would overflow `u64::MAX`
+pub fn parse_bytes(input: &str) -> Result<u64, ParseBytesError> {
+    let input = input.trim();
+    
+    if input.is_empty() {
+        return Err(ParseBytesError::EmptyInput);
+    }
+
+    // Handle pure numbers (assume bytes) - first remove commas
+    let cleaned_input = input.replace(',', "");
+    if let Ok(value) = cleaned_input.parse::<u64>() {
+        return Ok(value);
+    }
+
+    // Split into number and unit parts
+    let mut number_end = 0;
+    for (i, c) in cleaned_input.char_indices() {
+        if !c.is_numeric() && c != '.' {
+            number_end = i;
+            break;
+        }
+    }
+
+    if number_end == 0 {
+        return Err(ParseBytesError::InvalidNumber);
+    }
+
+    let number_part = &cleaned_input[..number_end];
+    let unit_part = cleaned_input[number_end..].trim().to_uppercase();
+
+    let value: f64 = number_part.parse()
+        .map_err(|_| ParseBytesError::InvalidNumber)?;
+
+    if value < 0.0 {
+        return Err(ParseBytesError::NegativeValue);
+    }
+
+    let multiplier = match unit_part.as_str() {
+        "" | "B" | "BYTE" | "BYTES" => 1,
+        "K" | "KB" | "KILOBYTE" | "KILOBYTES" => 1024,
+        "M" | "MB" | "MEGABYTE" | "MEGABYTES" => 1024_u64.pow(2),
+        "G" | "GB" | "GIGABYTE" | "GIGABYTES" => 1024_u64.pow(3),
+        "T" | "TB" | "TERABYTE" | "TERABYTES" => 1024_u64.pow(4),
+        "P" | "PB" | "PETABYTE" | "PETABYTES" => 1024_u64.pow(5),
+        _ => return Err(ParseBytesError::UnknownUnit(unit_part)),
+    };
+
+    let result = value * multiplier as f64;
+    
+    if result > u64::MAX as f64 {
+        return Err(ParseBytesError::Overflow);
+    }
+
+    Ok(result as u64)
+}
+
+/// Error types for byte string parsing operations.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParseBytesError {
+    /// Input string is empty
+    EmptyInput,
+    /// Could not parse the numeric portion
+    InvalidNumber,
+    /// Numeric value is negative
+    NegativeValue,
+    /// Unit suffix is not recognized
+    UnknownUnit(String),
+    /// Result would overflow u64::MAX
+    Overflow,
+}
+
+impl std::fmt::Display for ParseBytesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParseBytesError::EmptyInput => write!(f, "Input string is empty"),
+            ParseBytesError::InvalidNumber => write!(f, "Invalid numeric value"),
+            ParseBytesError::NegativeValue => write!(f, "Negative values are not allowed"),
+            ParseBytesError::UnknownUnit(unit) => write!(f, "Unknown unit: {}", unit),
+            ParseBytesError::Overflow => write!(f, "Value too large (would overflow u64)"),
+        }
+    }
+}
+
+impl std::error::Error for ParseBytesError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,5 +720,126 @@ mod tests {
         assert_eq!(format_bytes(1073741823), "1024.0 MB"); // Max MB (1073741824 - 1)
         assert_eq!(format_bytes(1099511627775), "1024.0 GB"); // Max GB (1099511627776 - 1)
         assert_eq!(format_bytes(1125899906842623), "1024.0 TB"); // Max TB (1125899906842624 - 1)
+    }
+
+    // Tests for parse_bytes function
+
+    #[test]
+    fn test_parse_bytes_basic() {
+        assert_eq!(parse_bytes("0").unwrap(), 0);
+        assert_eq!(parse_bytes("0 B").unwrap(), 0);
+        assert_eq!(parse_bytes("1").unwrap(), 1);
+        assert_eq!(parse_bytes("1024").unwrap(), 1024);
+        assert_eq!(parse_bytes("1 B").unwrap(), 1);
+    }
+
+    #[test]
+    fn test_parse_bytes_kilobytes() {
+        assert_eq!(parse_bytes("1 KB").unwrap(), 1024);
+        assert_eq!(parse_bytes("1.0 KB").unwrap(), 1024);
+        assert_eq!(parse_bytes("1.5 KB").unwrap(), 1536);
+        assert_eq!(parse_bytes("2 KB").unwrap(), 2048);
+        assert_eq!(parse_bytes("1024 KB").unwrap(), 1048576);
+    }
+
+    #[test]
+    fn test_parse_bytes_megabytes() {
+        assert_eq!(parse_bytes("1 MB").unwrap(), 1048576);
+        assert_eq!(parse_bytes("1.5 MB").unwrap(), 1572864);
+        assert_eq!(parse_bytes("2 MB").unwrap(), 2097152);
+    }
+
+    #[test]
+    fn test_parse_bytes_gigabytes() {
+        assert_eq!(parse_bytes("1 GB").unwrap(), 1073741824);
+        assert_eq!(parse_bytes("1.5 GB").unwrap(), 1610612736);
+        assert_eq!(parse_bytes("2 GB").unwrap(), 2147483648);
+    }
+
+    #[test]
+    fn test_parse_bytes_terabytes() {
+        assert_eq!(parse_bytes("1 TB").unwrap(), 1099511627776);
+        assert_eq!(parse_bytes("1.5 TB").unwrap(), 1649267441664);
+    }
+
+    #[test]
+    fn test_parse_bytes_petabytes() {
+        assert_eq!(parse_bytes("1 PB").unwrap(), 1125899906842624);
+    }
+
+    #[test]
+    fn test_parse_bytes_case_insensitive() {
+        assert_eq!(parse_bytes("1 kb").unwrap(), 1024);
+        assert_eq!(parse_bytes("1 Mb").unwrap(), 1048576);
+        assert_eq!(parse_bytes("1 gb").unwrap(), 1073741824);
+        assert_eq!(parse_bytes("1 TB").unwrap(), 1099511627776);
+        assert_eq!(parse_bytes("1 pb").unwrap(), 1125899906842624);
+    }
+
+    #[test]
+    fn test_parse_bytes_alternative_units() {
+        assert_eq!(parse_bytes("1 K").unwrap(), 1024);
+        assert_eq!(parse_bytes("1 M").unwrap(), 1048576);
+        assert_eq!(parse_bytes("1 G").unwrap(), 1073741824);
+        assert_eq!(parse_bytes("1 T").unwrap(), 1099511627776);
+        assert_eq!(parse_bytes("1 P").unwrap(), 1125899906842624);
+    }
+
+    #[test]
+    fn test_parse_bytes_whitespace_handling() {
+        assert_eq!(parse_bytes("  1024  ").unwrap(), 1024);
+        assert_eq!(parse_bytes(" 1 KB ").unwrap(), 1024);
+        assert_eq!(parse_bytes("1KB").unwrap(), 1024);
+        assert_eq!(parse_bytes("1.5   MB").unwrap(), 1572864);
+    }
+
+    #[test]
+    fn test_parse_bytes_comma_in_numbers() {
+        assert_eq!(parse_bytes("1,024").unwrap(), 1024);
+        assert_eq!(parse_bytes("1,048,576").unwrap(), 1048576);
+    }
+
+    #[test]
+    fn test_parse_bytes_roundtrip() {
+        let values = [0, 1, 1024, 1536, 1048576, 1572864, 1073741824];
+        for &value in &values {
+            let formatted = format_bytes(value);
+            let parsed = parse_bytes(&formatted).unwrap();
+            // Allow small rounding differences due to decimal formatting
+            let diff = if value > parsed { value - parsed } else { parsed - value };
+            assert!(diff <= value / 1000 + 1, 
+                "Roundtrip failed: {} -> {} -> {} (diff: {})", 
+                value, formatted, parsed, diff);
+        }
+    }
+
+    #[test]
+    fn test_parse_bytes_errors() {
+        assert_eq!(parse_bytes(""), Err(ParseBytesError::EmptyInput));
+        assert_eq!(parse_bytes("   "), Err(ParseBytesError::EmptyInput));
+        assert_eq!(parse_bytes("abc"), Err(ParseBytesError::InvalidNumber));
+        assert_eq!(parse_bytes("1 XB"), Err(ParseBytesError::UnknownUnit("XB".to_string())));
+        assert_eq!(parse_bytes("1 invalid"), Err(ParseBytesError::UnknownUnit("INVALID".to_string())));
+    }
+
+    #[test]
+    fn test_parse_bytes_error_display() {
+        assert_eq!(ParseBytesError::EmptyInput.to_string(), "Input string is empty");
+        assert_eq!(ParseBytesError::InvalidNumber.to_string(), "Invalid numeric value");
+        assert_eq!(ParseBytesError::NegativeValue.to_string(), "Negative values are not allowed");
+        assert_eq!(ParseBytesError::UnknownUnit("XB".to_string()).to_string(), "Unknown unit: XB");
+        assert_eq!(ParseBytesError::Overflow.to_string(), "Value too large (would overflow u64)");
+    }
+
+    #[test]
+    fn test_parse_bytes_large_values() {
+        // Test parsing of large but valid values
+        let large_tb = "10 TB";
+        let result = parse_bytes(large_tb).unwrap();
+        assert_eq!(result, 10 * 1099511627776);
+
+        // Test overflow protection
+        let overflow_value = "100000 PB"; // Much larger than u64::MAX
+        assert_eq!(parse_bytes(overflow_value), Err(ParseBytesError::Overflow));
     }
 }
