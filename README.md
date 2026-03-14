@@ -54,6 +54,8 @@ api.getPerformanceMetrics();                    // Get FPS, etc.
 - [Complete Controls Guide](#-complete-controls-guide)
 - [Game Mechanics](#-game-mechanics)
 - [AI Training System](#-ai-training-system)
+- [Edge Cases & Error Handling](#️-edge-cases--error-handling)
+- [Non-Functional Requirements](#-non-functional-requirements)
 - [Procedural Dungeon Generation](#-procedural-dungeon-generation)
 - [Architecture](#️-architecture)
 - [Performance](#-performance)
@@ -628,6 +630,422 @@ const data = {
 - Excel/Sheets: Create charts from CSV
 - Python/Matplotlib: Custom plots
 - TensorBoard: Advanced visualization
+
+## ⚠️ Edge Cases & Error Handling
+
+The game includes robust handling for all edge cases documented in the specification:
+
+### Edge Case Recovery Matrix
+
+| Scenario | Detection | Recovery Behavior |
+|----------|-----------|-------------------|
+| **Unreachable Exit** | Flood fill validation post-generation | Auto-carve corridor; after 3 attempts, force-connect path |
+| **Player Falls Off Map** | Y position > map height | Respawn at last safe position; deduct 10 HP |
+| **AI Stuck in Loop** | 500+ frames with <10px position change | Force random action; apply -5 stuck penalty |
+| **Corrupted Save Data** | Checksum mismatch or schema validation failure | Clear corrupted slot; display warning; fallback to defaults |
+| **Multiple Enemies Overlap** | Collision detection between enemies | Push apart using simple physics resolution |
+| **Player Input While Dead** | State check before input processing | Ignore all input except restart action |
+| **Model Weights Memory Limit** | TensorFlow.js memory monitoring | Compress float32→float16; prune oldest layers |
+| **Low FPS (<30)** | Frame time monitoring | Auto-reduce quality: smaller dungeon, disable particles |
+| **Inventory Full** | Slot capacity check | Drop item on ground with 30s despawn timer |
+| **Rapid Save/Load Exploit** | Timestamp comparison between saves | Health only restored on legitimate loads (5s minimum) |
+| **Window Resize** | Resize event listener | Maintain aspect ratio; pause during resize |
+| **Tab Backgrounded** | Visibility API detection | Pause game; cap delta time on resume (max 100ms) |
+| **AI Local Optima** | Reward stagnation detection | Curiosity bonus for new tiles; periodic epsilon reset |
+| **Boss in Unreachable Area** | Pathfinding validation before spawn | Ensure boss rooms have valid entry/exit paths |
+
+### Automatic Recovery Systems
+
+**Dungeon Validation:**
+```typescript
+// Post-generation validation ensures playability
+function validateDungeon(dungeon: DungeonState): boolean {
+  // 1. Flood fill from entry to verify exit is reachable
+  const reachable = floodFill(dungeon, dungeon.entryPosition);
+  if (!containsPoint(reachable, dungeon.exitPosition)) {
+    return false; // Triggers regeneration
+  }
+  
+  // 2. Verify all rooms are connected
+  for (const room of dungeon.rooms) {
+    if (!isRoomConnected(room, reachable)) {
+      carveCorridorToRoom(dungeon, room); // Force connection
+    }
+  }
+  
+  return true;
+}
+```
+
+**Stuck Detection for AI:**
+```typescript
+// Detects when AI agent is stuck and applies recovery
+function checkStuckRecovery(agent: AIAgentState, player: PlayerState): void {
+  if (agent.framesWithoutMovement > 500) {
+    // Apply penalty
+    agent.episodeReward += REWARDS.STUCK_PENALTY;
+    
+    // Force random action for next 50 frames
+    agent.forceRandomAction(50);
+    
+    // Reset stuck counter
+    agent.framesWithoutMovement = 0;
+  }
+}
+```
+
+**Save Data Validation:**
+```typescript
+// Validates and sanitizes all save data before use
+function safeLoadGame(slot: number): GameSession | null {
+  try {
+    const raw = localStorage.getItem(`save_${slot}`);
+    const data = JSON.parse(raw);
+    
+    // Verify checksum
+    if (!verifyChecksum(data)) {
+      console.warn('Save data corrupted, clearing slot');
+      localStorage.removeItem(`save_${slot}`);
+      return null;
+    }
+    
+    // Schema validation
+    const validation = validateSaveSchema(data);
+    if (!validation.valid) {
+      console.warn('Invalid save format:', validation.errors);
+      return null;
+    }
+    
+    // Sanitize all values
+    return sanitizeGameSession(data.session);
+  } catch (e) {
+    return null;
+  }
+}
+```
+
+### Manual Recovery Options
+
+If automatic recovery fails, users can:
+
+| Issue | Manual Fix |
+|-------|------------|
+| Game won't start | Clear browser cache; disable extensions |
+| Corrupted saves | Settings → Save Management → Clear All Slots |
+| AI not learning | Training → Reset Agent; adjust hyperparameters |
+| Low performance | Settings → Quality → Low; reduce dungeon size |
+| Stuck in wall | Press `F5` to quick save, then `F9` to quick load |
+
+---
+
+## 📋 Non-Functional Requirements
+
+### Performance Requirements
+
+| Metric | Target | Measurement Method | Priority |
+|--------|--------|-------------------|----------|
+| **Frame Rate** | 60 FPS | `F4` FPS counter | MUST |
+| **Memory Usage** | < 256 MB heap | Browser DevTools | MUST |
+| **AI Inference** | < 5 ms/frame | Training dashboard | MUST |
+| **AI Training** | > 100 episodes/sec (CPU) | Episodes/sec metric | MUST |
+| **Dungeon Generation** | < 100 ms (100x100) | Console timing | MUST |
+| **Initial Load Time** | < 5 seconds (50 Mbps) | Loading screen | SHOULD |
+| **Save/Load Time** | < 100 ms | localStorage operations | SHOULD |
+
+### Browser Compatibility
+
+| Browser | Minimum Version | WebGL | Gamepad API | Touch | Status |
+|---------|-----------------|-------|-------------|-------|--------|
+| Chrome | 90+ | ✅ Full | ✅ | ✅ | Fully Supported |
+| Firefox | 88+ | ✅ Full | ✅ | ✅ | Fully Supported |
+| Safari | 14+ | ✅ Full | ⚠️ Limited | ✅ | Supported |
+| Edge | 90+ | ✅ Full | ✅ | ✅ | Fully Supported |
+| Mobile Chrome | 90+ | ✅ Full | N/A | ✅ | Supported |
+| Mobile Safari | 14+ | ✅ Full | N/A | ✅ | Supported |
+
+### Quality Settings
+
+The game supports four quality levels for different hardware capabilities:
+
+| Quality | Dungeon Size | Enemies | Particles | Shadows | Target FPS |
+|---------|--------------|---------|-----------|---------|------------|
+| **HIGH** | 100x100 | 100% | Full | Enabled | 60 |
+| **MEDIUM** | 70x70 | 75% | Reduced | Disabled | 60 |
+| **LOW** | 50x50 | 50% | Minimal | Disabled | 60 |
+| **MINIMUM** | 40x40 | 25% | None | Disabled | 30 |
+
+**Auto-Quality Adjustment:**
+```javascript
+// Automatically adjusts quality based on performance
+if (fps < 30 && quality > 'MINIMUM') {
+  reduceQuality();
+  console.log('Auto-reduced quality due to low FPS');
+}
+```
+
+### Security Requirements
+
+| Requirement | Implementation | Verification |
+|-------------|----------------|--------------|
+| **XSS Prevention** | No innerHTML usage; textContent only | Code review |
+| **localStorage Sanitization** | Schema validation on all inputs | Runtime checks |
+| **AI Model Origin** | Same-origin only (no external loading) | CSP headers |
+| **No External Dependencies** | All assets bundled | Build verification |
+| **Content Security Policy** | Strict CSP headers | HTTP headers |
+
+### Code Quality Requirements
+
+| Requirement | Standard | Tool |
+|-------------|----------|------|
+| **Type Safety** | TypeScript strict mode | tsc |
+| **Code Style** | ESLint + Prettier | npm run lint |
+| **Test Coverage** | > 80% for AI logic | Jest coverage |
+| **Documentation** | JSDoc for public APIs | Manual review |
+| **Modular Architecture** | Clear separation of concerns | Architecture review |
+
+### Observability Requirements
+
+| Feature | Implementation | Access |
+|---------|----------------|--------|
+| **FPS Counter** | Real-time display | `F4` key |
+| **Debug Overlay** | Player state, collision boxes | `F3` key |
+| **AI Metrics Dashboard** | Live charts for reward, loss, epsilon | Training scene |
+| **Console Logging** | Configurable verbosity | Settings |
+| **Performance Profiler** | Render time, physics time, AI time | Debug mode |
+
+### Save System Documentation
+
+The game uses **localStorage** for persistent save data with multiple slots and comprehensive validation.
+
+**Save Data Structure:**
+```typescript
+interface SaveData {
+  version: number;              // Schema version (current: 1)
+  session: GameSession;         // Complete game state
+  aiMetrics: TrainingMetric[];  // AI training history
+  settings: GameSettings;       // User preferences
+  checksum: string;             // SHA-256 integrity check
+  timestamp: number;            // Unix ms of save time
+}
+```
+
+**Save Slot Management:**
+
+| Slot | Storage Key | Purpose |
+|------|-------------|---------|
+| 0 | `ninja_dungeon_save_0` | Auto-save / Quick save (F5) |
+| 1 | `ninja_dungeon_save_1` | Manual save slot 1 |
+| 2 | `ninja_dungeon_save_2` | Manual save slot 2 |
+| 3 | `ninja_dungeon_save_3` | Manual save slot 3 |
+| AI | `ninja_dungeon_ai_model` | AI model weights |
+
+**localStorage Operations:**
+```typescript
+// Save game to slot
+await saveGame(session, slotNumber);
+// Storage: localStorage.setItem('ninja_dungeon_save_0', JSON.stringify(saveData));
+
+// Load game from slot
+const session = await loadGame(slotNumber);
+// Validates checksum, schema, and sanitizes all values
+
+// Get save slot metadata (without loading full data)
+const metadata = getSaveSlotMetadata();
+// Returns: [{ slot: 0, exists: true, timestamp: 1234567890, level: 5, ... }]
+
+// Delete save slot
+await deleteSave(slotNumber);
+// localStorage.removeItem('ninja_dungeon_save_0');
+
+// Export all saves (for backup)
+const backup = await exportAllSaves();
+// Returns JSON string of all slots
+
+// Import saves (from backup)
+await importAllSaves(backupJson);
+```
+
+**Save Data Validation:**
+- **Checksum Verification**: SHA-256 hash detects corruption or tampering
+- **Schema Validation**: Strict type checking on all fields
+- **Range Validation**: Numeric values clamped to valid ranges
+- **Migration Support**: Version field enables automatic upgrades
+
+**Storage Limits:**
+- **Browser Limit**: Typically 5-10 MB per origin
+- **Per Save**: ~50-200 KB (depends on dungeon size and entity count)
+- **AI Model**: ~1-5 MB (neural network weights)
+- **Monitoring**: Settings → Save Management → Check Storage Usage
+
+**Quick Save/Load:**
+- **F5**: Quick save to slot 0 (auto-save)
+- **F9**: Quick load from slot 0
+
+**Save Scumming Protection:**
+```typescript
+// Health restoration only on legitimate loads
+function canRestoreHealth(saveTimestamp: number): boolean {
+  const timeSinceSave = Date.now() - saveTimestamp;
+  return timeSinceSave > 5000; // 5 second minimum
+}
+```
+
+### Load System Documentation
+
+**Safe Loading Process:**
+```typescript
+async function loadGame(slot: number): Promise<GameSession | null> {
+  // 1. Retrieve from localStorage
+  const raw = localStorage.getItem(`ninja_dungeon_save_${slot}`);
+  if (!raw) return null;
+  
+  // 2. Parse JSON with error handling
+  let data: SaveData;
+  try {
+    data = JSON.parse(raw);
+  } catch (e) {
+    clearCorruptedSlot(slot);
+    return null;
+  }
+  
+  // 3. Verify checksum integrity
+  if (!verifyChecksum(data)) {
+    console.warn('Save data may be corrupted');
+    clearCorruptedSlot(slot);
+    return null;
+  }
+  
+  // 4. Schema validation
+  const validation = validateSaveSchema(data);
+  if (!validation.valid) {
+    console.error('Invalid save format:', validation.errors);
+    return null;
+  }
+  
+  // 5. Version migration (if needed)
+  if (data.version < CURRENT_VERSION) {
+    data = migrateSaveData(data);
+  }
+  
+  // 6. Sanitize all values
+  return sanitizeGameSession(data.session);
+}
+```
+
+**Corruption Recovery:**
+- Automatic detection via checksum mismatch
+- Corrupted slots are cleared automatically
+- User notification with option to restore from backup
+- Fallback to default new game if all saves corrupted
+
+---
+
+### Configuration System Documentation
+
+**Configuration File:** `src/core/config.ts`
+
+The game configuration is organized into logical sections:
+
+```typescript
+// Physics Constants
+export const GRAVITY = 800;              // pixels/second²
+export const PLAYER_SPEED = 150;         // pixels/second
+export const JUMP_VELOCITY = -350;       // upward velocity (negative = up)
+export const WALL_JUMP_VELOCITY_X = 200; // horizontal wall jump velocity
+export const WALL_JUMP_VELOCITY_Y = -300;// vertical wall jump velocity
+export const WALL_SLIDE_VELOCITY = 100;  // reduced fall speed on wall
+export const COYOTE_TIME = 100;          // ms grace period after leaving edge
+export const JUMP_BUFFER_TIME = 100;     // ms input buffer before landing
+export const TERMINAL_VELOCITY = 600;    // max fall speed
+
+// Combat Constants
+export const PLAYER_ATTACK_POWER = 25;
+export const PLAYER_MAX_HEALTH = 100;
+export const PLAYER_INVINCIBILITY_MS = 1000;
+export const COMBO_WINDOW_MS = 500;
+export const ATTACK_RANGE_PX = 32;
+
+// Dungeon Dimensions (configurable)
+export const DUNGEON_MIN_SIZE = 40;      // Minimum: 40x40 tiles
+export const DUNGEON_MAX_SIZE = 100;     // Maximum: 100x100 tiles
+export const DUNGEON_DEFAULT_SIZE = 51;  // Default: 51x51 tiles
+
+// Difficulty Multipliers
+export const DIFFICULTY_CONFIG = {
+  EASY: { enemyDamage: 0.8, healthDropRate: 1.5, enemyCount: 0.7 },
+  NORMAL: { enemyDamage: 1.0, healthDropRate: 1.0, enemyCount: 1.0 },
+  HARD: { enemyDamage: 1.3, healthDropRate: 0.75, enemyCount: 1.3 }
+};
+
+// AI Configuration
+export const OBSERVATION_SIZE = 64;
+export const ACTION_SPACE_SIZE = 7;
+export const AI_DEFAULT_HYPERPARAMS = {
+  learningRate: 0.001,
+  gamma: 0.95,
+  epsilon: 1.0,
+  epsilonDecay: 0.995,
+  epsilonMin: 0.01,
+  batchSize: 32,
+  memorySize: 100000,
+  targetUpdateFreq: 1000
+};
+
+// Dungeon Themes
+export const THEME_CONFIG = {
+  CAVE: { lightLevel: 0.4, bgColor: '#1a1a2e', wallColor: '#4a4a5a' },
+  TEMPLE: { lightLevel: 0.5, bgColor: '#2e2a1a', wallColor: '#8a7a5a' },
+  FORTRESS: { lightLevel: 0.3, bgColor: '#1a1a1a', wallColor: '#5a5a6a' }
+};
+
+// Item Drop Rates
+export const ITEM_DROP_RATES = {
+  HEALTH_POTION: 0.30,   // 30%
+  POWER_UP: 0.15,        // 15%
+  KEY: 0.10,             // 10%
+  SPEED_BOOST: 0.10,     // 10%
+  EXTRA_LIFE: 0.05       // 5%
+};
+
+// Enemy Configuration
+export const ENEMY_CONFIG = {
+  SOLDIER: { health: 50, damage: 15, speed: 80, aggroRange: 5 },
+  ARCHER: { health: 30, damage: 20, speed: 60, aggroRange: 10 },
+  BOSS: { health: 200, damage: 30, speed: 100, aggroRange: 8 }
+};
+```
+
+**User-Configurable Settings (via Settings Menu):**
+
+| Setting | Options | Default | Storage Key |
+|---------|---------|---------|-------------|
+| **Difficulty** | Easy, Normal, Hard | Normal | `settings.difficulty` |
+| **Dungeon Theme** | Cave, Temple, Fortress | Cave | `settings.theme` |
+| **Dungeon Size** | Small (40), Medium (51), Large (70), Huge (100) | Medium | `settings.dungeonSize` |
+| **Music Volume** | 0-100% | 70% | `settings.musicVolume` |
+| **SFX Volume** | 0-100% | 80% | `settings.sfxVolume` |
+| **Show FPS** | On/Off | Off | `settings.showFPS` |
+| **Show Debug** | On/Off | Off | `settings.showDebug` |
+| **Quality** | High, Medium, Low, Minimum | Auto | `settings.quality` |
+| **AI Mode** | Human/AI | Human | `settings.aiMode` |
+| **Training Speed** | 1x, 5x, 10x, Max | 1x | `settings.trainingSpeed` |
+
+**Settings Persistence:**
+```typescript
+// Save settings
+localStorage.setItem('ninja_dungeon_settings', JSON.stringify(settings));
+
+// Load settings (with validation)
+function loadSettings(): GameSettings {
+  const raw = localStorage.getItem('ninja_dungeon_settings');
+  if (!raw) return DEFAULT_SETTINGS;
+  
+  const parsed = JSON.parse(raw);
+  return { ...DEFAULT_SETTINGS, ...parsed }; // Merge with defaults
+}
+```
+
+---
 
 ## 🏰 Procedural Dungeon Generation
 
