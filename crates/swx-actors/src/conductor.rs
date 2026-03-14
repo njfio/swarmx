@@ -1280,7 +1280,7 @@ impl Conductor {
 
         // Sub-tasks share the parent's worktree branch — skip individual merge.
         // Only the parent task should be merged once all sub-tasks complete.
-        if task.parent_id.is_some() {
+        if let Some(parent_id) = task.parent_id {
             info!(task = %task.id, "sub-task approved, skipping individual merge (parent branch will be merged)");
             if let Err(e) = task.transition(TaskState::Merged) {
                 error!(task = %task.id, error = %e, "failed to transition sub-task to Merged");
@@ -1289,6 +1289,10 @@ impl Conductor {
             self.update_task_in_store(task).await;
             self.emit_state_change(task.id, task.agent, "merged", Some("sub-task merged (commits on parent branch)".into())).await;
             self.post_merge_actions(task).await;
+
+            // Check if all sibling sub-tasks are now terminal (Closed/Cancelled)
+            // If so, unblock and advance the parent task
+            self.try_complete_parent(parent_id).await;
             return;
         }
 
@@ -1428,6 +1432,94 @@ impl Conductor {
 
         // Monitor applied evolutions for auto-rollback (success path)
         self.monitor_evolutions(true).await;
+    }
+
+    /// Check if all sub-tasks of a parent are terminal. If so, unblock the parent
+    /// and advance it through the merge pipeline (using the parent's own branch).
+    async fn try_complete_parent(&mut self, parent_id: TaskId) {
+        // Load all tasks and check siblings
+        let all_done = {
+            let store = self.store.lock().await;
+            if let Ok(all_tasks) = store.list_tasks(None, None) {
+                let siblings: Vec<_> = all_tasks.iter()
+                    .filter(|t| t.parent_id == Some(parent_id))
+                    .collect();
+                if siblings.is_empty() {
+                    return;
+                }
+                siblings.iter().all(|t| matches!(t.state, TaskState::Closed | TaskState::Cancelled))
+            } else {
+                return;
+            }
+        };
+
+        if !all_done {
+            return;
+        }
+
+        info!(parent = %parent_id, "all sub-tasks complete, unblocking parent task");
+        let mut parent = match self.load_task(&parent_id).await {
+            Some(t) => t,
+            None => return,
+        };
+
+        // Transition: Blocked → InProgress → InReview → Approved
+        // (Parent task itself doesn't need re-execution; sub-tasks already did the work)
+        if let Err(e) = parent.transition(TaskState::InProgress) {
+            error!(task = %parent_id, error = %e, "failed to unblock parent");
+            return;
+        }
+        self.update_task_in_store(&parent).await;
+
+        if let Err(e) = parent.transition(TaskState::InReview) {
+            error!(task = %parent_id, error = %e, "failed to transition parent to InReview");
+            return;
+        }
+        self.update_task_in_store(&parent).await;
+
+        if let Err(e) = parent.transition(TaskState::Approved) {
+            error!(task = %parent_id, error = %e, "failed to transition parent to Approved");
+            return;
+        }
+        self.update_task_in_store(&parent).await;
+        self.emit_state_change(parent_id, parent.agent, "approved",
+            Some("all sub-tasks completed, parent ready for merge".into())).await;
+
+        // Now route the parent task to merger (it has the actual branch)
+        if self.agents.contains_key(&AgentId::Merger) {
+            let branch = parent.branch.clone().unwrap_or_else(|| format!("task/{}", parent.id));
+            let repo_path = {
+                let per_task = if let Some(ref shared) = self.shared_task_project_roots {
+                    let roots = shared.lock().await;
+                    roots.get(&parent_id).cloned()
+                } else {
+                    None
+                };
+                per_task.or_else(|| self.project_root.clone())
+            };
+            let merge_msg = Message::new(
+                AgentId::Conductor,
+                AgentId::Merger,
+                MessageKind::MergeRequest,
+                parent_id,
+                MessagePayload::MergeRequest {
+                    branch,
+                    target: self.config.merge_target.clone(),
+                    repo_path,
+                },
+            );
+            info!(task = %parent_id, "routing parent task to @merger for git merge");
+            self.route_to_agent_nonblocking(&merge_msg);
+        } else {
+            // No merger — direct merge
+            if let Err(e) = parent.transition(TaskState::Merged) {
+                error!(task = %parent_id, error = %e, "failed to transition parent to Merged");
+                return;
+            }
+            self.update_task_in_store(&parent).await;
+            self.emit_state_change(parent_id, parent.agent, "merged", None).await;
+            self.post_merge_actions(&parent).await;
+        }
     }
 
     async fn handle_merge_complete(&mut self, msg: &Message) {
