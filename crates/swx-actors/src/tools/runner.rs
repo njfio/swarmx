@@ -10,7 +10,7 @@ use tracing::{error, info, warn};
 
 use crate::streaming::{StreamEvent, StreamFanOut};
 
-use super::{AgentRunResult, ToolRegistry};
+use super::{AgentRunResult, ToolRegistry, compress_tool_result};
 
 /// Maximum recent tool calls to track for loop detection.
 const LOOP_HISTORY_SIZE: usize = 10;
@@ -467,6 +467,7 @@ impl AgentRunner {
                             });
                         }
                     }
+                    let result = compress_tool_result(&tc.name, result);
                     tool_results.push(result);
                 }
 
