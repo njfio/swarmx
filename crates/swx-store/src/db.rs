@@ -140,6 +140,17 @@ impl Store {
             CREATE INDEX IF NOT EXISTS idx_evolutions_status ON evolutions(status);
             CREATE INDEX IF NOT EXISTS idx_evolutions_target ON evolutions(target);
 
+            CREATE TABLE IF NOT EXISTS planning_artifacts (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                artifact_type TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_artifacts_task ON planning_artifacts(task_id);
+            CREATE INDEX IF NOT EXISTS idx_artifacts_type ON planning_artifacts(task_id, artifact_type);
+
             CREATE TABLE IF NOT EXISTS tree_nodes (
                 id          TEXT PRIMARY KEY,
                 tree_id     TEXT NOT NULL,
