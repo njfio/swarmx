@@ -1,33 +1,47 @@
+/// Check if a line matches a section header (case-insensitive, tolerates markdown heading levels).
+fn has_section(summary: &str, name: &str) -> bool {
+    let lower = name.to_lowercase();
+    summary.lines().any(|l| {
+        let trimmed = l.trim().to_lowercase();
+        // Match "## Name", "### Name", "# Name", or just heading text
+        let stripped = trimmed.trim_start_matches('#').trim();
+        stripped == lower || stripped.starts_with(&format!("{} ", lower))
+    })
+}
+
 /// Check Gate 1: Spec Complete.
 /// Returns Ok(()) if the spec output contains all required sections,
 /// or Err(reason) describing what's missing.
 pub fn check_gate1(summary: &str) -> Result<(), String> {
     let mut missing = Vec::new();
 
-    // Check ## Acceptance Criteria header with at least one numbered item
-    let has_ac_header = summary.lines().any(|l| l.trim() == "## Acceptance Criteria");
-    if has_ac_header {
-        // Find the section and check for a numbered item (line starting with digit + period)
+    // Check Acceptance Criteria header with at least one numbered or bulleted item
+    if has_section(summary, "acceptance criteria") {
         let mut in_ac = false;
-        let mut has_numbered = false;
+        let mut has_items = false;
         for line in summary.lines() {
-            if line.trim() == "## Acceptance Criteria" {
+            let trimmed = line.trim().to_lowercase();
+            let stripped = trimmed.trim_start_matches('#').trim();
+            if stripped == "acceptance criteria" || stripped.starts_with("acceptance criteria ") {
                 in_ac = true;
                 continue;
             }
             if in_ac {
-                // Stop at the next ## header
-                if line.starts_with("## ") {
+                if line.trim().starts_with('#') {
                     break;
                 }
-                let trimmed = line.trim();
-                if !trimmed.is_empty() {
-                    // Check if line starts with digit followed by period
-                    let mut chars = trimmed.chars();
+                let t = line.trim();
+                if !t.is_empty() {
+                    // Accept numbered items (1. ...) or bullet items (- ... / * ...)
+                    if t.starts_with("- ") || t.starts_with("* ") {
+                        has_items = true;
+                        break;
+                    }
+                    let mut chars = t.chars();
                     if let Some(first) = chars.next() {
                         if first.is_ascii_digit() {
                             if chars.next() == Some('.') {
-                                has_numbered = true;
+                                has_items = true;
                                 break;
                             }
                         }
@@ -35,22 +49,22 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
                 }
             }
         }
-        if !has_numbered {
-            missing.push("Acceptance Criteria (missing numbered items)");
+        if !has_items {
+            missing.push("Acceptance Criteria (missing numbered/bulleted items)");
         }
     } else {
         missing.push("Acceptance Criteria");
     }
 
-    if !summary.lines().any(|l| l.trim() == "## Edge Cases") {
+    if !has_section(summary, "edge cases") {
         missing.push("Edge Cases");
     }
 
-    if !summary.lines().any(|l| l.trim() == "## Non-Functional Requirements") {
+    if !has_section(summary, "non-functional requirements") && !has_section(summary, "non functional requirements") && !has_section(summary, "nfr") {
         missing.push("Non-Functional Requirements");
     }
 
-    if !summary.lines().any(|l| l.trim() == "## Scope") {
+    if !has_section(summary, "scope") {
         missing.push("Scope");
     }
 
@@ -67,19 +81,19 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
 pub fn check_gate2(summary: &str) -> Result<(), String> {
     let mut missing = Vec::new();
 
-    if !summary.lines().any(|l| l.trim() == "## Approach") {
+    if !has_section(summary, "approach") {
         missing.push("Approach");
     }
 
-    if !summary.lines().any(|l| l.trim() == "## Contracts") {
+    if !has_section(summary, "contracts") && !has_section(summary, "interface") && !has_section(summary, "api") {
         missing.push("Contracts");
     }
 
-    if !summary.lines().any(|l| l.trim() == "## File Boundaries") {
+    if !has_section(summary, "file boundaries") && !has_section(summary, "file changes") && !has_section(summary, "files") {
         missing.push("File Boundaries");
     }
 
-    if !summary.lines().any(|l| l.trim() == "## Risks") {
+    if !has_section(summary, "risks") && !has_section(summary, "risk") {
         missing.push("Risks");
     }
 
@@ -256,7 +270,7 @@ Empty password.
     }
 
     #[test]
-    fn gate1_fails_no_numbered_items() {
+    fn gate1_passes_bullet_items() {
         let spec = "\
 ## Scope
 Covers login.
@@ -271,13 +285,26 @@ Empty password.
 ## Non-Functional Requirements
 Response under 200ms.
 ";
-        let result = check_gate1(spec);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(
-            err.contains("Acceptance Criteria"),
-            "Expected 'Acceptance Criteria' in error: {err}"
-        );
+        // Bullet items are now accepted alongside numbered items
+        assert_eq!(check_gate1(spec), Ok(()));
+    }
+
+    #[test]
+    fn gate1_passes_case_insensitive() {
+        let spec = "\
+## scope
+Covers login.
+
+## acceptance criteria
+1. User can log in
+
+## edge cases
+Empty password.
+
+## non-functional requirements
+Response under 200ms.
+";
+        assert_eq!(check_gate1(spec), Ok(()));
     }
 
     #[test]
