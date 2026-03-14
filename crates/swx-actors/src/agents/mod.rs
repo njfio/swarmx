@@ -13,6 +13,7 @@ pub mod migrate;
 pub mod merger;
 pub mod perf;
 pub mod planner;
+pub mod prompts;
 pub mod refactor;
 pub mod resolver;
 pub mod reviewer;

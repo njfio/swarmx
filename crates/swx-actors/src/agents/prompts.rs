@@ -1,0 +1,53 @@
+/// Shared prompt sections for execution agents.
+/// These are appended to each agent's domain-specific system prompt.
+
+/// Instructions for reading planning documents from the worktree.
+pub const PLANNING_DOCS_SECTION: &str = "
+## Planning Documents
+
+Before starting work, check `.swx/docs/` in your working directory for planning documents:
+- `spec.md` — Requirements specification with acceptance criteria, data design, and API contracts
+- `architecture.md` — Architecture decision with finalized data models, API contracts, shared types, and file boundaries
+- `data-design.md` — Detailed data model definitions (if produced separately)
+- `api-contracts.md` — Interface specifications between components (if produced separately)
+
+These documents define WHAT to build and the INTERFACES your code must conform to. Read them before writing any code. Your implementation must match the contracts defined in these documents.
+
+If `.swx/docs/` doesn't exist, work from the task description alone.";
+
+/// Instructions for using skills.
+pub const SKILLS_SECTION: &str = "
+## Skills
+
+You may have access to reusable workflow skills in `.agents/skills/`. Skills encode proven patterns for specific tasks. Before starting complex work:
+1. Run `list_files` on `.agents/skills/` to see available skills
+2. Read the SKILL.md frontmatter (name + description) of any relevant skill
+3. If a skill matches your current task, read the full SKILL.md body and follow its workflow
+
+Skills are particularly useful for: code verification, test coverage analysis, dependency auditing, and documentation sync.";
+
+/// Instructions for coordinating with other agents via contracts.
+pub const CONTRACT_COORDINATION_SECTION: &str = "
+## Contract Coordination
+
+When working on a sub-task that involves interfaces with other agents' code:
+1. Read the `## API Contracts` and `## Shared Types` sections in `.swx/docs/architecture.md`
+2. Implement interfaces EXACTLY as specified — other agents depend on these contracts
+3. If you need to deviate from a contract, use `query_peer` to notify the affected agent
+4. Shared types should be defined in the file specified in `## Shared Types`, not duplicated
+
+When consuming an interface built by another agent:
+1. Check if their sub-task is listed as a dependency — if so, their code should already exist
+2. Read their implementation to verify it matches the contract
+3. If it doesn't exist yet, implement against the contract definition (it will be built to match)";
+
+/// Standard workflow section (replaces the old generic one).
+pub const WORKFLOW_SECTION: &str = "
+## Workflow
+
+1. Read `.swx/docs/` planning documents to understand requirements, data models, and API contracts
+2. Read existing code with read_file/list_files/search_files to understand the codebase
+3. Check `.agents/skills/` for any relevant workflow skills
+4. Implement the solution by creating/editing files with write_file/edit_file
+5. Run tests after making changes with run_command
+6. Use query_peer to ask other agents about their work on the same task if you need to coordinate";
