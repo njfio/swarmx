@@ -1338,35 +1338,68 @@ This is a pure client-side application with no server components. Key security c
 
 ### localStorage Input Sanitization
 
-All data stored in localStorage is sanitized using JSON serialization with validation:
+All data loaded from localStorage is sanitized and validated using strict schema validation:
 
 ```typescript
-// Save data serialization with validation
-function serializeSession(session: GameSession): object {
-  return {
-    id: sanitizeString(session.id),
-    seed: sanitizeNumber(session.seed, 0, 2147483647),
-    currentLevel: sanitizeNumber(session.currentLevel, 1, 1000),
-    // ... other validated fields
-  };
+// Example: Loading save data with comprehensive security checks
+export function loadGame(slot: number): GameSession | null {
+  const dataStr = localStorage.getItem(key);
+  
+  // 1. JSON parse with try-catch
+  let parsedData: unknown;
+  try {
+    parsedData = JSON.parse(dataStr);
+  } catch (parseError) {
+    localStorage.removeItem(key); // Clear corrupted data
+    return null;
+  }
+  
+  // 2. Verify checksum for data integrity
+  const { data, valid: checksumValid } = verifyAndRemoveChecksum(parsedData);
+  
+  // 3. Strict schema validation
+  const validation = validateSaveDataSchema(data);
+  if (!validation.valid) {
+    localStorage.removeItem(key);
+    return null;
+  }
+  
+  // 4. Full sanitization of all fields
+  return sanitizeGameSession(data.session);
 }
+```
 
-// Validation helpers
-function sanitizeString(value: string): string {
-  return JSON.stringify(value).slice(1, -1); // JSON-escape the string
-}
+**Sanitization Functions:**
+- `sanitizeString()` - JSON-escapes all special characters
+- `sanitizeNumber()` - Validates and clamps to bounds
+- `sanitizeFloat()` - Preserves decimal precision with bounds
+- `sanitizeArray()` - Validates array elements with length limits
+- `sanitizePoint()` - Validates coordinate objects
+- `sanitizeGameSession()` - Complete session validation
 
-function sanitizeNumber(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, Math.round(value)));
+### Data Integrity with Checksums
+
+Save data includes checksums to detect tampering or corruption:
+
+```typescript
+// Generate checksum for save data
+const checksum = generateChecksum(saveData);
+const saveDataWithChecksum = { ...saveData, checksum };
+
+// Verify on load
+const { data, valid } = verifyAndRemoveChecksum(loadedData);
+if (!valid) {
+  console.warn('Save data may be corrupted');
 }
 ```
 
 ### XSS Prevention
 
-- All DOM content insertion uses `textContent` instead of `innerHTML`
-- JSON.parse with reviver function validates deserialized data
-- No eval() or Function() constructors used anywhere
-- Content Security Policy headers recommended for production deployment
+- **Never use `innerHTML`** - All DOM content uses `textContent`
+- **JSON.parse with validation** - Reviver function validates each field
+- **No eval() or Function()** - No dynamic code execution
+- **escapeHtml()** - Escapes HTML entities for any dynamic UI content
+- **setSafeTextContent()** - Safe DOM text insertion helper
 
 ### Same-Origin Policy for AI Models
 
@@ -1388,6 +1421,8 @@ async function loadModel(slot: number): Promise<Weights | null> {
 3. **No External Dependencies at Runtime**: All assets bundled
 4. **Memory Safety**: TensorFlow.js tensors tracked and disposed
 5. **Error Boundaries**: Global error handlers prevent cascading failures
+6. **Checksumm Validation**: Detects corrupted or tampered save data
+7. **Schema Validation**: Strict validation of all localStorage data structures
 
 ### Security Configuration
 
