@@ -147,3 +147,24 @@ export {
   ValidationCacheConfig,
   ValidationCacheStats
 } from './validation-cache';
+
+export {
+  validateDungeonSecurity,
+  computeChecksum,
+  addChecksum,
+  verifyChecksum,
+  isValidCoordinate,
+  getTileSafe,
+  sanitizeTileArray,
+  createSafeDefaultDungeon,
+  safeLocalStorageGet,
+  safeLocalStorageSet,
+  loadDungeonSecurely,
+  DIMENSION_CONSTRAINTS,
+  MAX_CONSTRAINTS,
+  VALID_TILE_TYPES,
+  VALID_ROOM_TYPES,
+  SecurityErrorCode,
+  SecurityError,
+  SecurityValidationResult
+} from './security-validator';

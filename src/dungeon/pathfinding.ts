@@ -148,6 +148,14 @@ function movementCost(a: Point, b: Point): number {
 
 /**
  * Find path using A* algorithm
+ * 
+ * Includes comprehensive bounds checking for all coordinate access.
+ * 
+ * @param dungeon - The dungeon state
+ * @param start - Starting position
+ * @param end - Ending position
+ * @param config - Pathfinding configuration
+ * @returns Pathfinding result with path and metadata
  */
 export function findPathAStar(
   dungeon: DungeonState,
@@ -155,9 +163,9 @@ export function findPathAStar(
   end: Point,
   config: PathfindingConfig = DEFAULT_PATHFINDING_CONFIG
 ): PathfindingResult {
-  const { width, height } = dungeon;
+  const { width, height, tiles } = dungeon;
   
-  // Validate start and end positions
+  // Validate start and end positions are within bounds
   if (start.x < 0 || start.x >= width || start.y < 0 || start.y >= height) {
     return { path: [], cost: 0, nodesExplored: 0, success: false };
   }
@@ -167,8 +175,14 @@ export function findPathAStar(
   }
   
   // Check if end is walkable
-  const endTile = getTile(dungeon.tiles, end.x, end.y, width, height);
+  const endTile = getTile(tiles, end.x, end.y, width, height);
   if (isWall(endTile)) {
+    return { path: [], cost: 0, nodesExplored: 0, success: false };
+  }
+  
+  // Check if start is walkable
+  const startTile = getTile(tiles, start.x, start.y, width, height);
+  if (isWall(startTile)) {
     return { path: [], cost: 0, nodesExplored: 0, success: false };
   }
   
@@ -230,7 +244,7 @@ export function findPathAStar(
     openMap.delete(`${current.x},${current.y}`);
     closedSet.add(`${current.x},${current.y}`);
     
-    // Check neighbors
+    // Check neighbors with bounds validation
     const neighbors = getNeighbors(current.x, current.y, dungeon, config);
     
     for (const neighbor of neighbors) {
@@ -372,6 +386,12 @@ export function getRandomNearbyWalkable(
 
 /**
  * Flood fill to find all connected walkable tiles
+ * 
+ * Uses coordinate bounds checking to prevent crashes from out-of-bounds access.
+ * 
+ * @param dungeon - The dungeon state
+ * @param start - Starting position for flood fill
+ * @returns Set of reachable tile coordinates as "x,y" strings
  */
 export function floodFill(
   dungeon: DungeonState,
@@ -380,6 +400,18 @@ export function floodFill(
   const { tiles, width, height } = dungeon;
   const visited = new Set<string>();
   const queue: Point[] = [start];
+  
+  // Validate start position is within bounds
+  if (start.x < 0 || start.x >= width || start.y < 0 || start.y >= height) {
+    return visited;
+  }
+  
+  // Check if start tile is walkable
+  const startTile = getTile(tiles, start.x, start.y, width, height);
+  if (isWall(startTile)) {
+    return visited;
+  }
+  
   visited.add(`${start.x},${start.y}`);
   
   while (queue.length > 0) {
@@ -395,6 +427,7 @@ export function floodFill(
     for (const next of neighbors) {
       const key = `${next.x},${next.y}`;
       
+      // Bounds checking to prevent crashes
       if (!visited.has(key) && 
           next.x >= 0 && next.x < width && 
           next.y >= 0 && next.y < height) {
