@@ -245,6 +245,9 @@ pub struct Handoff {
     /// Total tokens consumed by the agent run (input + output).
     #[serde(default)]
     pub tokens_used: u64,
+    /// Tool names used during the agent run.
+    #[serde(default)]
+    pub tools_used: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +313,7 @@ mod tests {
             deviations: vec![],
             verification_report: None,
             tokens_used: 0,
+            tools_used: vec![],
         });
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"handoff\""));

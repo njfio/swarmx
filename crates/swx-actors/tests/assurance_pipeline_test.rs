@@ -162,6 +162,7 @@ impl Actor for StubBackendAgent {
                 deviations: vec![],
                 verification_report: None,
                 tokens_used: 0,
+                tools_used: vec![],
             }),
         )])
     }
@@ -209,6 +210,7 @@ fn make_backend_handoff(task_id: swx_core::id::TaskId) -> Message {
             deviations: vec![],
             verification_report: None,
             tokens_used: 0,
+            tools_used: vec![],
         }),
     )
 }

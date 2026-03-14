@@ -90,6 +90,8 @@ pub struct Conductor {
     /// Shared pending query registry. Agents register oneshot senders here when using
     /// the query_peer tool; the Conductor resolves them when it can answer the query.
     pending_queries: Option<PendingQueries>,
+    /// Tools used per task, populated from Handoff messages for reflection metadata.
+    task_tools_used: HashMap<TaskId, Vec<String>>,
 }
 
 impl Conductor {
@@ -128,6 +130,7 @@ impl Conductor {
             shared_task_project_roots: None,
             pending_sends: Vec::new(),
             pending_queries: None,
+            task_tools_used: HashMap::new(),
         }
     }
 
@@ -830,10 +833,16 @@ impl Conductor {
             }
         };
 
-        // Copy artifacts and token usage from handoff into task
+        // Copy artifacts, token usage, and tools_used from handoff into task
         if let MessagePayload::Handoff(ref handoff) = msg.payload {
             task.outputs = handoff.artifacts.clone();
             task.tokens_used = task.tokens_used.saturating_add(handoff.tokens_used);
+            if !handoff.tools_used.is_empty() {
+                self.task_tools_used
+                    .entry(task_id)
+                    .or_default()
+                    .extend(handoff.tools_used.iter().cloned());
+            }
         }
 
         // Gate 3: Implementation Complete
@@ -1385,6 +1394,7 @@ impl Conductor {
         // Cleanup intermediate state
         self.handoff_summaries.remove(&task.id);
         self.assurance_state.remove(&task.id);
+        self.task_tools_used.remove(&task.id);
 
         // Gate 6: Post-Merge Verification
         // Run verification on target branch if worktree path is available.
@@ -1778,6 +1788,7 @@ impl Conductor {
         // Cleanup
         self.handoff_summaries.remove(&task_id);
         self.assurance_state.remove(&task_id);
+        self.task_tools_used.remove(&task_id);
     }
 
     async fn load_task(&self, task_id: &TaskId) -> Option<Task> {
@@ -1960,6 +1971,11 @@ impl Conductor {
             return; // No ReflectionAgent registered — skip silently
         }
 
+        let tools_used = self.task_tools_used
+            .get(&task.id)
+            .cloned()
+            .unwrap_or_default();
+
         let msg = Message::new(
             AgentId::Conductor,
             AgentId::Reflection,
@@ -1970,10 +1986,10 @@ impl Conductor {
                 agent_id: task.agent.map(|a| a.to_string()).unwrap_or_default(),
                 outcome: outcome.to_string(),
                 project_id: task.project.to_string(),
-                tools_used: vec![],
+                tools_used,
                 skills_invoked: vec![],
                 duration_ms: 0,
-                tokens_used: 0,
+                tokens_used: task.tokens_used,
                 is_retry,
             },
         );
@@ -2458,6 +2474,7 @@ mod tests {
                     deviations: vec![],
                     verification_report: None,
                     tokens_used: 0,
+                    tools_used: vec![],
                 }),
             )])
         }
@@ -2668,6 +2685,7 @@ mod tests {
                 deviations: vec![],
                 verification_report: None,
                 tokens_used: 0,
+                tools_used: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -2843,6 +2861,7 @@ mod tests {
                 deviations: vec![],
                 verification_report: None,
                 tokens_used: 0,
+                tools_used: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -2967,7 +2986,7 @@ mod tests {
                     checksum: Sha256("abc".into()), description: "impl".into(),
                 }],
                 limitations: vec![], next_focus: vec![], deviations: vec![],
-                verification_report: None, tokens_used: 0,
+                verification_report: None, tokens_used: 0, tools_used: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
@@ -3014,7 +3033,7 @@ mod tests {
                     checksum: Sha256("abc".into()), description: "impl".into(),
                 }],
                 limitations: vec![], next_focus: vec![], deviations: vec![],
-                verification_report: None, tokens_used: 0,
+                verification_report: None, tokens_used: 0, tools_used: vec![],
             }),
         );
         conductor_tx.send(handoff_msg).await.unwrap();
