@@ -23,6 +23,7 @@ struct PlanningContext {
     worktree_path: Option<PathBuf>,
     spec_output: Option<String>,
     architecture_output: Option<String>,
+    gate1_attempts: u32,
 }
 
 /// Tracks which assurance agents have pending reviews for a task.
@@ -561,6 +562,7 @@ impl Conductor {
                 worktree_path: worktree_path.clone(),
                 spec_output: None,
                 architecture_output: None,
+                gate1_attempts: 0,
             });
             let spec_msg = Message::new(
                 AgentId::Conductor,
@@ -988,6 +990,34 @@ impl Conductor {
                 if let Err(reason) = check_gate1(&summary) {
                     warn!(task = %task_id, %reason, "gate 1 failed");
                     self.emit_state_change(task_id, Some(AgentId::Spec), "gate1_failed", Some(reason.clone())).await;
+                    // Send reflection
+                    if let Some(task) = self.load_task(&task_id).await {
+                        self.send_reflection_request(&task, &format!("gate1_fail: {}", reason), false).await;
+                    }
+                    // Retry: re-send to spec agent with feedback about what sections are missing
+                    let gate1_attempts = self.planning_state.get(&task_id)
+                        .map(|ctx| ctx.gate1_attempts).unwrap_or(0);
+                    if gate1_attempts < 2 {
+                        info!(task = %task_id, attempt = gate1_attempts + 1, "retrying spec agent with gate 1 feedback");
+                        if let Some(ctx) = self.planning_state.get_mut(&task_id) {
+                            ctx.gate1_attempts += 1;
+                            let description = format!(
+                                "{}\n\n[Gate 1 FAILED]: {}. Your output MUST include these exact markdown headers: \
+                                 \"## Acceptance Criteria\" (with numbered items), \"## Edge Cases\", \
+                                 \"## Non-Functional Requirements\", \"## Scope\". Please try again.",
+                                ctx.original_description, reason
+                            );
+                            let worktree_path = ctx.worktree_path.clone();
+                            let spec_msg = Message::new(
+                                AgentId::Conductor, AgentId::Spec,
+                                MessageKind::TaskAssign, task_id,
+                                MessagePayload::TaskAssign { description, worktree_path },
+                            );
+                            self.route_to_agent_nonblocking(&spec_msg);
+                        }
+                        return;
+                    }
+                    // Max retries exhausted — escalate
                     self.planning_state.remove(&task_id);
                     self.escalate_to_arbiter_hold(task_id, &reason).await;
                     return;
