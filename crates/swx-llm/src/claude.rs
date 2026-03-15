@@ -3,9 +3,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::provider::*;
+use crate::resilience::{with_retry, RetryConfig};
 
 pub struct ClaudeProvider {
     client: Client,
@@ -127,14 +128,53 @@ impl LlmProvider for ClaudeProvider {
 
         let claude_messages: Vec<ClaudeMessage> = messages.iter()
             .filter(|m| !matches!(m.role, Role::System))
-            .map(|m| {
-                ClaudeMessage {
-                    role: match m.role {
-                        Role::User | Role::System => "user".into(),
-                        Role::Assistant => "assistant".into(),
-                    },
-                    content: serde_json::Value::String(m.content.clone()),
+            .flat_map(|m| {
+                let role: String = match m.role {
+                    Role::User | Role::System => "user".into(),
+                    Role::Assistant => "assistant".into(),
+                };
+
+                // User message with tool_results → tool_result content blocks
+                if !m.tool_results.is_empty() {
+                    let blocks: Vec<serde_json::Value> = m.tool_results.iter().map(|tr| {
+                        serde_json::json!({
+                            "type": "tool_result",
+                            "tool_use_id": tr.tool_use_id,
+                            "content": tr.content,
+                            "is_error": tr.is_error,
+                        })
+                    }).collect();
+                    return vec![ClaudeMessage {
+                        role,
+                        content: serde_json::Value::Array(blocks),
+                    }];
                 }
+
+                // Assistant message with tool_calls → content blocks with tool_use
+                if !m.tool_calls.is_empty() {
+                    let mut blocks: Vec<serde_json::Value> = Vec::new();
+                    if !m.content.is_empty() {
+                        blocks.push(serde_json::json!({"type": "text", "text": m.content}));
+                    }
+                    for tc in &m.tool_calls {
+                        blocks.push(serde_json::json!({
+                            "type": "tool_use",
+                            "id": tc.id,
+                            "name": tc.name,
+                            "input": tc.input,
+                        }));
+                    }
+                    return vec![ClaudeMessage {
+                        role,
+                        content: serde_json::Value::Array(blocks),
+                    }];
+                }
+
+                // Plain text message
+                vec![ClaudeMessage {
+                    role,
+                    content: serde_json::Value::String(m.content.clone()),
+                }]
             }).collect();
 
         let claude_tools: Vec<ClaudeTool> = tools.iter().enumerate().map(|(i, t)| {
@@ -161,22 +201,48 @@ impl LlmProvider for ClaudeProvider {
 
         debug!(model = %config.model, "calling Claude API");
 
-        let resp = self.client
-            .post("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
-            .json(&request)
-            .send()
-            .await?;
+        let retry_config = RetryConfig {
+            max_retries: 3,
+            initial_backoff: Duration::from_secs(1),
+            max_backoff: Duration::from_secs(60),
+            backoff_multiplier: 2.0,
+        };
 
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("Claude API error {}: {}", status, body);
-        }
+        let request_json = serde_json::to_vec(&request)?;
+        let response: ClaudeResponse = with_retry(&retry_config, || {
+            let body = request_json.clone();
+            let client = self.client.clone();
+            let api_key = self.api_key.clone();
+            async move {
+                let resp = client
+                    .post("https://api.anthropic.com/v1/messages")
+                    .header("x-api-key", &api_key)
+                    .header("anthropic-version", "2024-10-22")
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .send()
+                    .await?;
 
-        let response: ClaudeResponse = resp.json().await?;
+                let status = resp.status();
+                if status.as_u16() == 429 || status.as_u16() == 529 {
+                    let retry_after = resp.headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .unwrap_or(1.0);
+                    let body = resp.text().await.unwrap_or_default();
+                    warn!(status = %status, "retryable Claude API error: {}", body);
+                    anyhow::bail!("retry_after:{}", retry_after);
+                }
+
+                if !status.is_success() {
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Claude API error {}: {}", status, body);
+                }
+
+                resp.json::<ClaudeResponse>().await.map_err(Into::into)
+            }
+        }).await?;
 
         let stop_reason = match response.stop_reason.as_str() {
             "end_turn" => StopReason::EndTurn,
@@ -286,5 +352,116 @@ mod tests {
         assert_eq!(usage.input_tokens, 100);
         assert!(usage.cache_creation_input_tokens.is_none());
         assert!(usage.cache_read_input_tokens.is_none());
+    }
+
+    #[test]
+    fn tool_use_message_serialization() {
+        use crate::provider::{ChatMessage, Role, ToolCall};
+        // Assistant message with tool_calls should produce content blocks
+        let msg = ChatMessage {
+            role: Role::Assistant,
+            content: "Let me read that file.".into(),
+            tool_calls: vec![ToolCall {
+                id: "tc_1".into(),
+                name: "read_file".into(),
+                input: serde_json::json!({"path": "src/main.rs"}),
+            }],
+            tool_results: vec![],
+        };
+        let messages = vec![msg];
+        let claude_messages: Vec<ClaudeMessage> = messages.iter()
+            .filter(|m| !matches!(m.role, Role::System))
+            .flat_map(|m| {
+                let role: String = match m.role {
+                    Role::User | Role::System => "user".into(),
+                    Role::Assistant => "assistant".into(),
+                };
+                if !m.tool_calls.is_empty() {
+                    let mut blocks: Vec<serde_json::Value> = Vec::new();
+                    if !m.content.is_empty() {
+                        blocks.push(serde_json::json!({"type": "text", "text": m.content}));
+                    }
+                    for tc in &m.tool_calls {
+                        blocks.push(serde_json::json!({
+                            "type": "tool_use",
+                            "id": tc.id,
+                            "name": tc.name,
+                            "input": tc.input,
+                        }));
+                    }
+                    return vec![ClaudeMessage {
+                        role,
+                        content: serde_json::Value::Array(blocks),
+                    }];
+                }
+                vec![ClaudeMessage {
+                    role,
+                    content: serde_json::Value::String(m.content.clone()),
+                }]
+            }).collect();
+
+        assert_eq!(claude_messages.len(), 1);
+        let cm = &claude_messages[0];
+        assert_eq!(cm.role, "assistant");
+        let blocks = cm.content.as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[0]["text"], "Let me read that file.");
+        assert_eq!(blocks[1]["type"], "tool_use");
+        assert_eq!(blocks[1]["id"], "tc_1");
+        assert_eq!(blocks[1]["name"], "read_file");
+    }
+
+    #[test]
+    fn tool_result_message_serialization() {
+        use crate::provider::{ChatMessage, Role, ToolResult};
+        // User message with tool_results should produce tool_result content blocks
+        let msg = ChatMessage {
+            role: Role::User,
+            content: String::new(),
+            tool_calls: vec![],
+            tool_results: vec![ToolResult {
+                tool_use_id: "tc_1".into(),
+                content: "file contents here".into(),
+                is_error: false,
+            }],
+        };
+        let messages = vec![msg];
+        let claude_messages: Vec<ClaudeMessage> = messages.iter()
+            .filter(|m| !matches!(m.role, Role::System))
+            .flat_map(|m| {
+                let role: String = match m.role {
+                    Role::User | Role::System => "user".into(),
+                    Role::Assistant => "assistant".into(),
+                };
+                if !m.tool_results.is_empty() {
+                    let blocks: Vec<serde_json::Value> = m.tool_results.iter().map(|tr| {
+                        serde_json::json!({
+                            "type": "tool_result",
+                            "tool_use_id": tr.tool_use_id,
+                            "content": tr.content,
+                            "is_error": tr.is_error,
+                        })
+                    }).collect();
+                    return vec![ClaudeMessage {
+                        role,
+                        content: serde_json::Value::Array(blocks),
+                    }];
+                }
+                vec![ClaudeMessage {
+                    role,
+                    content: serde_json::Value::String(m.content.clone()),
+                }]
+            }).collect();
+
+        assert_eq!(claude_messages.len(), 1);
+        let cm = &claude_messages[0];
+        assert_eq!(cm.role, "user");
+        let blocks = cm.content.as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["type"], "tool_result");
+        assert_eq!(blocks[0]["tool_use_id"], "tc_1");
+        assert_eq!(blocks[0]["content"], "file contents here");
+        assert_eq!(blocks[0]["is_error"], false);
     }
 }

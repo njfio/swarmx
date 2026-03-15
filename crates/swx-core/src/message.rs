@@ -111,6 +111,9 @@ pub enum MessagePayload {
         handoff_summary: String,
         #[serde(default)]
         acceptance_criteria: Option<String>,
+        /// Path to the task's worktree so assurance agents can inspect actual code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_path: Option<std::path::PathBuf>,
     },
     ReflectionRequest {
         task_description: String,
@@ -357,6 +360,7 @@ mod tests {
             description: "Add auth".into(),
             handoff_summary: "Implemented JWT middleware".into(),
             acceptance_criteria: None,
+            worktree_path: None,
         };
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"review_request\""));

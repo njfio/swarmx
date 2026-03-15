@@ -1218,6 +1218,7 @@ impl Conductor {
                         description: task.description.clone(),
                         handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
                         acceptance_criteria: acceptance_criteria.clone(),
+                        worktree_path: self.worktree_paths.get(&task.id).cloned(),
                     },
                 );
                 self.route_to_agent_nonblocking(&review_msg);
@@ -1793,6 +1794,36 @@ impl Conductor {
 
         // Monitor applied evolutions for auto-rollback (success path)
         self.monitor_evolutions(true).await;
+
+        // Cleanup worktree for completed task
+        self.cleanup_worktree(&task.id).await;
+    }
+
+    /// Remove the worktree for a task if one exists.
+    async fn cleanup_worktree(&mut self, task_id: &TaskId) {
+        if let Some(worktree_path) = self.worktree_paths.remove(task_id) {
+            let repo_root = self.resolve_project_root(task_id).await;
+            if let Some(root) = repo_root {
+                info!(task = %task_id, path = %worktree_path.display(), "cleaning up worktree");
+                if let Err(e) = swx_git::worktree::remove(&root, &worktree_path).await {
+                    warn!(task = %task_id, error = %e, "failed to remove worktree (may already be gone)");
+                }
+            }
+        }
+        self.handoff_summaries.remove(task_id);
+    }
+
+    /// Resolve the project root for a task.
+    async fn resolve_project_root(&self, task_id: &TaskId) -> Option<std::path::PathBuf> {
+        // Check per-task project root first
+        if let Some(ref roots) = self.shared_task_project_roots {
+            let roots = roots.lock().await;
+            if let Some(root) = roots.get(task_id) {
+                return Some(root.clone());
+            }
+        }
+        // Fall back to default project root
+        self.project_root.clone()
     }
 
     /// Check if all sub-tasks of a parent are terminal. If so, unblock the parent
@@ -2540,6 +2571,7 @@ impl Conductor {
                             description: task.description.clone(),
                             handoff_summary: format!("Tree search winner (score: {:?})", winner_score),
                             acceptance_criteria: None,
+                            worktree_path: self.worktree_paths.get(&task.id).cloned(),
                         },
                     );
                     self.route_to_agent_nonblocking(&review_msg);

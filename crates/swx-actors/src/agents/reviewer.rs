@@ -3,13 +3,15 @@ use swx_core::agent::{AgentId, AgentState};
 use swx_core::artifact::CodeLocation;
 use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
 use swx_llm::gateway::LlmGateway;
-use swx_llm::provider::{ChatEvent, ChatMessage, Role};
-use tokio_stream::StreamExt;
-use tracing::{info, error};
+use swx_llm::provider::{ChatMessage, Role};
+use tracing::{info, warn};
 
 use crate::actor::Actor;
+use crate::tools::{build_assurance_tools, sandbox::Sandbox};
+use crate::tools::runner::AgentRunner;
 
 /// The ReviewerAgent evaluates implementation handoffs and returns approval or feedback.
+/// Uses read-only tools (read_file, list_files, search_files) to inspect actual code.
 pub struct ReviewerAgent {
     state: AgentState,
     gateway: Arc<LlmGateway>,
@@ -51,9 +53,9 @@ impl Actor for ReviewerAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary, acceptance_criteria) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria } => {
-                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone())
+        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload {
+            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria, worktree_path } => {
+                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone(), worktree_path.clone())
             }
             _ => return Ok(vec![]),
         };
@@ -65,39 +67,28 @@ impl Actor for ReviewerAgent {
             .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
             .unwrap_or_default();
 
-        let messages = vec![
-            ChatMessage::new(Role::System, "You are a code review agent. Given a task description, acceptance criteria, and the implementation summary, evaluate whether the work is complete, correct, and addresses ALL requirements.\n\nFor each acceptance criterion, explicitly state whether it is MET or NOT MET.\n\nIf all criteria are met and the code quality is good, respond with 'APPROVED: [brief reason]'.\nIf there are issues, respond with 'ISSUES: [severity: blocker|major|minor] [description of the issue]'."),
-            ChatMessage::new(Role::User, format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary)),
-        ];
+        let system_prompt = "You are a code review agent with access to read-only tools (read_file, list_files, search_files). Given a task description, acceptance criteria, and the implementation summary, evaluate whether the work is complete, correct, and addresses ALL requirements.\n\nIMPORTANT: Use your tools to read the actual source code files mentioned in the implementation summary. Do NOT just review the summary text — inspect the real code.\n\nFor each acceptance criterion, explicitly state whether it is MET or NOT MET.\n\nWhen you are done reviewing, respond with either:\n- 'APPROVED: [brief reason]' if all criteria are met and the code quality is good\n- 'ISSUES: [severity: blocker|major|minor] [description of the issue]' if there are problems";
+        let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
 
         let task_id_str = task_id.to_string();
-        let mut full_response = String::new();
 
-        match self.gateway.chat(&self.id(), &task_id_str, &messages, &[]).await {
-            Ok(stream) => {
-                tokio::pin!(stream);
-                while let Some(event) = stream.next().await {
-                    match event {
-                        ChatEvent::TextDelta(text) => {
-                            full_response.push_str(&text);
-                        }
-                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(&task_id_str, input_tokens, output_tokens).await;
-                        }
-                        ChatEvent::ToolUse(tc) => {
-                            info!(tool = %tc.name, "tool call (not yet implemented)");
-                        }
-                        ChatEvent::Error(e) => {
-                            error!(error = %e, "LLM error");
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                error!(error = %e, "LLM call failed");
-                full_response = format!("Error: {}", e);
-            }
-        }
+        // Use AgentRunner with read-only tools if worktree is available
+        let full_response = if let Some(ref wt) = worktree_path {
+            let sandbox = Arc::new(Sandbox::new(wt.clone()));
+            let (tools, skills_tracker) = build_assurance_tools(sandbox);
+            let runner = AgentRunner::new(self.gateway.clone())
+                .with_max_iterations(10);
+            let result = runner.run(&self.id(), &task_id_str, system_prompt, &user_message, &tools, skills_tracker).await;
+            result.summary
+        } else {
+            // Fallback: single LLM call without tools (backward compat)
+            warn!(task = %task_id, "no worktree path, reviewing without code access");
+            let messages = vec![
+                ChatMessage::new(Role::System, system_prompt),
+                ChatMessage::new(Role::User, user_message),
+            ];
+            run_single_llm_call(&self.gateway, &self.id(), &task_id_str, &messages).await
+        };
 
         self.state = AgentState::Handoff;
 
@@ -147,6 +138,37 @@ impl Actor for ReviewerAgent {
     }
 }
 
+/// Fallback: single LLM call without tools for when no worktree is available.
+pub(crate) async fn run_single_llm_call(
+    gateway: &Arc<LlmGateway>,
+    agent_id: &AgentId,
+    task_id_str: &str,
+    messages: &[ChatMessage],
+) -> String {
+    use swx_llm::provider::ChatEvent;
+    use tokio_stream::StreamExt;
+
+    let mut full_response = String::new();
+    match gateway.chat(agent_id, task_id_str, messages, &[]).await {
+        Ok(stream) => {
+            tokio::pin!(stream);
+            while let Some(event) = stream.next().await {
+                match event {
+                    ChatEvent::TextDelta(text) => full_response.push_str(&text),
+                    ChatEvent::Done { input_tokens, output_tokens, .. } => {
+                        gateway.record_usage(task_id_str, input_tokens, output_tokens).await;
+                    }
+                    ChatEvent::ToolUse(_) | ChatEvent::Error(_) => {}
+                }
+            }
+        }
+        Err(e) => {
+            full_response = format!("Error: {}", e);
+        }
+    }
+    full_response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +194,7 @@ mod tests {
                 description: "Add JWT auth middleware".into(),
                 handoff_summary: "Implemented JWT middleware with token validation".into(),
                 acceptance_criteria: None,
+                worktree_path: None,
             },
         )
     }
@@ -252,6 +275,7 @@ mod tests {
                 description: "Add auth".into(),
                 handoff_summary: "Implemented JWT".into(),
                 acceptance_criteria: Some("1. MUST: validate JWT tokens\n2. MUST: return 401 for invalid tokens".into()),
+                worktree_path: None,
             },
         );
         let responses = agent.handle(msg).await.unwrap();

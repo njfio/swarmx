@@ -3,13 +3,16 @@ use swx_core::agent::{AgentId, AgentState};
 use swx_core::artifact::CodeLocation;
 use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
 use swx_llm::gateway::LlmGateway;
-use swx_llm::provider::{ChatEvent, ChatMessage, Role};
-use tokio_stream::StreamExt;
-use tracing::{info, error};
+use swx_llm::provider::{ChatMessage, Role};
+use tracing::{info, warn};
 
 use crate::actor::Actor;
+use crate::agents::reviewer::run_single_llm_call;
+use crate::tools::{build_tester_tools, sandbox::Sandbox};
+use crate::tools::runner::AgentRunner;
 
 /// The TesterAgent evaluates test coverage and quality for implementation handoffs.
+/// Uses read-only tools plus run_command to inspect code and run tests.
 pub struct TesterAgent {
     state: AgentState,
     gateway: Arc<LlmGateway>,
@@ -51,9 +54,9 @@ impl Actor for TesterAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary, acceptance_criteria) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria } => {
-                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone())
+        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload {
+            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria, worktree_path } => {
+                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone(), worktree_path.clone())
             }
             _ => return Ok(vec![]),
         };
@@ -65,39 +68,26 @@ impl Actor for TesterAgent {
             .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
             .unwrap_or_default();
 
-        let messages = vec![
-            ChatMessage::new(Role::System, "You are a test evaluation agent. Given a task description and implementation summary, evaluate the test coverage and quality. Check for:\n\n1. Are there tests for the main functionality described in the task?\n2. Are edge cases covered (error handling, boundary conditions, empty inputs)?\n3. Are the tests meaningful (not just smoke tests)?\n4. Is there integration test coverage for cross-component interactions?\n\nIf acceptance criteria are provided, verify that each criterion has corresponding test coverage. For each criterion, state whether it is TESTED, PARTIALLY TESTED, or NOT TESTED.\n\nIf the testing looks adequate, respond with 'APPROVED: [brief assessment]'.\nIf there are gaps, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'blocker' for no tests at all, 'major' for significant coverage gaps, 'minor' for missing edge cases."),
-            ChatMessage::new(Role::User, format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary)),
-        ];
+        let system_prompt = "You are a test evaluation agent with access to tools: read_file, list_files, search_files, and run_command. Given a task description and implementation summary, evaluate the test coverage and quality.\n\nIMPORTANT: Use your tools to:\n1. Read the actual test files to verify they exist and are meaningful\n2. Run the test suite (e.g., `cargo test`, `npm test`) to verify tests pass\n3. Search for test files related to the changed code\n\nCheck for:\n1. Are there tests for the main functionality described in the task?\n2. Are edge cases covered (error handling, boundary conditions, empty inputs)?\n3. Are the tests meaningful (not just smoke tests)?\n4. Is there integration test coverage for cross-component interactions?\n\nWhen you are done, respond with either:\n- 'APPROVED: [brief assessment]' if testing is adequate\n- 'ISSUES: [severity: blocker|major|minor] [description]' if there are gaps";
+        let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
 
         let task_id_str = task_id.to_string();
-        let mut full_response = String::new();
 
-        match self.gateway.chat(&self.id(), &task_id_str, &messages, &[]).await {
-            Ok(stream) => {
-                tokio::pin!(stream);
-                while let Some(event) = stream.next().await {
-                    match event {
-                        ChatEvent::TextDelta(text) => {
-                            full_response.push_str(&text);
-                        }
-                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(&task_id_str, input_tokens, output_tokens).await;
-                        }
-                        ChatEvent::ToolUse(tc) => {
-                            info!(tool = %tc.name, "tool call (not yet implemented)");
-                        }
-                        ChatEvent::Error(e) => {
-                            error!(error = %e, "LLM error");
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                error!(error = %e, "LLM call failed");
-                full_response = format!("Error: {}", e);
-            }
-        }
+        let full_response = if let Some(ref wt) = worktree_path {
+            let sandbox = Arc::new(Sandbox::new(wt.clone()));
+            let (tools, skills_tracker) = build_tester_tools(sandbox);
+            let runner = AgentRunner::new(self.gateway.clone())
+                .with_max_iterations(15);
+            let result = runner.run(&self.id(), &task_id_str, system_prompt, &user_message, &tools, skills_tracker).await;
+            result.summary
+        } else {
+            warn!(task = %task_id, "no worktree path, reviewing without code access");
+            let messages = vec![
+                ChatMessage::new(Role::System, system_prompt),
+                ChatMessage::new(Role::User, user_message),
+            ];
+            run_single_llm_call(&self.gateway, &self.id(), &task_id_str, &messages).await
+        };
 
         self.state = AgentState::Handoff;
 
@@ -172,6 +162,7 @@ mod tests {
                 description: "Add JWT auth middleware with token validation".into(),
                 handoff_summary: "Implemented JWT middleware with unit tests for happy path and token expiry".into(),
                 acceptance_criteria: None,
+                worktree_path: None,
             },
         )
     }
