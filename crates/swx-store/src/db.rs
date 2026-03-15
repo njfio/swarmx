@@ -37,6 +37,7 @@ impl Store {
         self.conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         self.conn.execute_batch("PRAGMA foreign_keys=ON;")?;
         self.migrate()?;
+        crate::migrations::run_migrations(&self.conn)?;
         Ok(())
     }
 

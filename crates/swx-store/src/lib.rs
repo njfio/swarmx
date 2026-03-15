@@ -1,4 +1,5 @@
 pub mod db;
+pub mod migrations;
 pub mod tasks;
 pub mod messages;
 pub mod events;
