@@ -1045,6 +1045,7 @@ impl Conductor {
                         worktree_path: self.worktree_paths.get(&task.id).cloned(),
                     },
                 );
+                self.gateway.set_task_budget(&task.id.to_string(), self.task_budget_default).await;
                 self.route_to_agent_nonblocking(&assign_msg);
             }
             return;
