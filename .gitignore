@@ -58,3 +58,6 @@ src/ai/models/
 
 # Game saves
 saves/
+
+# Git worktrees
+.worktrees/
