@@ -1,0 +1,6 @@
+[verification]
+commands = [
+    "cargo build --workspace",
+    "cargo test --workspace",
+]
+timeout_seconds = 600

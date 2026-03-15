@@ -1079,11 +1079,8 @@ impl Conductor {
                 return;
             }
 
-            // Check amend attempt budget
-            let current_attempt = match &task.state {
-                TaskState::Amending { attempt } => *attempt,
-                _ => 0,
-            };
+            // Check amend attempt budget (persistent counter on Task struct)
+            let current_attempt = task.amend_count;
             let max = self.config.max_amend_attempts;
 
             if current_attempt >= max {
@@ -1094,7 +1091,8 @@ impl Conductor {
                 return;
             }
 
-            let new_attempt = current_attempt + 1;
+            task.amend_count += 1;
+            let new_attempt = task.amend_count;
 
             // InProgress -> Amending -> InProgress
             if let Err(e) = task.transition(TaskState::Amending { attempt: new_attempt }) {
@@ -1943,12 +1941,8 @@ impl Conductor {
             None => return,
         };
 
-        // Get current amend attempt count
-        let current_attempt = match &task.state {
-            TaskState::Amending { attempt } => *attempt,
-            TaskState::InReview => 0,
-            _ => 0,
-        };
+        // Get current amend attempt count (persistent counter on Task struct)
+        let current_attempt = task.amend_count;
 
         let max = self.config.max_amend_attempts;
 
@@ -1960,7 +1954,8 @@ impl Conductor {
             return;
         }
 
-        let new_attempt = current_attempt + 1;
+        task.amend_count += 1;
+        let new_attempt = task.amend_count;
         info!(task = %task_id, attempt = new_attempt, max = max, "amending task");
 
         // InReview -> Amending

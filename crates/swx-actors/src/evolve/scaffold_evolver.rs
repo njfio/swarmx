@@ -320,7 +320,7 @@ fn classify_pattern(episodes: &[&EpisodicMemory]) -> ScaffoldTarget {
 
 fn classify_scaffold_safety(target: ScaffoldTarget) -> SafetyTier {
     match target {
-        ScaffoldTarget::Prompt => SafetyTier::AutoApply,
+        ScaffoldTarget::Prompt => SafetyTier::ArbiterApproval,
         ScaffoldTarget::Tool => SafetyTier::ProposeTest,
         ScaffoldTarget::Workflow => SafetyTier::ProposeTest,
         ScaffoldTarget::Spec => SafetyTier::ArbiterApproval,
@@ -600,10 +600,10 @@ mod tests {
     }
 
     #[test]
-    fn safety_prompt_auto_apply() {
+    fn safety_prompt_requires_arbiter_approval() {
         assert_eq!(
             classify_scaffold_safety(ScaffoldTarget::Prompt),
-            SafetyTier::AutoApply
+            SafetyTier::ArbiterApproval
         );
     }
 

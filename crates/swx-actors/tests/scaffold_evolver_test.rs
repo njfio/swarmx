@@ -173,21 +173,20 @@ async fn scaffold_evolver_proposes_evolution_for_systemic_failure() {
     } = &msgs[0].payload
     {
         assert_eq!(*evolutions_proposed, 1);
-        assert_eq!(*evolutions_applied, 1);
+        // Prompt scaffolds now require ArbiterApproval, so nothing auto-applies
+        assert_eq!(*evolutions_applied, 0);
     } else {
         panic!("expected ScaffoldEvolveComplete");
     }
 
-    // Verify evolution was stored
+    // Verify evolution was stored (proposed, not applied)
     let s = store.lock().await;
     assert_eq!(s.count_evolutions().unwrap(), 1);
     drop(s);
 
-    // Verify scaffold file was created
+    // Scaffold file should NOT be created (requires arbiter approval)
     let scaffold_file = scaffolds_dir.path().join("prompts/system.md");
-    assert!(scaffold_file.exists());
-    let content = std::fs::read_to_string(&scaffold_file).unwrap();
-    assert!(content.contains("project README context"));
+    assert!(!scaffold_file.exists());
 }
 
 #[tokio::test]
