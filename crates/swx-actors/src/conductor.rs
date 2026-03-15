@@ -1845,6 +1845,41 @@ impl Conductor {
         // Reflection: failed attempt (reviewer feedback triggered amend)
         self.send_reflection_request(&task, "fail:reviewer_feedback:review", true).await;
 
+        // Count reviewer amend cycles toward evolution/consolidation triggers
+        self.tasks_since_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_evolution,
+            threshold = self.evolution_config.evolution_interval,
+            "skill evolution (reviewer amend): {}/{} tasks since last run",
+            self.tasks_since_evolution, self.evolution_config.evolution_interval
+        );
+        if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
+            self.tasks_since_evolution = 0;
+            self.send_skill_evolve_request(&task).await;
+        }
+        self.tasks_since_scaffold_evolution += 1;
+        tracing::debug!(
+            counter = self.tasks_since_scaffold_evolution,
+            threshold = self.evolution_config.scaffold_evolution_interval,
+            "scaffold evolution (reviewer amend): {}/{} tasks since last run",
+            self.tasks_since_scaffold_evolution, self.evolution_config.scaffold_evolution_interval
+        );
+        if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval {
+            self.tasks_since_scaffold_evolution = 0;
+            self.send_scaffold_evolve_request(&task).await;
+        }
+        self.tasks_since_consolidation += 1;
+        tracing::debug!(
+            counter = self.tasks_since_consolidation,
+            threshold = self.evolution_config.consolidation_interval,
+            "memory consolidation (reviewer amend): {}/{} tasks since last run",
+            self.tasks_since_consolidation, self.evolution_config.consolidation_interval
+        );
+        if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
+            self.tasks_since_consolidation = 0;
+            self.send_consolidate_request(&task).await;
+        }
+
         // Re-send TaskAssign to original agent with feedback context + memory
         if let Some(agent) = task.agent {
             use crate::context_builder::ContextBuilder;
