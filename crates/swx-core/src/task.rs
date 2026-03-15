@@ -107,6 +107,12 @@ pub struct Task {
     pub updated_at: DateTime<Utc>,
     pub token_budget: Option<u64>,
     pub tokens_used: u64,
+    /// Persistent amend attempt counter — survives state transitions.
+    /// Incremented each time the task enters an amend cycle (gate 3 failure
+    /// or reviewer feedback).  Compared against `max_amend_attempts` to
+    /// decide when to escalate instead of retrying.
+    #[serde(default)]
+    pub amend_count: u8,
 }
 
 impl Task {
@@ -136,6 +142,7 @@ impl Task {
             updated_at: now,
             token_budget: None,
             tokens_used: 0,
+            amend_count: 0,
         }
     }
 

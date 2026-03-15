@@ -65,7 +65,7 @@ impl GateKeeper {
                 (vr.status, vr.output)
             }
             None => {
-                warn!(task = %task.id, "no verification config found, skipping");
+                warn!(task = %task.id, "no .swx/verification.toml found — gate 3 verification skipped. Create .swx/verification.toml with [verification] commands = [...] to enable.");
                 (GateStatus::Skipped, "no .swx/verification.toml found".into())
             }
         };
@@ -210,7 +210,7 @@ impl GateKeeper {
                 (vr.status, vr.output)
             }
             None => {
-                warn!(task = %task.id, "no verification config for post-merge check, skipping");
+                warn!(task = %task.id, "no .swx/verification.toml found — gate 6 post-merge verification skipped. Create .swx/verification.toml with [verification] commands = [...] to enable.");
                 (GateStatus::Skipped, "no .swx/verification.toml found".into())
             }
         };
