@@ -74,6 +74,8 @@ pub enum MessageKind {
     EvolutionReject,
     EvolutionRollback,
     EvolutionApplyResult,
+    LibraryCurateRequest,
+    LibraryCurateComplete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +234,20 @@ pub enum MessagePayload {
         #[serde(default)]
         success: bool,
         message: String,
+    },
+    LibraryCurateRequest {
+        trigger: String,
+        project_id: String,
+    },
+    LibraryCurateComplete {
+        #[serde(default)]
+        promoted: u32,
+        #[serde(default)]
+        adopted: u32,
+        #[serde(default)]
+        principles_created: u32,
+        #[serde(default)]
+        conflicts_resolved: u32,
     },
 }
 
@@ -681,6 +697,47 @@ mod tests {
             assert!(repo_path.is_none());
         } else {
             panic!("expected MergeRequest payload");
+        }
+    }
+
+    #[test]
+    fn test_library_curate_request_serde() {
+        let payload = MessagePayload::LibraryCurateRequest {
+            trigger: "periodic".into(),
+            project_id: "proj-123".into(),
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"library_curate_request\""));
+        assert!(json.contains("\"trigger\":\"periodic\""));
+        let back: MessagePayload = serde_json::from_str(&json).unwrap();
+        match back {
+            MessagePayload::LibraryCurateRequest { trigger, project_id } => {
+                assert_eq!(trigger, "periodic");
+                assert_eq!(project_id, "proj-123");
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn test_library_curate_complete_serde() {
+        let payload = MessagePayload::LibraryCurateComplete {
+            promoted: 2,
+            adopted: 1,
+            principles_created: 1,
+            conflicts_resolved: 0,
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"type\":\"library_curate_complete\""));
+        let back: MessagePayload = serde_json::from_str(&json).unwrap();
+        match back {
+            MessagePayload::LibraryCurateComplete { promoted, adopted, principles_created, conflicts_resolved } => {
+                assert_eq!(promoted, 2);
+                assert_eq!(adopted, 1);
+                assert_eq!(principles_created, 1);
+                assert_eq!(conflicts_resolved, 0);
+            }
+            _ => panic!("wrong variant"),
         }
     }
 }
