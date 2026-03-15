@@ -109,11 +109,11 @@ impl Actor for SkillEvolver {
 
         let failing_skills: Vec<(String, Vec<&EpisodicMemory>)> = failures_by_skill
             .into_iter()
-            .filter(|(_, eps)| eps.len() >= 3)
+            .filter(|(_, eps)| !eps.is_empty())
             .collect();
 
         if failing_skills.is_empty() {
-            tracing::info!("no skills with >= 3 failures");
+            tracing::info!("no skills with failures");
             self.state = AgentState::Idle;
             return Ok(vec![complete_message(task_id, 0, 0)]);
         }
