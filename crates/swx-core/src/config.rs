@@ -112,8 +112,8 @@ impl Default for EvolutionConfig {
 
 fn default_true() -> bool { true }
 fn default_rollback_threshold() -> f64 { 0.1 }
-fn default_evolution_interval() -> u32 { 10 }
-fn default_scaffold_evolution_interval() -> u32 { 20 }
+fn default_evolution_interval() -> u32 { 3 }
+fn default_scaffold_evolution_interval() -> u32 { 5 }
 fn default_consolidation_interval() -> u32 { 5 }
 fn default_archive_after_days() -> u32 { 30 }
 
@@ -379,14 +379,14 @@ max_amend_attempts = 5
     fn evolution_config_defaults() {
         let config = EvolutionConfig::default();
         assert!(config.auto_apply_enabled);
-        assert_eq!(config.evolution_interval, 10);
+        assert_eq!(config.evolution_interval, 3);
         assert!((config.rollback_threshold - 0.1).abs() < f64::EPSILON);
     }
 
     #[test]
     fn evolution_config_scaffold_interval_default() {
         let config = EvolutionConfig::default();
-        assert_eq!(config.scaffold_evolution_interval, 20);
+        assert_eq!(config.scaffold_evolution_interval, 5);
     }
 
     #[test]

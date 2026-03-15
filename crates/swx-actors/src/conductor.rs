@@ -915,6 +915,58 @@ impl Conductor {
             // Reflection: failed attempt (Gate 3 failed)
             self.send_reflection_request(&task, "fail:gate3_failed:gate3", true).await;
 
+            // Count gate 3 failures toward evolution/consolidation triggers
+            // (before budget-exhaustion bail so budget failures also count)
+            self.tasks_since_evolution += 1;
+            tracing::debug!(
+                counter = self.tasks_since_evolution,
+                threshold = self.evolution_config.evolution_interval,
+                "skill evolution (gate3 failure): {}/{} tasks since last run",
+                self.tasks_since_evolution, self.evolution_config.evolution_interval
+            );
+            if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
+                self.tasks_since_evolution = 0;
+                self.send_skill_evolve_request(&task).await;
+            }
+            self.tasks_since_scaffold_evolution += 1;
+            tracing::debug!(
+                counter = self.tasks_since_scaffold_evolution,
+                threshold = self.evolution_config.scaffold_evolution_interval,
+                "scaffold evolution (gate3 failure): {}/{} tasks since last run",
+                self.tasks_since_scaffold_evolution, self.evolution_config.scaffold_evolution_interval
+            );
+            if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval {
+                self.tasks_since_scaffold_evolution = 0;
+                self.send_scaffold_evolve_request(&task).await;
+            }
+            self.tasks_since_consolidation += 1;
+            tracing::debug!(
+                counter = self.tasks_since_consolidation,
+                threshold = self.evolution_config.consolidation_interval,
+                "memory consolidation (gate3 failure): {}/{} tasks since last run",
+                self.tasks_since_consolidation, self.evolution_config.consolidation_interval
+            );
+            if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
+                self.tasks_since_consolidation = 0;
+                self.send_consolidate_request(&task).await;
+            }
+
+            // Early bail on budget exhaustion — retrying with the same budget is pointless.
+            // Read summary from msg.payload (not handoff_summaries, which is only
+            // populated after gate 3 passes at line 1012).
+            let budget_exhausted = if let MessagePayload::Handoff(ref h) = msg.payload {
+                h.summary.contains("budget exhausted")
+            } else {
+                false
+            };
+            if budget_exhausted {
+                let reason = format!("token budget exhausted, cannot retry: {}", gate3_output);
+                warn!(task = %task.id, %reason);
+                self.update_task_in_store(&task).await;
+                self.escalate_to_arbiter_hold(task.id, &reason).await;
+                return;
+            }
+
             // Check amend attempt budget
             let current_attempt = match &task.state {
                 TaskState::Amending { attempt } => *attempt,
@@ -993,6 +1045,7 @@ impl Conductor {
                         worktree_path: self.worktree_paths.get(&task.id).cloned(),
                     },
                 );
+                self.gateway.set_task_budget(&task.id.to_string(), self.task_budget_default).await;
                 self.route_to_agent_nonblocking(&assign_msg);
             }
             return;
@@ -3527,6 +3580,113 @@ mod tests {
             !conductor.evolution_monitor.contains_key("evo-mon-1"),
             "evolution should be removed from monitor after threshold breach"
         );
+    }
+
+    #[tokio::test]
+    async fn budget_exhaustion_escalates_immediately() {
+        use std::time::Duration;
+
+        let (conductor_handle, conductor_tx, _event_rx, store) =
+            setup_conductor_with_agents(ConductorConfig::default()).await;
+
+        let task = insert_in_progress_task(&store).await;
+        let task_id = task.id;
+
+        // Send a handoff with budget-exhaustion summary and NO artifacts.
+        // Gate 3 will fail (no artifacts), and the budget-exhaustion bail
+        // should escalate directly to ArbiterHold without entering the amend cycle.
+        let handoff_msg = Message::new(
+            AgentId::Backend,
+            AgentId::Conductor,
+            MessageKind::Handoff,
+            task_id,
+            MessagePayload::Handoff(Handoff {
+                summary: "Agent stopped: task token budget exhausted (500000/500000)".into(),
+                artifacts: vec![],
+                limitations: vec![],
+                next_focus: vec![],
+                deviations: vec![],
+                verification_report: None,
+                tokens_used: 500_000,
+                tools_used: vec![],
+                skills_invoked: vec![],
+            }),
+        );
+        conductor_tx.send(handoff_msg).await.unwrap();
+
+        // Poll for ArbiterHold — should reach it WITHOUT passing through Amending
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut reached_hold = false;
+        while std::time::Instant::now() < deadline {
+            let s = store.lock().await;
+            if let Ok(t) = s.get_task(&task_id) {
+                if matches!(t.state, TaskState::ArbiterHold { .. }) {
+                    reached_hold = true;
+                    break;
+                }
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(reached_hold, "expected budget-exhausted task to reach ArbiterHold immediately");
+
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn non_budget_gate3_failure_enters_amend_cycle() {
+        use std::time::Duration;
+
+        let (conductor_handle, conductor_tx, _event_rx, store) =
+            setup_conductor_with_agents(ConductorConfig::default()).await;
+
+        let task = insert_in_progress_task(&store).await;
+        let task_id = task.id;
+
+        // Send a handoff with normal summary but NO artifacts → gate 3 fails.
+        // Since summary does NOT contain "budget exhausted", it should enter the amend cycle.
+        let handoff_msg = Message::new(
+            AgentId::Backend,
+            AgentId::Conductor,
+            MessageKind::Handoff,
+            task_id,
+            MessagePayload::Handoff(Handoff {
+                summary: "I tried but could not produce any files".into(),
+                artifacts: vec![],
+                limitations: vec![],
+                next_focus: vec![],
+                deviations: vec![],
+                verification_report: None,
+                tokens_used: 100_000,
+                tools_used: vec![],
+                skills_invoked: vec![],
+            }),
+        );
+        conductor_tx.send(handoff_msg).await.unwrap();
+
+        // The amend cycle will: transition to Amending → InProgress → re-dispatch to StubAgent
+        // → StubAgent responds with successful handoff → gate 3 passes → continues to review/merge.
+        // We accept reaching any state past InProgress as proof the amend cycle ran.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut amend_ran = false;
+        while std::time::Instant::now() < deadline {
+            let s = store.lock().await;
+            if let Ok(t) = s.get_task(&task_id) {
+                if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged | TaskState::InReview) {
+                    amend_ran = true;
+                    break;
+                }
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(amend_ran, "expected non-budget gate 3 failure to enter amend cycle and eventually advance");
+
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
     }
 
 }
