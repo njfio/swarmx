@@ -1209,7 +1209,58 @@ impl Conductor {
             return;
         }
 
-        // Gate 3 passed -> advance to InReview
+        // Gate 3 passed — invoke mandatory skill triggers before advancing
+        {
+            let file_paths: Vec<String> = task.outputs.iter()
+                .map(|a| a.path.to_string_lossy().to_string())
+                .collect();
+            let trigger_result = self.gatekeeper.check_triggers(&file_paths);
+
+            if !trigger_result.skills_to_invoke.is_empty() {
+                info!(
+                    task = %task.id,
+                    triggers = ?trigger_result.triggers,
+                    skills = ?trigger_result.skills_to_invoke,
+                    "gate 3 passed, invoking {} mandatory skill triggers",
+                    trigger_result.skills_to_invoke.len()
+                );
+
+                if let Some(registry) = self.skill_registry() {
+                    for skill_id in &trigger_result.skills_to_invoke {
+                        let result = self.gatekeeper.invoke_skill(skill_id, &registry, &worktree_path).await;
+                        info!(
+                            task = %task.id,
+                            skill = %skill_id,
+                            success = result.success,
+                            scripts = result.scripts_run.len(),
+                            "skill invocation complete"
+                        );
+
+                        // Track invoked skills for reflection metadata
+                        self.task_skills_invoked
+                            .entry(task.id)
+                            .or_default()
+                            .push(skill_id.clone());
+
+                        // Emit skill invocation event
+                        let output_summary = if result.success {
+                            format!("skill {} passed", skill_id)
+                        } else {
+                            let failed_scripts: Vec<&str> = result.scripts_run.iter()
+                                .filter(|s| s.exit_code != 0)
+                                .map(|s| s.path.as_str())
+                                .collect();
+                            format!("skill {} failed: scripts {:?}", skill_id, failed_scripts)
+                        };
+                        self.emit_state_change(task.id, task.agent, "skill_invoked", Some(output_summary)).await;
+                    }
+                } else {
+                    warn!(task = %task.id, "skill triggers detected but no skill registry configured");
+                }
+            }
+        }
+
+        // Advance to InReview
         info!(task = %task.id, "gate 3 passed, advancing to InReview");
         if let Err(e) = task.transition(TaskState::InReview) {
             error!(task = %task.id, error = %e, "failed to transition task to InReview");
