@@ -37,8 +37,23 @@ pub const IGNORED_DIRS: &[&str] = &[
     ".cargo",
 ];
 
-/// Max bytes of tool output before truncation (200KB — leaves room in 8MB context).
-pub const MAX_TOOL_OUTPUT_BYTES: usize = 200_000;
+/// Max bytes of tool output before generic truncation (50KB).
+pub const MAX_TOOL_OUTPUT_BYTES: usize = 50_000;
+
+/// Max entries before list_files compression kicks in.
+const LIST_FILES_THRESHOLD: usize = 100;
+/// Entries to keep when list_files compresses.
+const LIST_FILES_KEEP: usize = 50;
+/// Large list threshold for directory tree summary.
+const LIST_FILES_TREE_THRESHOLD: usize = 500;
+/// Max matches before search_files compression kicks in.
+const SEARCH_THRESHOLD: usize = 30;
+/// Matches to keep when search_files compresses.
+const SEARCH_KEEP: usize = 20;
+/// Max bytes for head+tail compression (run_command, git_diff).
+const HEAD_TAIL_BYTES: usize = 4096;
+/// Max bytes for error output preservation.
+const ERROR_MAX_BYTES: usize = 8192;
 
 /// Check if a path component matches an ignored directory.
 pub fn path_is_ignored(path: &std::path::Path) -> bool {
@@ -51,19 +66,169 @@ pub fn path_is_ignored(path: &std::path::Path) -> bool {
     })
 }
 
-/// Truncate tool output if it exceeds the max size, appending a warning.
+/// Truncate tool output if it exceeds the max size.
+/// DEPRECATED: Use compress_tool_result() at the runner level instead.
+/// Kept temporarily until per-tool callers are removed.
 pub fn truncate_output(output: String) -> String {
+    truncate_generic(output)
+}
+
+/// Find the last valid UTF-8 char boundary at or before `index`.
+fn utf8_safe_index(s: &str, index: usize) -> usize {
+    if index >= s.len() {
+        return s.len();
+    }
+    let mut i = index;
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Generic truncation at MAX_TOOL_OUTPUT_BYTES, cutting at last newline.
+fn truncate_generic(output: String) -> String {
     if output.len() <= MAX_TOOL_OUTPUT_BYTES {
         return output;
     }
-    let truncated = &output[..MAX_TOOL_OUTPUT_BYTES];
-    // Find last newline to avoid cutting mid-line
-    let cut = truncated.rfind('\n').unwrap_or(MAX_TOOL_OUTPUT_BYTES);
+    let safe_end = utf8_safe_index(&output, MAX_TOOL_OUTPUT_BYTES);
+    let cut = output[..safe_end].rfind('\n').unwrap_or(safe_end);
     format!(
-        "{}\n\n... [OUTPUT TRUNCATED — {} bytes total, showing first {}. Use a more specific path or glob to narrow results.]",
+        "{}\n\n... [OUTPUT TRUNCATED — {} bytes total, showing first {}]",
         &output[..cut],
         output.len(),
         cut
+    )
+}
+
+/// Compress tool result based on tool-specific strategies.
+/// Called by AgentRunner after tool execution, before appending to conversation.
+#[must_use]
+pub fn compress_tool_result(tool_name: &str, mut result: ToolResult) -> ToolResult {
+    let original_len = result.content.len();
+
+    let strategy = match tool_name {
+        "list_files" => {
+            result.content = compress_list_files(result.content);
+            "list_files"
+        }
+        "search_files" => {
+            result.content = compress_search_files(result.content);
+            "search_files"
+        }
+        "run_command" | "git_diff" => {
+            result.content = compress_head_tail(result.content, result.is_error);
+            "head_tail"
+        }
+        // These tools produce bounded/small output — no compression
+        "read_file" | "write_file" | "edit_file" | "git_status"
+        | "git_commit" | "activate_skill" => "passthrough",
+        // Generic fallback for query_peer, unknown tools
+        _ => {
+            result.content = truncate_generic(result.content);
+            "generic"
+        }
+    };
+
+    let compressed_len = result.content.len();
+    if compressed_len < original_len {
+        tracing::debug!(
+            tool = tool_name,
+            original = original_len,
+            compressed = compressed_len,
+            strategy = strategy,
+            "tool result compressed"
+        );
+    }
+
+    result
+}
+
+fn compress_list_files(output: String) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    if lines.len() <= LIST_FILES_THRESHOLD {
+        return output;
+    }
+    // Very large listings: produce directory tree summary
+    if lines.len() > LIST_FILES_TREE_THRESHOLD {
+        use std::collections::HashMap;
+        let mut dir_counts: HashMap<&str, usize> = HashMap::new();
+        for line in &lines {
+            let dir = line.rsplit_once('/').map(|(d, _)| d).unwrap_or(".");
+            // Take only the first path component for top-level grouping
+            let top = dir.split('/').next().unwrap_or(".");
+            *dir_counts.entry(top).or_default() += 1;
+        }
+        let mut dirs: Vec<_> = dir_counts.into_iter().collect();
+        dirs.sort_by(|a, b| b.1.cmp(&a.1));
+        let tree: Vec<String> = dirs.iter().map(|(d, c)| format!("  {}/  ({} files)", d, c)).collect();
+        return format!(
+            "{} files total. Directory tree:\n{}\n\n[Use a more specific path to list individual files.]",
+            lines.len(),
+            tree.join("\n")
+        );
+    }
+    let kept: Vec<&str> = lines[..LIST_FILES_KEEP].to_vec();
+    format!(
+        "{}\n\n... [{} total files, showing first {}. Use a more specific path to narrow results.]",
+        kept.join("\n"),
+        lines.len(),
+        LIST_FILES_KEEP
+    )
+}
+
+fn compress_search_files(output: String) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    if lines.len() <= SEARCH_THRESHOLD {
+        return output;
+    }
+    let kept: Vec<&str> = lines[..SEARCH_KEEP].to_vec();
+    format!(
+        "{}\n\n... [{} total matches, showing first {}. Use a more specific pattern to narrow results.]",
+        kept.join("\n"),
+        lines.len(),
+        SEARCH_KEEP
+    )
+}
+
+fn compress_head_tail(output: String, is_error: bool) -> String {
+    // Errors: preserve full content up to ERROR_MAX_BYTES
+    if is_error {
+        if output.len() <= ERROR_MAX_BYTES {
+            return output;
+        }
+        return head_tail_split(&output, ERROR_MAX_BYTES / 2);
+    }
+
+    let total_budget = HEAD_TAIL_BYTES * 2; // 8KB total
+    if output.len() <= total_budget {
+        return output;
+    }
+    head_tail_split(&output, HEAD_TAIL_BYTES)
+}
+
+fn head_tail_split(output: &str, half_budget: usize) -> String {
+    let safe_head = utf8_safe_index(output, half_budget);
+    let head_end = output[..safe_head]
+        .rfind('\n')
+        .unwrap_or(safe_head);
+    let tail_start_search = output.len().saturating_sub(half_budget);
+    let safe_tail_search = utf8_safe_index(output, tail_start_search);
+    let tail_start = output[safe_tail_search..]
+        .find('\n')
+        .map(|p| safe_tail_search + p + 1)
+        .unwrap_or(safe_tail_search);
+
+    let head_lines = output[..head_end].lines().count();
+    let tail_lines = output[tail_start..].lines().count();
+    let total_lines = output.lines().count();
+    let trimmed_lines = total_lines.saturating_sub(head_lines + tail_lines);
+
+    format!(
+        "{}\n\n... [trimmed {} lines out of {} total]\n\n{}",
+        &output[..head_end],
+        trimmed_lines,
+        total_lines,
+        &output[tail_start..]
     )
 }
 
@@ -351,5 +516,153 @@ mod tests {
         assert!(!names.contains(&"git_status"));
         assert!(!names.contains(&"git_diff"));
         assert!(!names.contains(&"git_commit"));
+    }
+
+    #[test]
+    fn compress_list_files_under_threshold() {
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content: (0..50).map(|i| format!("file_{}.rs", i)).collect::<Vec<_>>().join("\n"),
+            is_error: false,
+        };
+        let compressed = compress_tool_result("list_files", result);
+        assert!(!compressed.content.contains("more files"));
+    }
+
+    #[test]
+    fn compress_list_files_over_threshold() {
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content: (0..150).map(|i| format!("file_{}.rs", i)).collect::<Vec<_>>().join("\n"),
+            is_error: false,
+        };
+        let compressed = compress_tool_result("list_files", result);
+        assert!(compressed.content.contains("more files") || compressed.content.contains("total files"));
+        // Should keep first 50
+        assert!(compressed.content.contains("file_0.rs"));
+        assert!(compressed.content.contains("file_49.rs"));
+        assert!(!compressed.content.contains("file_50.rs"));
+    }
+
+    #[test]
+    fn compress_search_files_over_threshold() {
+        let lines: Vec<String> = (0..40).map(|i| format!("src/file_{}.rs:10: match line {}", i, i)).collect();
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content: lines.join("\n"),
+            is_error: false,
+        };
+        let compressed = compress_tool_result("search_files", result);
+        assert!(compressed.content.contains("more matches") || compressed.content.contains("total matches"));
+    }
+
+    #[test]
+    fn compress_run_command_large_output() {
+        let lines: Vec<String> = (0..5000).map(|i| format!("line {}", i)).collect();
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content: lines.join("\n"),
+            is_error: false,
+        };
+        let compressed = compress_tool_result("run_command", result);
+        assert!(compressed.content.contains("trimmed"));
+        assert!(compressed.content.contains("line 0"));
+        assert!(compressed.content.contains("line 4999"));
+        assert!(compressed.content.len() < 10000);
+    }
+
+    #[test]
+    fn compress_run_command_error_preserved() {
+        let content = "x".repeat(6000);
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content: content.clone(),
+            is_error: true,
+        };
+        let compressed = compress_tool_result("run_command", result);
+        // Errors under 8KB should be preserved fully
+        assert_eq!(compressed.content, content);
+    }
+
+    #[test]
+    fn compress_git_diff_large() {
+        let lines: Vec<String> = (0..3000).map(|i| format!("+added line {}", i)).collect();
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content: lines.join("\n"),
+            is_error: false,
+        };
+        let compressed = compress_tool_result("git_diff", result);
+        assert!(compressed.content.contains("trimmed"));
+        assert!(compressed.content.len() < 10000);
+    }
+
+    #[test]
+    fn compress_generic_fallback() {
+        let content = "x".repeat(60_000);
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content,
+            is_error: false,
+        };
+        let compressed = compress_tool_result("unknown_tool", result);
+        assert!(compressed.content.len() <= MAX_TOOL_OUTPUT_BYTES + 200);
+    }
+
+    #[test]
+    fn compress_small_output_unchanged() {
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content: "small output".into(),
+            is_error: false,
+        };
+        let compressed = compress_tool_result("run_command", result);
+        assert_eq!(compressed.content, "small output");
+    }
+
+    #[test]
+    fn compress_list_files_tree_summary() {
+        // >500 entries should produce directory tree summary
+        let lines: Vec<String> = (0..600).map(|i| format!("src/dir{}/{}.rs", i % 10, i)).collect();
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content: lines.join("\n"),
+            is_error: false,
+        };
+        let compressed = compress_tool_result("list_files", result);
+        assert!(compressed.content.contains("600 files total"));
+        assert!(compressed.content.contains("Directory tree"));
+    }
+
+    #[test]
+    fn compress_utf8_safe_truncation() {
+        let emoji_line = "result: \u{1F600}".to_string();
+        let content = std::iter::repeat(emoji_line.as_str())
+            .take(10000)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content,
+            is_error: false,
+        };
+        let compressed = compress_tool_result("unknown_tool", result);
+        assert!(!compressed.content.is_empty());
+    }
+
+    #[test]
+    fn compress_head_tail_utf8_safe() {
+        let emoji_line = "diff: \u{1F4A5}".to_string();
+        let content = std::iter::repeat(emoji_line.as_str())
+            .take(5000)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let result = ToolResult {
+            tool_use_id: "t1".into(),
+            content,
+            is_error: false,
+        };
+        let compressed = compress_tool_result("git_diff", result);
+        assert!(compressed.content.contains("trimmed"));
     }
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::sandbox::Sandbox;
-use super::{Tool, path_is_ignored, truncate_output};
+use super::{Tool, path_is_ignored};
 
 pub struct ListFilesTool {
     sandbox: Arc<Sandbox>,
@@ -81,7 +81,7 @@ impl Tool for ListFilesTool {
             }
 
             paths.sort();
-            Ok(truncate_output(paths.join("\n")))
+            Ok(paths.join("\n"))
         } else {
             // List immediate directory contents
             let mut read_dir = tokio::fs::read_dir(&resolved)
@@ -107,7 +107,7 @@ impl Tool for ListFilesTool {
             }
 
             entries.sort();
-            Ok(truncate_output(entries.join("\n")))
+            Ok(entries.join("\n"))
         }
     }
 }

@@ -75,6 +75,8 @@ struct OaiTool {
     #[serde(rename = "type")]
     tool_type: String,
     function: OaiToolDef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<OaiCacheControl>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,6 +84,12 @@ struct OaiToolDef {
     name: String,
     description: String,
     parameters: serde_json::Value,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct OaiCacheControl {
+    #[serde(rename = "type")]
+    control_type: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +114,10 @@ struct ChoiceMessage {
 struct OaiUsage {
     prompt_tokens: u64,
     completion_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,9 +193,20 @@ impl LlmProvider for OpenRouterProvider {
                 }
 
                 // Plain text message
+                let content_value = if matches!(m.role, Role::System) {
+                    // System messages use content-blocks format for cache_control passthrough
+                    serde_json::json!([{
+                        "type": "text",
+                        "text": m.content.clone(),
+                        "cache_control": {"type": "ephemeral"}
+                    }])
+                } else {
+                    serde_json::Value::String(m.content.clone())
+                };
+
                 msgs.push(OaiMessage {
                     role: role.into(),
-                    content: Some(serde_json::Value::String(m.content.clone())),
+                    content: Some(content_value),
                     tool_calls: None,
                     tool_call_id: None,
                 });
@@ -194,12 +217,18 @@ impl LlmProvider for OpenRouterProvider {
 
         let oai_tools: Vec<OaiTool> = tools
             .iter()
-            .map(|t| OaiTool {
+            .enumerate()
+            .map(|(i, t)| OaiTool {
                 tool_type: "function".into(),
                 function: OaiToolDef {
                     name: t.name.clone(),
                     description: t.description.clone(),
                     parameters: t.input_schema.clone(),
+                },
+                cache_control: if i == tools.len() - 1 {
+                    Some(OaiCacheControl { control_type: "ephemeral".into() })
+                } else {
+                    None
                 },
             })
             .collect();
@@ -267,8 +296,16 @@ impl LlmProvider for OpenRouterProvider {
         let usage = response.usage.unwrap_or(OaiUsage {
             prompt_tokens: 0,
             completion_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
         });
         let input_tokens = usage.prompt_tokens;
+        if let Some(created) = usage.cache_creation_input_tokens {
+            debug!(cache_creation_tokens = created, "prompt cache: new cache entry created");
+        }
+        if let Some(read) = usage.cache_read_input_tokens {
+            debug!(cache_read_tokens = read, "prompt cache: cache hit");
+        }
         let output_tokens = usage.completion_tokens;
 
         let content = choice.message.content;
@@ -303,5 +340,71 @@ impl LlmProvider for OpenRouterProvider {
 
     fn name(&self) -> &str {
         "openrouter"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_message_content_blocks_with_cache_control() {
+        let content = serde_json::json!([{
+            "type": "text",
+            "text": "You are a backend agent.",
+            "cache_control": {"type": "ephemeral"}
+        }]);
+        let msg = OaiMessage {
+            role: "system".into(),
+            content: Some(content.clone()),
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        let json = serde_json::to_value(&msg).unwrap();
+        let arr = json["content"].as_array().unwrap();
+        assert_eq!(arr[0]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
+    fn cache_control_on_last_tool() {
+        let tool = OaiTool {
+            tool_type: "function".into(),
+            function: OaiToolDef {
+                name: "write_file".into(),
+                description: "Write a file".into(),
+                parameters: serde_json::json!({}),
+            },
+            cache_control: Some(OaiCacheControl { control_type: "ephemeral".into() }),
+        };
+        let json = serde_json::to_value(&tool).unwrap();
+        assert_eq!(json["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
+    fn non_system_messages_plain_string() {
+        let msg = OaiMessage {
+            role: "user".into(),
+            content: Some(serde_json::Value::String("hello".into())),
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        let json = serde_json::to_value(&msg).unwrap();
+        assert_eq!(json["content"], "hello");
+    }
+
+    #[test]
+    fn usage_with_cache_fields() {
+        let json = r#"{"prompt_tokens": 100, "completion_tokens": 50, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 300}"#;
+        let usage: OaiUsage = serde_json::from_str(json).unwrap();
+        assert_eq!(usage.prompt_tokens, 100);
+        assert_eq!(usage.cache_creation_input_tokens.unwrap(), 200);
+    }
+
+    #[test]
+    fn usage_without_cache_fields() {
+        let json = r#"{"prompt_tokens": 100, "completion_tokens": 50}"#;
+        let usage: OaiUsage = serde_json::from_str(json).unwrap();
+        assert_eq!(usage.prompt_tokens, 100);
+        assert!(usage.cache_creation_input_tokens.is_none());
     }
 }

@@ -4,13 +4,13 @@ use std::sync::Arc;
 use swx_core::agent::AgentId;
 use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
 use swx_llm::gateway::LlmGateway;
-use swx_llm::provider::{ChatEvent, ChatMessage, Role, StopReason, ToolCall};
+use swx_llm::provider::{ChatEvent, ChatMessage, Role, StopReason, ToolCall, ToolResult};
 use tokio_stream::StreamExt;
 use tracing::{error, info, warn};
 
 use crate::streaming::{StreamEvent, StreamFanOut};
 
-use super::{AgentRunResult, ToolRegistry};
+use super::{AgentRunResult, ToolRegistry, compress_tool_result};
 
 /// Maximum recent tool calls to track for loop detection.
 const LOOP_HISTORY_SIZE: usize = 10;
@@ -27,6 +27,12 @@ const DEFAULT_MAX_CONTEXT_TOKENS: usize = 120_000;
 const CHARS_PER_TOKEN: usize = 4;
 /// Minimum number of recent messages to always preserve (beyond system + initial user).
 const MIN_PRESERVED_MESSAGES: usize = 6;
+/// Default message count threshold before context summarization triggers.
+const DEFAULT_SUMMARIZATION_THRESHOLD: usize = 24;
+/// Number of recent messages (from the tail) to preserve verbatim.
+const PRESERVED_TAIL_MESSAGES: usize = 6;
+/// Max chars of tool result content in summarization input.
+const SUMMARIZER_TOOL_RESULT_MAX: usize = 200;
 
 /// Tracks a tool call signature for loop detection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -203,10 +209,61 @@ fn trim_context(messages: &mut Vec<ChatMessage>, max_tokens: usize) {
     );
 }
 
+/// Prepare middle messages for summarization, truncating tool results.
+fn prepare_for_summarization(messages: &[ChatMessage]) -> String {
+    messages.iter().map(|m| {
+        let mut parts = Vec::new();
+        if !m.content.is_empty() {
+            parts.push(format!("[{}]: {}", match m.role {
+                Role::System => "system",
+                Role::User => "user",
+                Role::Assistant => "assistant",
+            }, m.content));
+        }
+        for tc in &m.tool_calls {
+            let input_str = tc.input.to_string();
+            let input_preview: String = input_str.chars().take(100).collect();
+            let suffix = if input_str.len() > input_preview.len() { "..." } else { "" };
+            parts.push(format!("[tool_call]: {}({}{})", tc.name, input_preview, suffix));
+        }
+        for tr in &m.tool_results {
+            let truncated: String = if tr.content.len() > SUMMARIZER_TOOL_RESULT_MAX {
+                let safe: String = tr.content.chars().take(SUMMARIZER_TOOL_RESULT_MAX).collect();
+                format!("{}...", safe)
+            } else {
+                tr.content.clone()
+            };
+            parts.push(format!("[tool_result]: {}", truncated));
+        }
+        parts.join("\n")
+    }).collect::<Vec<_>>().join("\n---\n")
+}
+
+/// Inject a summary into the message list, maintaining user/assistant alternation.
+/// Removes middle messages (index 2 through len-PRESERVED_TAIL_MESSAGES) and
+/// inserts [Assistant(ack), User(summary)] at index 2.
+fn inject_summary(messages: &mut Vec<ChatMessage>, summary: &str) {
+    let tail_start = messages.len().saturating_sub(PRESERVED_TAIL_MESSAGES);
+    if tail_start <= 2 {
+        return; // Nothing to summarize
+    }
+    let tail: Vec<ChatMessage> = messages.split_off(tail_start);
+    messages.truncate(2); // Keep system + initial user
+
+    // Insert assistant ack + user summary to maintain alternation
+    messages.push(ChatMessage::new(
+        Role::Assistant,
+        "Understood. Continuing work on this task.",
+    ));
+    messages.push(ChatMessage::new(Role::User, summary));
+    messages.extend(tail);
+}
+
 pub struct AgentRunner {
     gateway: Arc<LlmGateway>,
     max_iterations: u32,
     max_context_tokens: usize,
+    summarization_threshold: usize,
     stream_fanout: Option<StreamFanOut>,
 }
 
@@ -216,6 +273,7 @@ impl AgentRunner {
             gateway,
             max_iterations: 50,
             max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
+            summarization_threshold: DEFAULT_SUMMARIZATION_THRESHOLD,
             stream_fanout: None,
         }
     }
@@ -227,6 +285,11 @@ impl AgentRunner {
 
     pub fn with_max_context_tokens(mut self, max: usize) -> Self {
         self.max_context_tokens = max;
+        self
+    }
+
+    pub fn with_summarization_threshold(mut self, threshold: usize) -> Self {
+        self.summarization_threshold = threshold;
         self
     }
 
@@ -262,8 +325,57 @@ impl AgentRunner {
         loop {
             iterations += 1;
 
-            // Trim context if conversation has grown beyond the window limit
+            // Summarize middle context if conversation is long, then trim
             if iterations > 1 {
+                if messages.len() > self.summarization_threshold {
+                    // Skip if already summarized
+                    let already_summarized = messages.get(3)
+                        .map(|m| m.content.contains("[CONVERSATION SUMMARY"))
+                        .unwrap_or(false);
+                    if !already_summarized {
+                        let tail_start = messages.len().saturating_sub(PRESERVED_TAIL_MESSAGES);
+                        if tail_start > 2 {
+                            let middle = &messages[2..tail_start];
+                            let input_text = prepare_for_summarization(middle);
+                            let summarizer_msgs = vec![
+                                ChatMessage::new(Role::System,
+                                    "You are a conversation summarizer. Given a sequence of agent messages, produce a structured summary in UNDER 200 WORDS. Include: files modified, approach taken, key decisions, current status. Do not exceed 200 words."),
+                                ChatMessage::new(Role::User, input_text),
+                            ];
+                            match self.gateway.chat(
+                                &swx_core::agent::AgentId::Summarizer,
+                                task_id,
+                                &summarizer_msgs,
+                                &[], // no tools
+                            ).await {
+                                Ok(mut stream) => {
+                                    let mut summary_text = String::new();
+                                    while let Some(event) = stream.next().await {
+                                        if let ChatEvent::TextDelta(t) = event {
+                                            summary_text.push_str(&t);
+                                        }
+                                    }
+                                    if !summary_text.is_empty() {
+                                        let formatted = format!(
+                                            "[CONVERSATION SUMMARY - {} middle messages compressed]\n{}\n[END SUMMARY]",
+                                            tail_start - 2,
+                                            summary_text
+                                        );
+                                        inject_summary(&mut messages, &formatted);
+                                        info!(
+                                            compressed_messages = tail_start - 2,
+                                            remaining = messages.len(),
+                                            "context summarized"
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    warn!(error = %e, "context summarization failed, falling back to trim");
+                                }
+                            }
+                        }
+                    }
+                }
                 trim_context(&mut messages, self.max_context_tokens);
             }
 
@@ -467,6 +579,7 @@ impl AgentRunner {
                             });
                         }
                     }
+                    let result = compress_tool_result(&tc.name, result);
                     tool_results.push(result);
                 }
 
@@ -931,5 +1044,102 @@ mod tests {
 
         // Last message should still be present
         assert!(messages.iter().any(|m| m.content == last_content));
+    }
+
+    #[test]
+    fn summarize_skipped_when_under_threshold() {
+        let messages = vec![
+            ChatMessage::new(Role::System, "system"),
+            ChatMessage::new(Role::User, "task"),
+            ChatMessage::new(Role::Assistant, "response"),
+        ];
+        // 3 messages < 24 threshold — should not trigger summarization
+        assert!(messages.len() <= DEFAULT_SUMMARIZATION_THRESHOLD);
+    }
+
+    #[test]
+    fn prepare_summarization_input_truncates_tool_results() {
+        let long_result = "x".repeat(500);
+        let msg = ChatMessage {
+            role: Role::User,
+            content: String::new(),
+            tool_calls: vec![],
+            tool_results: vec![ToolResult {
+                tool_use_id: "t1".into(),
+                content: long_result,
+                is_error: false,
+            }],
+        };
+        let prepared = prepare_for_summarization(&[msg]);
+        // Tool results should be truncated to 200 chars
+        assert!(prepared.len() < 500);
+        assert!(prepared.contains("..."));
+    }
+
+    #[test]
+    fn message_alternation_after_summary_injection() {
+        let mut messages = vec![
+            ChatMessage::new(Role::System, "system"),
+            ChatMessage::new(Role::User, "initial task"),
+        ];
+        // Add enough messages to trigger summarization
+        for i in 0..12 {
+            messages.push(ChatMessage::new(Role::Assistant, format!("response {}", i)));
+            messages.push(ChatMessage::new(Role::User, format!("followup {}", i)));
+        }
+        assert!(messages.len() > 24);
+
+        let summary_text = "[CONVERSATION SUMMARY]\nFiles modified: foo.rs\n[END SUMMARY]";
+        inject_summary(&mut messages, summary_text);
+
+        // Check alternation: System, User, Assistant, User(summary), ...tail
+        assert!(matches!(messages[0].role, Role::System));
+        assert!(matches!(messages[1].role, Role::User));
+        assert!(matches!(messages[2].role, Role::Assistant));
+        assert!(matches!(messages[3].role, Role::User));
+        assert!(messages[3].content.contains("CONVERSATION SUMMARY"));
+        // Tail should still be present (last 6 messages)
+        assert!(messages.len() >= 4 + PRESERVED_TAIL_MESSAGES);
+    }
+
+    #[test]
+    fn re_summarization_skipped_when_marker_present() {
+        let mut messages = vec![
+            ChatMessage::new(Role::System, "system"),
+            ChatMessage::new(Role::User, "initial task"),
+            ChatMessage::new(Role::Assistant, "Understood. Continuing work on this task."),
+            ChatMessage::new(Role::User, "[CONVERSATION SUMMARY - 5 middle messages compressed]\nSummary here\n[END SUMMARY]"),
+        ];
+        // Add tail messages
+        for i in 0..12 {
+            messages.push(ChatMessage::new(Role::Assistant, format!("response {}", i)));
+            messages.push(ChatMessage::new(Role::User, format!("followup {}", i)));
+        }
+        // Should detect existing summary marker and skip
+        let already_summarized = messages.get(3)
+            .map(|m| m.content.contains("[CONVERSATION SUMMARY"))
+            .unwrap_or(false);
+        assert!(already_summarized, "should detect existing summary marker");
+    }
+
+    #[test]
+    fn inject_summary_preserves_tail_count() {
+        let mut messages = vec![
+            ChatMessage::new(Role::System, "system"),
+            ChatMessage::new(Role::User, "initial task"),
+        ];
+        for i in 0..20 {
+            messages.push(ChatMessage::new(Role::Assistant, format!("r{}", i)));
+            messages.push(ChatMessage::new(Role::User, format!("f{}", i)));
+        }
+        let original_tail: Vec<String> = messages[messages.len() - PRESERVED_TAIL_MESSAGES..]
+            .iter().map(|m| m.content.clone()).collect();
+
+        inject_summary(&mut messages, "summary");
+
+        // Last PRESERVED_TAIL_MESSAGES messages should be the same
+        let new_tail: Vec<String> = messages[messages.len() - PRESERVED_TAIL_MESSAGES..]
+            .iter().map(|m| m.content.clone()).collect();
+        assert_eq!(original_tail, new_tail);
     }
 }

@@ -3,29 +3,13 @@
  * 
  * Central configuration file for all game constants, settings, and parameters.
  * These values are used throughout the game for consistency.
- * 
- * @module core/config
- * @description This module defines all game constants organized by category:
- * - Display & Rendering: Tile sizes, canvas dimensions, camera settings
- * - Physics: Gravity, velocities, movement parameters
- * - Combat: Player/enemy attack properties, health values
- * - Dungeon Generation: Room sizes, connectivity parameters
- * - AI Agent: Neural network architecture, hyperparameters, rewards
- * - UI: Health bar dimensions, minimap settings, colors
- * 
- * @usage All values are exported as constants for tree-shaking optimization.
- * Import only what you need: `import { TILE_SIZE, GRAVITY } from '@core/config'`
  */
 
 // ============================================
 // Display & Rendering Constants
 // ============================================
 
-/** 
- * Base tile size in pixels (16x16 pixel art) 
- * @description All game assets are designed for this resolution.
- * Phaser scales the canvas while maintaining pixel-perfect rendering.
- */
+/** Base tile size in pixels (16x16 pixel art) */
 export const TILE_SIZE = 16;
 
 /** Game canvas dimensions in tiles */
@@ -45,27 +29,16 @@ export const CAMERA_DEADZONE_HEIGHT = 64;
 // Physics Constants
 // ============================================
 
-/** 
- * Gravity in pixels/second^2 
- * @description Applied to all entities with physics bodies.
- * Tuned for responsive platformer feel.
- */
+/** Gravity in pixels/second^2 */
 export const GRAVITY = 800;
 
 /** Maximum fall velocity */
 export const MAX_FALL_VELOCITY = 600;
 
-/** 
- * Player movement speed in pixels/second 
- * @description Horizontal movement velocity when moving left/right.
- */
+/** Player movement speed in pixels/second */
 export const PLAYER_SPEED = 150;
 
-/** 
- * Player jump velocity (negative = up) 
- * @description Initial vertical velocity when jumping.
- * Negative because Y-axis is inverted in Phaser.
- */
+/** Player jump velocity (negative = up) */
 export const JUMP_VELOCITY = -350;
 
 /** Wall jump horizontal velocity */
@@ -74,24 +47,13 @@ export const WALL_JUMP_VELOCITY_X = 200;
 /** Wall jump vertical velocity */
 export const WALL_JUMP_VELOCITY_Y = -300;
 
-/** 
- * Wall slide fall speed (reduced gravity) 
- * @description When player slides down a wall, fall speed is reduced.
- */
+/** Wall slide fall speed (reduced gravity) */
 export const WALL_SLIDE_VELOCITY = 100;
 
-/** 
- * Coyote time in milliseconds (grace period for jumping after leaving platform) 
- * @description Allows player to jump briefly after walking off a platform.
- * Improves game feel and reduces frustration.
- */
+/** Coyote time in milliseconds (grace period for jumping after leaving platform) */
 export const COYOTE_TIME = 100;
 
-/** 
- * Jump buffer time in milliseconds 
- * @description If player presses jump slightly before landing,
- * the jump will execute automatically upon landing.
- */
+/** Jump buffer time in milliseconds */
 export const JUMP_BUFFER_TIME = 100;
 
 // ============================================
