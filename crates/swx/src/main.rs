@@ -80,6 +80,11 @@ enum Commands {
         #[command(subcommand)]
         action: ProjectAction,
     },
+    /// Cross-project evolution library
+    Library {
+        #[command(subcommand)]
+        action: LibraryAction,
+    },
 }
 
 #[derive(Subcommand)]
@@ -266,6 +271,51 @@ enum ProjectAction {
     },
 }
 
+#[derive(Subcommand)]
+enum LibraryAction {
+    /// List library entries
+    List {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Show library entry details
+    Show {
+        /// Library entry ID
+        entry_id: String,
+    },
+    /// List active principles
+    Principles {
+        /// Include all statuses, not just active
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show library statistics
+    Stats,
+    /// Manually retire a library entry
+    Retire {
+        /// Library entry ID
+        entry_id: String,
+    },
+    /// Force-promote a local evolution to the library
+    Promote {
+        /// Evolution ID
+        evolution_id: String,
+    },
+    /// Permanently reject a library entry
+    Reject {
+        /// Library entry ID
+        entry_id: String,
+    },
+    /// Show adoption history
+    Adoptions {
+        /// Filter by project ID
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -361,6 +411,30 @@ async fn main() -> anyhow::Result<()> {
             ProjectAction::AddRepo { path } => commands::project::add_repo(&path, format).await?,
             ProjectAction::List => commands::project::list(format).await?,
             ProjectAction::Index { full } => commands::project::index(full, format).await?,
+        },
+        Commands::Library { action } => match action {
+            LibraryAction::List { kind, status } => {
+                commands::library::list(kind.as_deref(), status.as_deref(), format).await?
+            }
+            LibraryAction::Show { entry_id } => {
+                commands::library::show(&entry_id, format).await?
+            }
+            LibraryAction::Principles { all } => {
+                commands::library::principles(all, format).await?
+            }
+            LibraryAction::Stats => commands::library::stats(format).await?,
+            LibraryAction::Retire { entry_id } => {
+                commands::library::retire(&entry_id, format).await?
+            }
+            LibraryAction::Promote { evolution_id } => {
+                commands::library::promote(&evolution_id, format).await?
+            }
+            LibraryAction::Reject { entry_id } => {
+                commands::library::reject(&entry_id, format).await?
+            }
+            LibraryAction::Adoptions { project } => {
+                commands::library::adoptions(project.as_deref(), format).await?
+            }
         },
     }
 
