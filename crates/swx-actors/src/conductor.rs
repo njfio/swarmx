@@ -222,6 +222,38 @@ impl Conductor {
         self.scaffolds_root = Some(path);
     }
 
+    /// Load evolved scaffold prompts for an agent from `.swx/scaffolds/`.
+    /// Checks for both `@agent_name` and `base_prompt` files.
+    fn load_scaffold_context(&self, agent: AgentId) -> String {
+        let Some(ref root) = self.scaffolds_root else {
+            return String::new();
+        };
+
+        let mut parts = Vec::new();
+
+        // Load base prompt (applies to all agents)
+        let base_path = root.join("base_prompt");
+        if let Ok(content) = std::fs::read_to_string(&base_path) {
+            if !content.trim().is_empty() {
+                parts.push(content.trim().to_string());
+            }
+        }
+
+        // Load agent-specific scaffold (e.g., @backend, @frontend)
+        let agent_path = root.join(format!("@{}", agent.to_string().to_lowercase()));
+        if let Ok(content) = std::fs::read_to_string(&agent_path) {
+            if !content.trim().is_empty() {
+                parts.push(content.trim().to_string());
+            }
+        }
+
+        if parts.is_empty() {
+            return String::new();
+        }
+
+        format!("\n[Evolved Instructions]\n{}\n", parts.join("\n"))
+    }
+
     /// Set the default per-task token budget.
     pub fn set_task_budget_default(&mut self, budget: u64) {
         self.task_budget_default = budget;
@@ -708,6 +740,14 @@ impl Conductor {
             built.user_message
         };
 
+        // Inject evolved scaffold context for the target agent
+        let scaffold_ctx = self.load_scaffold_context(target);
+        let description = if scaffold_ctx.is_empty() {
+            description
+        } else {
+            format!("{}{}", description, scaffold_ctx)
+        };
+
         // worktree_path was already created at the top of handle_task_assign
         let routed_msg = Message::new(
             AgentId::Conductor,
@@ -1035,13 +1075,19 @@ impl Conductor {
                 }
 
                 let built = builder.build();
+                let scaffold_ctx = self.load_scaffold_context(agent);
+                let enriched_desc = if scaffold_ctx.is_empty() {
+                    built.user_message
+                } else {
+                    format!("{}{}", built.user_message, scaffold_ctx)
+                };
                 let assign_msg = Message::new(
                     AgentId::Conductor,
                     agent,
                     MessageKind::TaskAssign,
                     task.id,
                     MessagePayload::TaskAssign {
-                        description: built.user_message,
+                        description: enriched_desc,
                         worktree_path: self.worktree_paths.get(&task.id).cloned(),
                     },
                 );
@@ -1371,11 +1417,18 @@ impl Conductor {
         }
         // Set per-task token budget for sub-task
         self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
+        // Inject evolved scaffold context for the target agent
+        let scaffold_ctx = self.load_scaffold_context(target);
+        let enriched_desc = if scaffold_ctx.is_empty() {
+            description.to_string()
+        } else {
+            format!("{}{}", description, scaffold_ctx)
+        };
         let routed_msg = Message::new(
             AgentId::Conductor, target,
             MessageKind::TaskAssign, task_id,
             MessagePayload::TaskAssign {
-                description: description.to_string(),
+                description: enriched_desc,
                 worktree_path: worktree_path.clone(),
             },
         );
@@ -1915,7 +1968,12 @@ impl Conductor {
             }
 
             let built = builder.build();
-            let amended_description = built.user_message;
+            let scaffold_ctx = self.load_scaffold_context(agent);
+            let amended_description = if scaffold_ctx.is_empty() {
+                built.user_message
+            } else {
+                format!("{}{}", built.user_message, scaffold_ctx)
+            };
 
             let assign_msg = Message::new(
                 AgentId::Conductor,
