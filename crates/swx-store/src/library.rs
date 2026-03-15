@@ -250,6 +250,17 @@ impl Store {
         Ok(rows)
     }
 
+    /// Count distinct projects with applied evolutions for a given kind + target.
+    pub fn count_cross_project_evolutions(&self, kind: &str, target: &str) -> StoreResult<i64> {
+        let count = self.conn.query_row(
+            "SELECT COUNT(DISTINCT project_id) FROM evolutions
+             WHERE kind = ?1 AND target = ?2 AND status = 'applied' AND project_id IS NOT NULL",
+            params![kind, target],
+            |r| r.get(0),
+        )?;
+        Ok(count)
+    }
+
     pub fn mark_evolution_project_specific(&self, id: &str) -> StoreResult<()> {
         self.conn.execute(
             "UPDATE evolutions SET project_specific = 1 WHERE id = ?1",

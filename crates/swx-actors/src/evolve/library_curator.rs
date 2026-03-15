@@ -31,10 +31,13 @@ impl LibraryCurator {
         library_path: PathBuf,
         config: LibraryConfig,
     ) -> anyhow::Result<Self> {
-        // Create library directory structure
+        // Create library directory structure per spec
         std::fs::create_dir_all(&library_path)?;
-        std::fs::create_dir_all(library_path.join("entries"))?;
+        std::fs::create_dir_all(library_path.join("scaffolds"))?;
+        std::fs::create_dir_all(library_path.join("skills"))?;
+        std::fs::create_dir_all(library_path.join("patterns"))?;
         std::fs::create_dir_all(library_path.join("principles"))?;
+        std::fs::create_dir_all(library_path.join("entries"))?;
 
         Ok(Self {
             state: AgentState::Idle,
@@ -196,6 +199,25 @@ impl LibraryCurator {
             let entry_id = Ulid::new().to_string();
             let project_id = evo.project_id.clone().unwrap_or_default();
 
+            // Determine initial status: candidate vs promoted based on cross-project evidence
+            let status = {
+                let store = self.store.lock().await;
+                let cross_project_count = store
+                    .count_cross_project_evolutions(&evo.kind, &evo.target)
+                    .unwrap_or(0);
+                if cross_project_count >= self.config.min_projects_for_promotion as i64 {
+                    "promoted"
+                } else {
+                    "candidate"
+                }
+            };
+
+            let promoted_at = if status == "promoted" {
+                Some(now.clone())
+            } else {
+                None
+            };
+
             let entry = LibraryEntryRow {
                 id: entry_id.clone(),
                 kind: evo.kind.clone(),
@@ -207,8 +229,8 @@ impl LibraryCurator {
                 evidence_score,
                 generalizability_score,
                 adoption_count: 0,
-                status: "candidate".to_string(),
-                promoted_at: None,
+                status: status.to_string(),
+                promoted_at,
                 created_at: now.clone(),
             };
 
