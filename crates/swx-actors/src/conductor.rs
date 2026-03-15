@@ -951,6 +951,22 @@ impl Conductor {
                 self.send_consolidate_request(&task).await;
             }
 
+            // Early bail on budget exhaustion — retrying with the same budget is pointless.
+            // Read summary from msg.payload (not handoff_summaries, which is only
+            // populated after gate 3 passes at line 1012).
+            let budget_exhausted = if let MessagePayload::Handoff(ref h) = msg.payload {
+                h.summary.contains("budget exhausted")
+            } else {
+                false
+            };
+            if budget_exhausted {
+                let reason = format!("token budget exhausted, cannot retry: {}", gate3_output);
+                warn!(task = %task.id, %reason);
+                self.update_task_in_store(&task).await;
+                self.escalate_to_arbiter_hold(task.id, &reason).await;
+                return;
+            }
+
             // Check amend attempt budget
             let current_attempt = match &task.state {
                 TaskState::Amending { attempt } => *attempt,
