@@ -20,6 +20,7 @@ impl TaskRouter {
         &self,
         description: &str,
         available: &[AgentId],
+        task_id: &str,
     ) -> AgentId {
         let agent_list = available
             .iter()
@@ -37,7 +38,7 @@ impl TaskRouter {
 
         let mut full_response = String::new();
 
-        match self.gateway.chat(&AgentId::Conductor, "routing", &messages, &[]).await {
+        match self.gateway.chat(&AgentId::Conductor, task_id, &messages, &[]).await {
             Ok(stream) => {
                 tokio::pin!(stream);
                 while let Some(event) = stream.next().await {
@@ -46,7 +47,7 @@ impl TaskRouter {
                             full_response.push_str(&text);
                         }
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage("routing", input_tokens, output_tokens).await;
+                            self.gateway.record_usage(task_id, input_tokens, output_tokens).await;
                         }
                         _ => {}
                     }
@@ -184,7 +185,7 @@ mod tests {
     async fn routes_to_frontend() {
         let gateway = mock_gateway_with_response("frontend");
         let router = TaskRouter::new(gateway);
-        let result = router.classify("Build a login page", &available_agents()).await;
+        let result = router.classify("Build a login page", &available_agents(), "test-task").await;
         assert_eq!(result, AgentId::Frontend);
     }
 
@@ -192,7 +193,7 @@ mod tests {
     async fn routes_to_data() {
         let gateway = mock_gateway_with_response("data");
         let router = TaskRouter::new(gateway);
-        let result = router.classify("Create user table migration", &available_agents()).await;
+        let result = router.classify("Create user table migration", &available_agents(), "test-task").await;
         assert_eq!(result, AgentId::Data);
     }
 
@@ -200,7 +201,7 @@ mod tests {
     async fn falls_back_to_backend_on_gibberish() {
         let gateway = mock_gateway_with_response("I think maybe the quantum flux capacitor agent");
         let router = TaskRouter::new(gateway);
-        let result = router.classify("Do something", &available_agents()).await;
+        let result = router.classify("Do something", &available_agents(), "test-task").await;
         assert_eq!(result, AgentId::Backend);
     }
 
@@ -208,7 +209,7 @@ mod tests {
     async fn handles_at_prefix() {
         let gateway = mock_gateway_with_response("@api");
         let router = TaskRouter::new(gateway);
-        let result = router.classify("Add REST endpoint", &available_agents()).await;
+        let result = router.classify("Add REST endpoint", &available_agents(), "test-task").await;
         assert_eq!(result, AgentId::Api);
     }
 
