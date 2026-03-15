@@ -638,7 +638,7 @@ impl Conductor {
         let target = if available.is_empty() {
             AgentId::Backend
         } else {
-            self.router.classify(&description, &available).await
+            self.router.classify(&description, &available, &task_id.to_string()).await
         };
 
         info!(task = %task_id, agent = %target, "task routed");
@@ -1347,14 +1347,14 @@ impl Conductor {
                 _ => {
                     let available = self.routable_agents();
                     if available.is_empty() { AgentId::Backend } else {
-                        self.router.classify(description, &available).await
+                        self.router.classify(description, &available, &task_id.to_string()).await
                     }
                 }
             }
         } else {
             let available = self.routable_agents();
             if available.is_empty() { AgentId::Backend } else {
-                self.router.classify(description, &available).await
+                self.router.classify(description, &available, &task_id.to_string()).await
             }
         };
         info!(task = %task_id, agent = %target, "sub-task routed");
