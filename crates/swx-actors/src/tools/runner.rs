@@ -303,6 +303,11 @@ impl AgentRunner {
         self
     }
 
+    /// Set the stream fan-out on an already-constructed runner (mutable borrow).
+    pub fn set_stream_fanout(&mut self, fanout: StreamFanOut) {
+        self.stream_fanout = Some(fanout);
+    }
+
     /// Set the sandbox root for computing real artifact checksums.
     pub fn with_sandbox_root(mut self, root: std::path::PathBuf) -> Self {
         self.sandbox_root = Some(root);

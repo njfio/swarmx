@@ -87,6 +87,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/events", get(sse_events))
         .route("/api/events/history", get(events_history))
         .route("/api/events/task/{id}", get(sse_task_events))
+        // SSE stream for live LLM events (alternative to WebSocket)
+        .route("/api/stream", get(sse_stream))
+        .route("/api/stream/{agent_id}", get(sse_stream_agent))
         // WebSocket terminal (PRD §8.2)
         .route("/ws/terminal", get(ws_terminal_all))
         .route("/ws/terminal/{agent_id}", get(ws_terminal_agent))
@@ -1389,6 +1392,88 @@ async fn sse_task_events(
     };
 
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+// ── SSE stream for live LLM events (StreamFanOut) ─────────────────
+
+/// SSE endpoint for all streaming LLM events from all agents.
+async fn sse_stream(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    sse_stream_inner(state, None)
+}
+
+/// SSE endpoint for streaming LLM events filtered to a specific agent.
+async fn sse_stream_agent(
+    State(state): State<Arc<AppState>>,
+    Path(agent_id): Path<String>,
+) -> impl IntoResponse {
+    sse_stream_inner(state, Some(agent_id))
+}
+
+fn sse_stream_inner(
+    state: Arc<AppState>,
+    agent_filter: Option<String>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let fanout = state.stream_fanout.clone();
+
+    let stream = async_stream::stream! {
+        let mut rx = match fanout {
+            Some(ref f) => f.subscribe(),
+            None => {
+                yield Ok(Event::default().event("error").data("{\"error\":\"stream fan-out not configured\"}"));
+                return;
+            }
+        };
+
+        loop {
+            match rx.recv().await {
+                Ok(stream_event) => {
+                    if let Some(ref filter) = agent_filter {
+                        let event_agent = match &stream_event {
+                            swx_actors::streaming::StreamEvent::TextDelta { agent_id, .. } => agent_id,
+                            swx_actors::streaming::StreamEvent::ToolCall { agent_id, .. } => agent_id,
+                            swx_actors::streaming::StreamEvent::ToolResult { agent_id, .. } => agent_id,
+                            swx_actors::streaming::StreamEvent::TurnComplete { agent_id, .. } => agent_id,
+                            swx_actors::streaming::StreamEvent::RunComplete { agent_id, .. } => agent_id,
+                            swx_actors::streaming::StreamEvent::Error { agent_id, .. } => agent_id,
+                        };
+                        if event_agent != filter {
+                            continue;
+                        }
+                    }
+
+                    let event_type = match &stream_event {
+                        swx_actors::streaming::StreamEvent::TextDelta { .. } => "text_delta",
+                        swx_actors::streaming::StreamEvent::ToolCall { .. } => "tool_call",
+                        swx_actors::streaming::StreamEvent::ToolResult { .. } => "tool_result",
+                        swx_actors::streaming::StreamEvent::TurnComplete { .. } => "turn_complete",
+                        swx_actors::streaming::StreamEvent::RunComplete { .. } => "run_complete",
+                        swx_actors::streaming::StreamEvent::Error { .. } => "error",
+                    };
+
+                    if let Ok(json) = serde_json::to_string(&stream_event) {
+                        yield Ok(Event::default().event(event_type).data(json));
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    let msg = serde_json::json!({"warning": format!("lagged {n} events")});
+                    if let Ok(json) = serde_json::to_string(&msg) {
+                        yield Ok(Event::default().event("warning").data(json));
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    break;
+                }
+            }
+        }
+    };
+
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(std::time::Duration::from_secs(5))
+            .text("ping")
+    )
 }
 
 // ── WebSocket terminal endpoints ────────────────────────────────────

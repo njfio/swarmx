@@ -7,6 +7,7 @@ use swx_llm::provider::{ChatMessage, Role};
 use tracing::{info, warn};
 
 use crate::actor::Actor;
+use crate::streaming::StreamFanOut;
 use crate::tools::{build_assurance_tools, sandbox::Sandbox};
 use crate::tools::runner::AgentRunner;
 
@@ -15,6 +16,7 @@ use crate::tools::runner::AgentRunner;
 pub struct ReviewerAgent {
     state: AgentState,
     gateway: Arc<LlmGateway>,
+    stream_fanout: Option<StreamFanOut>,
 }
 
 impl ReviewerAgent {
@@ -22,7 +24,13 @@ impl ReviewerAgent {
         Self {
             state: AgentState::Idle,
             gateway,
+            stream_fanout: None,
         }
+    }
+
+    pub fn with_stream_fanout(mut self, fanout: StreamFanOut) -> Self {
+        self.stream_fanout = Some(fanout);
+        self
     }
 }
 
@@ -76,8 +84,11 @@ impl Actor for ReviewerAgent {
         let full_response = if let Some(ref wt) = worktree_path {
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
             let (tools, skills_tracker) = build_assurance_tools(sandbox);
-            let runner = AgentRunner::new(self.gateway.clone())
+            let mut runner = AgentRunner::new(self.gateway.clone())
                 .with_max_iterations(10);
+            if let Some(ref fanout) = self.stream_fanout {
+                runner.set_stream_fanout(fanout.clone());
+            }
             let result = runner.run(&self.id(), &task_id_str, system_prompt, &user_message, &tools, skills_tracker).await;
             result.summary
         } else {

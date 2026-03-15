@@ -7,6 +7,7 @@ use tracing::info;
 
 use crate::actor::Actor;
 use crate::agents::QueryContext;
+use crate::streaming::StreamFanOut;
 use crate::tools::{build_execution_tools, build_execution_tools_with_queries, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
@@ -44,6 +45,11 @@ impl FrontendAgent {
 
     pub fn with_query_context(mut self, ctx: QueryContext) -> Self {
         self.query_ctx = Some(ctx);
+        self
+    }
+
+    pub fn with_stream_fanout(mut self, fanout: StreamFanOut) -> Self {
+        self.runner.set_stream_fanout(fanout);
         self
     }
 }

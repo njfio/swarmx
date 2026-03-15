@@ -17,7 +17,7 @@ impl ClaudeProvider {
     pub fn new(api_key: String) -> Self {
         Self {
             client: Client::builder()
-                .timeout(Duration::from_secs(120))
+                .timeout(Duration::from_secs(300))
                 .build()
                 .expect("failed to build HTTP client"),
             api_key,
@@ -43,6 +43,7 @@ struct ClaudeRequest {
     messages: Vec<ClaudeMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ClaudeTool>,
+    stream: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -75,6 +76,8 @@ struct SystemBlock {
     cache_control: Option<CacheControl>,
 }
 
+// Non-streaming response types (kept for reference and tests)
+#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 struct ClaudeResponse {
     content: Vec<ContentBlock>,
@@ -82,6 +85,7 @@ struct ClaudeResponse {
     usage: Usage,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 enum ContentBlock {
@@ -91,9 +95,12 @@ enum ContentBlock {
     ToolUse { id: String, name: String, input: serde_json::Value },
 }
 
-#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, Default)]
 struct Usage {
+    #[serde(default)]
     input_tokens: u64,
+    #[serde(default)]
     output_tokens: u64,
     #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
@@ -197,9 +204,10 @@ impl LlmProvider for ClaudeProvider {
             system: system_blocks,
             messages: claude_messages,
             tools: claude_tools,
+            stream: true,
         };
 
-        debug!(model = %config.model, "calling Claude API");
+        debug!(model = %config.model, "calling Claude API (streaming)");
 
         let retry_config = RetryConfig {
             max_retries: 3,
@@ -209,7 +217,9 @@ impl LlmProvider for ClaudeProvider {
         };
 
         let request_json = serde_json::to_vec(&request)?;
-        let response: ClaudeResponse = with_retry(&retry_config, || {
+
+        // Get raw response for streaming — retry on 429/529
+        let response = with_retry(&retry_config, || {
             let body = request_json.clone();
             let client = self.client.clone();
             let api_key = self.api_key.clone();
@@ -240,38 +250,154 @@ impl LlmProvider for ClaudeProvider {
                     anyhow::bail!("Claude API error {}: {}", status, body);
                 }
 
-                resp.json::<ClaudeResponse>().await.map_err(Into::into)
+                Ok(resp)
             }
         }).await?;
 
-        let stop_reason = match response.stop_reason.as_str() {
-            "end_turn" => StopReason::EndTurn,
-            "tool_use" => StopReason::ToolUse,
-            "max_tokens" => StopReason::MaxTokens,
-            _ => StopReason::EndTurn,
-        };
-
-        let input_tokens = response.usage.input_tokens;
-        let output_tokens = response.usage.output_tokens;
-
-        if let Some(created) = response.usage.cache_creation_input_tokens {
-            debug!(cache_creation_tokens = created, "prompt cache: new cache entry created");
-        }
-        if let Some(read) = response.usage.cache_read_input_tokens {
-            debug!(cache_read_tokens = read, "prompt cache: cache hit");
-        }
-
+        // Parse SSE stream from response body
         let stream = async_stream::stream! {
-            for block in response.content {
-                match block {
-                    ContentBlock::Text { text } => {
-                        yield ChatEvent::TextDelta(text);
+            use futures::StreamExt;
+
+            let mut byte_stream = response.bytes_stream();
+            let mut buffer = String::new();
+            let mut input_tokens = 0u64;
+            let mut output_tokens = 0u64;
+            let mut stop_reason = StopReason::EndTurn;
+
+            // Accumulator for tool_use blocks being streamed
+            let mut current_tool_id = String::new();
+            let mut current_tool_name = String::new();
+            let mut current_tool_input_json = String::new();
+
+            while let Some(chunk_result) = byte_stream.next().await {
+                let chunk = match chunk_result {
+                    Ok(bytes) => match String::from_utf8(bytes.to_vec()) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    },
+                    Err(e) => {
+                        yield ChatEvent::Error(format!("stream read error: {}", e));
+                        break;
                     }
-                    ContentBlock::ToolUse { id, name, input } => {
-                        yield ChatEvent::ToolUse(ToolCall { id, name, input });
+                };
+
+                buffer.push_str(&chunk);
+
+                // Process complete SSE events (terminated by double newline)
+                while let Some(event_end) = buffer.find("\n\n") {
+                    let event_block = buffer[..event_end].to_string();
+                    buffer = buffer[event_end + 2..].to_string();
+
+                    // Parse SSE: extract event type and data
+                    let mut event_type = String::new();
+                    let mut data = String::new();
+
+                    for line in event_block.lines() {
+                        if let Some(et) = line.strip_prefix("event: ") {
+                            event_type = et.to_string();
+                        } else if let Some(d) = line.strip_prefix("data: ") {
+                            data = d.to_string();
+                        }
+                    }
+
+                    if data.is_empty() {
+                        continue;
+                    }
+
+                    let parsed: serde_json::Value = match serde_json::from_str(&data) {
+                        Ok(v) => v,
+                        Err(_) => continue,
+                    };
+
+                    match event_type.as_str() {
+                        "message_start" => {
+                            // Extract usage from message_start.message.usage
+                            if let Some(usage) = parsed.get("message").and_then(|m| m.get("usage")) {
+                                input_tokens = usage.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                                if let Some(created) = usage.get("cache_creation_input_tokens").and_then(|v| v.as_u64()) {
+                                    debug!(cache_creation_tokens = created, "prompt cache: new cache entry created");
+                                }
+                                if let Some(read) = usage.get("cache_read_input_tokens").and_then(|v| v.as_u64()) {
+                                    debug!(cache_read_tokens = read, "prompt cache: cache hit");
+                                }
+                            }
+                        }
+                        "content_block_start" => {
+                            // content_block_start can start a text or tool_use block
+                            if let Some(cb) = parsed.get("content_block") {
+                                let block_type = cb.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                                if block_type == "tool_use" {
+                                    current_tool_id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    current_tool_name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    current_tool_input_json.clear();
+                                }
+                            }
+                        }
+                        "content_block_delta" => {
+                            if let Some(delta) = parsed.get("delta") {
+                                let delta_type = delta.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                                match delta_type {
+                                    "text_delta" => {
+                                        if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
+                                            yield ChatEvent::TextDelta(text.to_string());
+                                        }
+                                    }
+                                    "input_json_delta" => {
+                                        if let Some(partial) = delta.get("partial_json").and_then(|v| v.as_str()) {
+                                            current_tool_input_json.push_str(partial);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        "content_block_stop" => {
+                            // If we were accumulating a tool_use, emit it
+                            if !current_tool_id.is_empty() {
+                                let input: serde_json::Value = serde_json::from_str(&current_tool_input_json)
+                                    .unwrap_or(serde_json::Value::Object(Default::default()));
+                                yield ChatEvent::ToolUse(ToolCall {
+                                    id: std::mem::take(&mut current_tool_id),
+                                    name: std::mem::take(&mut current_tool_name),
+                                    input,
+                                });
+                                current_tool_input_json.clear();
+                            }
+                        }
+                        "message_delta" => {
+                            // Extract stop_reason and output token usage
+                            if let Some(delta) = parsed.get("delta") {
+                                if let Some(sr) = delta.get("stop_reason").and_then(|v| v.as_str()) {
+                                    stop_reason = match sr {
+                                        "end_turn" => StopReason::EndTurn,
+                                        "tool_use" => StopReason::ToolUse,
+                                        "max_tokens" => StopReason::MaxTokens,
+                                        _ => StopReason::EndTurn,
+                                    };
+                                }
+                            }
+                            if let Some(usage) = parsed.get("usage") {
+                                output_tokens = usage.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(output_tokens);
+                            }
+                        }
+                        "message_stop" => {
+                            // Stream is done
+                        }
+                        "error" => {
+                            let err_msg = parsed.get("error")
+                                .and_then(|e| e.get("message"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("unknown streaming error");
+                            yield ChatEvent::Error(err_msg.to_string());
+                        }
+                        "ping" => {
+                            // Keep-alive, ignore
+                        }
+                        _ => {}
                     }
                 }
             }
+
             yield ChatEvent::Done {
                 stop_reason,
                 input_tokens,
@@ -463,5 +589,20 @@ mod tests {
         assert_eq!(blocks[0]["tool_use_id"], "tc_1");
         assert_eq!(blocks[0]["content"], "file contents here");
         assert_eq!(blocks[0]["is_error"], false);
+    }
+
+    #[test]
+    fn request_includes_stream_flag() {
+        let request = ClaudeRequest {
+            model: "claude-sonnet-4-20250514".into(),
+            max_tokens: 4096,
+            temperature: None,
+            system: None,
+            messages: vec![],
+            tools: vec![],
+            stream: true,
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["stream"], true);
     }
 }

@@ -967,8 +967,8 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    // Load ConductorConfig and EvolutionConfig from .swx/project.toml (or defaults)
-    let (conductor_config, evolution_config) = match std::fs::read_to_string(".swx/project.toml") {
+    // Load ConductorConfig, EvolutionConfig, and GitHubConfig from .swx/project.toml (or defaults)
+    let (conductor_config, evolution_config, github_config) = match std::fs::read_to_string(".swx/project.toml") {
         Ok(contents) => {
             match toml::from_str::<ProjectFile>(&contents) {
                 Ok(pf) => {
@@ -978,17 +978,17 @@ async fn main() -> anyhow::Result<()> {
                         scaffold_interval = pf.evolution.scaffold_evolution_interval,
                         "loaded project config"
                     );
-                    (pf.conductor, pf.evolution)
+                    (pf.conductor, pf.evolution, pf.github)
                 }
                 Err(e) => {
                     info!(error = %e, "failed to parse project.toml, using defaults");
-                    (ConductorConfig::default(), swx_core::config::EvolutionConfig::default())
+                    (ConductorConfig::default(), swx_core::config::EvolutionConfig::default(), swx_core::config::GitHubConfig::default())
                 }
             }
         }
         Err(_) => {
             info!("no .swx/project.toml found, using default config");
-            (ConductorConfig::default(), swx_core::config::EvolutionConfig::default())
+            (ConductorConfig::default(), swx_core::config::EvolutionConfig::default(), swx_core::config::GitHubConfig::default())
         }
     };
 
@@ -1056,6 +1056,7 @@ async fn main() -> anyhow::Result<()> {
         conductor_config,
     );
     conductor.set_task_budget_default(task_budget_default);
+    conductor.set_github_config(github_config);
 
     // Pass library config to conductor (for periodic curation triggers)
     {
@@ -1106,12 +1107,15 @@ async fn main() -> anyhow::Result<()> {
         pending_queries,
     };
 
-    // Spawn all agents — execution agents get QueryContext for peer queries
-    let backend = BackendAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
-    let frontend = FrontendAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
-    let api = ApiAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
-    let data = DataAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
-    let reviewer = ReviewerAgent::new(gateway.clone());
+    // Stream fan-out for live LLM events — shared across all agents and HTTP/WS endpoints
+    let stream_fanout = swx_actors::streaming::StreamFanOut::default();
+
+    // Spawn all agents — execution agents get QueryContext and StreamFanOut
+    let backend = BackendAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let frontend = FrontendAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let api = ApiAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let data = DataAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let reviewer = ReviewerAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
     let resolver = ResolverAgent::new(gateway.clone());
 
     conductor.register_agent(mailbox::spawn(Box::new(backend), outbox_tx.clone()));
@@ -1122,17 +1126,17 @@ async fn main() -> anyhow::Result<()> {
     conductor.register_agent(mailbox::spawn(Box::new(resolver), outbox_tx.clone()));
 
     // Execution agents
-    let infra = InfraAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
-    let integrator = IntegratorAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let infra = InfraAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let integrator = IntegratorAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
     conductor.register_agent(mailbox::spawn(Box::new(infra), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(integrator), outbox_tx.clone()));
 
     // Specialist agents
-    let refactor = RefactorAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
-    let debug_ag = DebugAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
-    let migrate = MigrateAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
-    let a11y = A11yAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
-    let i18n = I18nAgent::new(gateway.clone()).with_query_context(query_ctx.clone());
+    let refactor = RefactorAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let debug_ag = DebugAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let migrate = MigrateAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let a11y = A11yAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let i18n = I18nAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
     conductor.register_agent(mailbox::spawn(Box::new(refactor), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(debug_ag), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(migrate), outbox_tx.clone()));
@@ -1140,18 +1144,18 @@ async fn main() -> anyhow::Result<()> {
     conductor.register_agent(mailbox::spawn(Box::new(i18n), outbox_tx.clone()));
 
     // Planning agents
-    let spec_agent = SpecAgent::new(gateway.clone());
-    let architect = ArchitectAgent::new(gateway.clone());
-    let planner = PlannerAgent::new(gateway.clone());
+    let spec_agent = SpecAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
+    let architect = ArchitectAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
+    let planner = PlannerAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
     conductor.register_agent(mailbox::spawn(Box::new(spec_agent), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(architect), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(planner), outbox_tx.clone()));
 
     // Assurance agents
-    let tester = TesterAgent::new(gateway.clone());
-    let security = SecurityAgent::new(gateway.clone());
-    let perf = PerfAgent::new(gateway.clone());
-    let docs = DocsAgent::new(gateway.clone());
+    let tester = TesterAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
+    let security = SecurityAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
+    let perf = PerfAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
+    let docs = DocsAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
     conductor.register_agent(mailbox::spawn(Box::new(tester), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(security), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(perf), outbox_tx.clone()));
@@ -1202,16 +1206,37 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => warn!(error = %e, "failed to create ScaffoldEvolver — scaffold evolution disabled"),
     }
 
-    // ConsolidationAgent: requires MemoryStore with embedding provider
+    // Memory subsystem: shared config for MemoryStore instances
+    let memory_db_path = std::path::PathBuf::from(
+        std::env::var("SWX_MEMORY_DB").unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            format!("{}/.swx/memory_vectors", home)
+        }),
+    );
+
+    // Wire MemoryStore into Conductor for context injection (Phase 9)
     {
         let embedder: std::sync::Arc<dyn swx_index::embed::EmbeddingProvider> =
             std::sync::Arc::new(swx_index::embed::MockProvider::new(128));
-        let memory_db_path = std::path::PathBuf::from(
-            std::env::var("SWX_MEMORY_DB").unwrap_or_else(|_| {
-                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-                format!("{}/.swx/memory_vectors", home)
-            }),
-        );
+        match swx_memory::MemoryStore::new(
+            shared_store.clone(),
+            embedder,
+            &memory_db_path,
+            global_skills_path,
+            if project_skills_path.exists() { Some(project_skills_path) } else { None },
+        ).await {
+            Ok(memory_store) => {
+                conductor.set_memory_store(memory_store);
+                info!("MemoryStore wired into Conductor for context injection");
+            }
+            Err(e) => warn!(error = %e, "failed to create MemoryStore for Conductor — memory context disabled"),
+        }
+    }
+
+    // ConsolidationAgent: requires its own MemoryStore with embedding provider
+    {
+        let embedder: std::sync::Arc<dyn swx_index::embed::EmbeddingProvider> =
+            std::sync::Arc::new(swx_index::embed::MockProvider::new(128));
         let export_path = std::path::PathBuf::from(".swx/patterns");
         match swx_memory::MemoryStore::new(
             shared_store.clone(),
@@ -1355,10 +1380,7 @@ async fn main() -> anyhow::Result<()> {
 
     let start_time = Instant::now();
 
-    // Stream fan-out for WebSocket terminal
-    let stream_fanout = swx_actors::streaming::StreamFanOut::default();
-
-    // Shared state for HTTP API
+    // Shared state for HTTP API (stream_fanout created earlier, shared with agents)
     let app_state = Arc::new(http::AppState {
         conductor_tx: conductor_tx.clone(),
         event_tx: event_tx.clone(),
