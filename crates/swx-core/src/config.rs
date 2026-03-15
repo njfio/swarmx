@@ -11,6 +11,8 @@ pub struct Config {
     pub evolution: EvolutionConfig,
     #[serde(default)]
     pub indexer: IndexerConfig,
+    #[serde(default)]
+    pub library: LibraryConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,6 +118,45 @@ fn default_evolution_interval() -> u32 { 3 }
 fn default_scaffold_evolution_interval() -> u32 { 5 }
 fn default_consolidation_interval() -> u32 { 5 }
 fn default_archive_after_days() -> u32 { 30 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_promotion_interval")]
+    pub promotion_interval: u32,
+    #[serde(default = "default_min_evidence_score")]
+    pub min_evidence_score: f64,
+    #[serde(default = "default_min_generalizability")]
+    pub min_generalizability: f64,
+    #[serde(default = "default_min_projects_for_promotion")]
+    pub min_projects_for_promotion: u32,
+    #[serde(default = "default_principle_distill_threshold")]
+    pub principle_distill_threshold: u32,
+    #[serde(default = "default_merge_similarity_threshold")]
+    pub merge_similarity_threshold: f64,
+}
+
+fn default_promotion_interval() -> u32 { 10 }
+fn default_min_evidence_score() -> f64 { 0.10 }
+fn default_min_generalizability() -> f64 { 0.6 }
+fn default_min_projects_for_promotion() -> u32 { 2 }
+fn default_principle_distill_threshold() -> u32 { 3 }
+fn default_merge_similarity_threshold() -> f64 { 0.80 }
+
+impl Default for LibraryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_true(),
+            promotion_interval: default_promotion_interval(),
+            min_evidence_score: default_min_evidence_score(),
+            min_generalizability: default_min_generalizability(),
+            min_projects_for_promotion: default_min_projects_for_promotion(),
+            principle_distill_threshold: default_principle_distill_threshold(),
+            merge_similarity_threshold: default_merge_similarity_threshold(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexerConfig {
@@ -443,6 +484,36 @@ rollback_threshold = 0.2
         assert!(!project.github.issues);
         assert_eq!(project.github.base_branch, "develop");
         assert_eq!(project.github.token_env, "GITHUB_TOKEN");
+    }
+
+    #[test]
+    fn test_library_config_defaults() {
+        let config = LibraryConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.promotion_interval, 10);
+        assert!((config.min_evidence_score - 0.10).abs() < f64::EPSILON);
+        assert!((config.min_generalizability - 0.6).abs() < f64::EPSILON);
+        assert_eq!(config.min_projects_for_promotion, 2);
+        assert_eq!(config.principle_distill_threshold, 3);
+        assert!((config.merge_similarity_threshold - 0.80).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_library_config_in_config() {
+        let toml = r#"
+[daemon]
+[llm]
+default_provider = "claude"
+default_model = "claude-opus-4-6"
+[sandbox]
+[evolution]
+[library]
+enabled = false
+promotion_interval = 20
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert!(!config.library.enabled);
+        assert_eq!(config.library.promotion_interval, 20);
     }
 
     #[test]
