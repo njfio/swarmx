@@ -3463,6 +3463,8 @@ mod tests {
                 post_score: None,
                 created_at: "2026-03-11T00:00:00Z".into(),
                 applied_at: None,
+                project_id: None,
+                project_specific: false,
             }).unwrap();
         }
 
@@ -3530,6 +3532,8 @@ mod tests {
                 post_score: None,
                 created_at: "2026-03-11T00:00:00Z".into(),
                 applied_at: None,
+                project_id: None,
+                project_specific: false,
             }).unwrap();
         }
 
@@ -3596,6 +3600,8 @@ mod tests {
                 post_score: None,
                 created_at: "2026-03-11T00:00:00Z".into(),
                 applied_at: Some("2026-03-11T01:00:00Z".into()),
+                project_id: None,
+                project_specific: false,
             }).unwrap();
         }
 

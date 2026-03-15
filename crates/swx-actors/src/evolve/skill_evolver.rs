@@ -258,6 +258,8 @@ impl Actor for SkillEvolver {
                 post_score: None,
                 created_at: now.to_rfc3339(),
                 applied_at,
+                project_id: None,
+                project_specific: false,
             };
 
             let store = self.store.lock().await;
