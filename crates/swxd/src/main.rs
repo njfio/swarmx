@@ -1252,10 +1252,14 @@ async fn main() -> anyhow::Result<()> {
         AgentId::Docs,
         // Delivery
         AgentId::Merger,
+        AgentId::Resolver,
         // Evolution
         AgentId::Reflection,
         AgentId::SkillEvolver,
         AgentId::ScaffoldEvolver,
+        AgentId::MemoryConsolidator,
+        AgentId::SolutionTree,
+        AgentId::Summarizer,
     ]);
 
     // Crash recovery: re-dispatch in-flight tasks from previous run.
