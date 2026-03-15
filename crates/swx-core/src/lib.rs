@@ -32,6 +32,7 @@ pub mod artifact;
 pub mod config;
 pub mod gate;
 pub mod evolution;
+pub mod library;
 pub mod skill;
 pub mod ownership;
 pub mod evolution_applicator;
