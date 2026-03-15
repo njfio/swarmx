@@ -66,6 +66,12 @@ pub struct Conductor {
     tasks_since_scaffold_evolution: u32,
     /// Counter for tasks since last consolidation trigger.
     tasks_since_consolidation: u32,
+    /// Counter for tasks since last library curation trigger.
+    tasks_since_library_curation: u32,
+    /// Cached active principles text (refreshed on LibraryCurateComplete).
+    cached_principles: Option<String>,
+    /// Library configuration (for curation interval and thresholds).
+    library_config: Option<swx_core::config::LibraryConfig>,
     /// Evolution config (for interval).
     evolution_config: EvolutionConfig,
     /// Tasks currently in planning phase, with accumulated context.
@@ -123,6 +129,9 @@ impl Conductor {
             tasks_since_evolution: 0,
             tasks_since_scaffold_evolution: 0,
             tasks_since_consolidation: 0,
+            tasks_since_library_curation: 0,
+            cached_principles: None,
+            library_config: None,
             evolution_config: EvolutionConfig::default(),
             planning_state: HashMap::new(),
             assurance_state: HashMap::new(),
@@ -136,6 +145,10 @@ impl Conductor {
             task_tools_used: HashMap::new(),
             task_skills_invoked: HashMap::new(),
         }
+    }
+
+    pub fn set_library_config(&mut self, config: swx_core::config::LibraryConfig) {
+        self.library_config = Some(config);
     }
 
     /// Set the shared pending-query registry. Agents and the Conductor share this map
@@ -224,12 +237,40 @@ impl Conductor {
 
     /// Load evolved scaffold prompts for an agent from `.swx/scaffolds/`.
     /// Checks for both `@agent_name` and `base_prompt` files.
-    fn load_scaffold_context(&self, agent: AgentId) -> String {
-        let Some(ref root) = self.scaffolds_root else {
-            return String::new();
-        };
-
+    /// Also injects active library principles (cached, refreshed when invalidated).
+    fn load_scaffold_context(&mut self, agent: AgentId) -> String {
         let mut parts = Vec::new();
+
+        // Load active principles from library (cached, refreshed when invalidated)
+        if self.cached_principles.is_none() {
+            if let Ok(store) = self.store.try_lock() {
+                match store.list_active_principles() {
+                    Ok(principles) if !principles.is_empty() => {
+                        let text = principles.iter().enumerate()
+                            .map(|(i, p)| format!("{}. {} — {}", i + 1, p.title, p.body))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.cached_principles = Some(text);
+                    }
+                    _ => {
+                        self.cached_principles = Some(String::new());
+                    }
+                }
+            }
+        }
+
+        if let Some(ref principles) = self.cached_principles {
+            if !principles.is_empty() {
+                parts.push(format!("[Universal Principles]\n{}", principles));
+            }
+        }
+
+        let Some(ref root) = self.scaffolds_root else {
+            if parts.is_empty() {
+                return String::new();
+            }
+            return format!("\n[Evolved Instructions]\n{}\n", parts.join("\n"));
+        };
 
         // Load base prompt (applies to all agents)
         let base_path = root.join("base_prompt");
@@ -408,6 +449,26 @@ impl Conductor {
                             archived = episodes_archived,
                             "consolidation complete"
                         );
+                    }
+                }
+                MessageKind::LibraryCurateRequest => {
+                    warn!("unexpected LibraryCurateRequest received by conductor");
+                }
+                MessageKind::LibraryCurateComplete => {
+                    if let MessagePayload::LibraryCurateComplete { promoted, adopted, principles_created, conflicts_resolved } = &msg.payload {
+                        tracing::info!(
+                            promoted, adopted, principles_created, conflicts_resolved,
+                            "library curation complete"
+                        );
+                        if *principles_created > 0 {
+                            self.cached_principles = None; // Force refresh on next load_scaffold_context
+                        }
+                        self.emit_state_change(
+                            msg.task_ref.clone(),
+                            Some(AgentId::LibraryCurator),
+                            "library_curation_complete",
+                            Some(format!("promoted={promoted} adopted={adopted} principles={principles_created} conflicts={conflicts_resolved}")),
+                        ).await;
                     }
                 }
                 MessageKind::TreeSearchRequest => {
@@ -990,6 +1051,17 @@ impl Conductor {
                 self.tasks_since_consolidation = 0;
                 self.send_consolidate_request(&task).await;
             }
+
+                // Library curation trigger
+                self.tasks_since_library_curation += 1;
+                if let Some(ref library_config) = self.library_config {
+                    if library_config.enabled
+                        && self.tasks_since_library_curation >= library_config.promotion_interval
+                    {
+                        self.tasks_since_library_curation = 0;
+                        self.send_library_curate_request(&task);
+                    }
+                }
 
             // Early bail on budget exhaustion — retrying with the same budget is pointless.
             // Read summary from msg.payload (not handoff_summaries, which is only
@@ -1710,6 +1782,17 @@ impl Conductor {
             self.send_consolidate_request(task).await;
         }
 
+        // Library curation trigger
+        self.tasks_since_library_curation += 1;
+        if let Some(ref library_config) = self.library_config {
+            if library_config.enabled
+                && self.tasks_since_library_curation >= library_config.promotion_interval
+            {
+                self.tasks_since_library_curation = 0;
+                self.send_library_curate_request(task);
+            }
+        }
+
         // Monitor applied evolutions for auto-rollback (success path)
         self.monitor_evolutions(true).await;
     }
@@ -1933,6 +2016,17 @@ impl Conductor {
             self.send_consolidate_request(&task).await;
         }
 
+        // Library curation trigger
+        self.tasks_since_library_curation += 1;
+        if let Some(ref library_config) = self.library_config {
+            if library_config.enabled
+                && self.tasks_since_library_curation >= library_config.promotion_interval
+            {
+                self.tasks_since_library_curation = 0;
+                self.send_library_curate_request(&task);
+            }
+        }
+
         // Re-send TaskAssign to original agent with feedback context + memory
         if let Some(agent) = task.agent {
             use crate::context_builder::ContextBuilder;
@@ -2071,6 +2165,17 @@ impl Conductor {
         if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
             self.tasks_since_consolidation = 0;
             self.send_consolidate_request(&task).await;
+        }
+
+        // Library curation trigger
+        self.tasks_since_library_curation += 1;
+        if let Some(ref library_config) = self.library_config {
+            if library_config.enabled
+                && self.tasks_since_library_curation >= library_config.promotion_interval
+            {
+                self.tasks_since_library_curation = 0;
+                self.send_library_curate_request(&task);
+            }
         }
 
         // Monitor applied evolutions for auto-rollback (failure path)
@@ -2486,6 +2591,27 @@ impl Conductor {
             },
         );
         let _ = self.event_tx.send(msg.clone());
+        self.route_to_agent_nonblocking(&msg);
+    }
+
+    /// Send a fire-and-forget LibraryCurateRequest to the LibraryCurator (if registered).
+    fn send_library_curate_request(&mut self, task: &Task) {
+        if !self.agents.contains_key(&AgentId::LibraryCurator) {
+            return;
+        }
+
+        let project_id = task.project.to_string();
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::LibraryCurator,
+            MessageKind::LibraryCurateRequest,
+            task.id.clone(),
+            MessagePayload::LibraryCurateRequest {
+                trigger: "periodic".into(),
+                project_id,
+            },
+        );
+
         self.route_to_agent_nonblocking(&msg);
     }
 
