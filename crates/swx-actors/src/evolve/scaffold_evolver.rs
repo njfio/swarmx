@@ -99,15 +99,8 @@ impl Actor for ScaffoldEvolver {
             return Ok(vec![complete_message(task_id, 0, 0)]);
         }
 
-        // 2. Check if >= 3 systemic failures total
-        if failure_episodes.len() < 3 {
-            tracing::info!(
-                count = failure_episodes.len(),
-                "fewer than 3 systemic failures, skipping"
-            );
-            self.state = AgentState::Idle;
-            return Ok(vec![complete_message(task_id, 0, 0)]);
-        }
+        // 2. Proceed with any systemic failures (threshold removed — the periodic
+        //    trigger interval already gates how often we run)
 
         // 3. Classify the pattern to determine scaffold target.
         // NOTE: The spec describes grouping failures by pattern type and processing each group

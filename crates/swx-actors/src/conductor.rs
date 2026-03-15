@@ -2250,6 +2250,8 @@ impl Conductor {
             return;
         }
 
+        self.emit_state_change(task.id, Some(AgentId::SkillEvolver), "skill_evolve_triggered",
+            Some(format!("periodic trigger after {} tasks", self.evolution_config.evolution_interval))).await;
         let msg = Message::new(
             AgentId::Conductor,
             AgentId::SkillEvolver,
@@ -2271,6 +2273,8 @@ impl Conductor {
             return;
         }
 
+        self.emit_state_change(task.id, Some(AgentId::MemoryConsolidator), "consolidation_triggered",
+            Some(format!("periodic trigger after {} tasks", self.evolution_config.consolidation_interval))).await;
         let msg = Message::new(
             AgentId::Conductor,
             AgentId::MemoryConsolidator,
@@ -2376,6 +2380,8 @@ impl Conductor {
             return;
         }
 
+        self.emit_state_change(task.id, Some(AgentId::ScaffoldEvolver), "scaffold_evolve_triggered",
+            Some(format!("periodic trigger after {} tasks", self.evolution_config.scaffold_evolution_interval))).await;
         let msg = Message::new(
             AgentId::Conductor,
             AgentId::ScaffoldEvolver,
