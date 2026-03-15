@@ -1057,6 +1057,22 @@ async fn main() -> anyhow::Result<()> {
     );
     conductor.set_task_budget_default(task_budget_default);
 
+    // Pass library config to conductor (for periodic curation triggers)
+    {
+        let library_config = std::fs::read_to_string(".swx/project.toml")
+            .ok()
+            .and_then(|s| {
+                #[derive(serde::Deserialize)]
+                struct PartialProjectFile {
+                    #[serde(default)]
+                    library: swx_core::config::LibraryConfig,
+                }
+                toml::from_str::<PartialProjectFile>(&s).ok().map(|pf| pf.library)
+            })
+            .unwrap_or_default();
+        conductor.set_library_config(library_config);
+    }
+
     // Per-task project roots shared between HTTP/gRPC handlers and Conductor.
     // Handlers populate this map when tasks specify a project_path;
     // the Conductor reads from it when creating worktrees.
@@ -1218,6 +1234,45 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // LibraryCurator
+    {
+        let library_path = std::path::PathBuf::from(
+            std::env::var("SWX_LIBRARY_PATH").unwrap_or_else(|_| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                format!("{}/.swx/library", home)
+            }),
+        );
+        let library_config = std::fs::read_to_string(".swx/project.toml")
+            .ok()
+            .and_then(|s| {
+                #[derive(serde::Deserialize)]
+                struct PartialProjectFile {
+                    #[serde(default)]
+                    library: swx_core::config::LibraryConfig,
+                }
+                toml::from_str::<PartialProjectFile>(&s).ok().map(|pf| pf.library)
+            })
+            .unwrap_or_default();
+        if library_config.enabled {
+            match swx_actors::evolve::LibraryCurator::new(
+                gateway.clone(),
+                shared_store.clone(),
+                library_path,
+                library_config.clone(),
+            ) {
+                Ok(curator) => {
+                    conductor.register_agent(mailbox::spawn(Box::new(curator), outbox_tx.clone()));
+                    info!("LibraryCurator registered");
+                }
+                Err(e) => {
+                    warn!("failed to create LibraryCurator: {e}");
+                }
+            }
+        } else {
+            info!("LibraryCurator disabled by config");
+        }
+    }
+
     // Wire evolution paths into conductor for apply/rollback operations
     conductor.set_skills_root(global_skills_path.to_path_buf());
     conductor.set_scaffolds_root(scaffolds_path.clone());
@@ -1259,6 +1314,7 @@ async fn main() -> anyhow::Result<()> {
         AgentId::ScaffoldEvolver,
         AgentId::MemoryConsolidator,
         AgentId::SolutionTree,
+        AgentId::LibraryCurator,
         AgentId::Summarizer,
     ]);
 

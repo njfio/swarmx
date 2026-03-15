@@ -3,6 +3,7 @@ pub mod daemon;
 pub mod evolve;
 pub mod gate;
 pub mod intervene;
+pub mod library;
 pub mod memory;
 pub mod project;
 pub mod review;

@@ -1,4 +1,5 @@
 pub mod db;
+pub mod migrations;
 pub mod tasks;
 pub mod messages;
 pub mod events;
@@ -8,3 +9,4 @@ pub mod evolutions;
 pub mod tree_nodes;
 pub mod projects;
 pub mod artifacts;
+pub mod library;

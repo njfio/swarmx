@@ -74,6 +74,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Evolutions
         .route("/api/evolutions", get(list_evolutions))
         .route("/api/evolutions/{id}/approve", post(approve_evolution))
+        // Library
+        .route("/api/library", get(list_library))
+        .route("/api/library/stats", get(library_stats))
+        .route("/api/library/principles", get(list_principles))
+        .route("/api/library/adoptions/{project}", get(list_adoptions))
+        .route("/api/library/{id}", get(show_library_entry))
+        .route("/api/library/{id}/retire", post(retire_library_entry))
+        .route("/api/library/{id}/promote", post(promote_library_entry))
+        .route("/api/library/{id}/reject", post(reject_library_entry))
         // SSE
         .route("/api/events", get(sse_events))
         .route("/api/events/history", get(events_history))
@@ -1591,4 +1600,207 @@ async fn prometheus_metrics(
         [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
         out,
     )
+}
+
+// ── Library endpoints ────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct ListLibraryQuery {
+    kind: Option<String>,
+    status: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_library(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ListLibraryQuery>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let limit = params.limit.unwrap_or(50);
+    let store = state.store.lock().await;
+
+    let mut rows = match params.status.as_deref().filter(|s| !s.is_empty()) {
+        Some(status) => store
+            .list_library_entries_by_status(status, limit)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?,
+        None => store
+            .list_all_library_entries(limit)
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?,
+    };
+
+    if let Some(kind) = params.kind.as_deref().filter(|s| !s.is_empty()) {
+        rows.retain(|r| r.kind == kind);
+    }
+
+    let json: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id,
+                "kind": r.kind,
+                "target": r.target,
+                "context_tags": r.context_tags,
+                "content_hash": r.content_hash,
+                "source_project_id": r.source_project_id,
+                "source_evolution_ids": r.source_evolution_ids,
+                "evidence_score": r.evidence_score,
+                "generalizability_score": r.generalizability_score,
+                "adoption_count": r.adoption_count,
+                "status": r.status,
+                "promoted_at": r.promoted_at,
+                "created_at": r.created_at,
+            })
+        })
+        .collect();
+
+    Ok(Json(json))
+}
+
+async fn show_library_entry(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let store = state.store.lock().await;
+    let row = store
+        .get_library_entry(&id)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?
+        .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
+
+    Ok(Json(serde_json::json!({
+        "id": row.id,
+        "kind": row.kind,
+        "target": row.target,
+        "context_tags": row.context_tags,
+        "content_hash": row.content_hash,
+        "source_project_id": row.source_project_id,
+        "source_evolution_ids": row.source_evolution_ids,
+        "evidence_score": row.evidence_score,
+        "generalizability_score": row.generalizability_score,
+        "adoption_count": row.adoption_count,
+        "status": row.status,
+        "promoted_at": row.promoted_at,
+        "created_at": row.created_at,
+    })))
+}
+
+async fn library_stats(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<swx_store::library::LibraryStats>, ApiError> {
+    let store = state.store.lock().await;
+    let stats = store
+        .library_stats()
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    Ok(Json(stats))
+}
+
+async fn list_principles(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let store = state.store.lock().await;
+    let rows = store
+        .list_active_principles()
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let json: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id,
+                "title": r.title,
+                "body": r.body,
+                "source_entry_ids": r.source_entry_ids,
+                "confidence": r.confidence,
+                "status": r.status,
+                "created_at": r.created_at,
+                "updated_at": r.updated_at,
+            })
+        })
+        .collect();
+
+    Ok(Json(json))
+}
+
+async fn list_adoptions(
+    State(state): State<Arc<AppState>>,
+    Path(project): Path<String>,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let store = state.store.lock().await;
+    let rows = store
+        .list_adoptions_for_project(&project)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let json: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id,
+                "library_entry_id": r.library_entry_id,
+                "project_id": r.project_id,
+                "applied_at": r.applied_at,
+                "local_evolution_id": r.local_evolution_id,
+            })
+        })
+        .collect();
+
+    Ok(Json(json))
+}
+
+async fn retire_library_entry(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AckJson>, ApiError> {
+    let store = state.store.lock().await;
+    store
+        .get_library_entry(&id)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?
+        .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
+
+    store
+        .update_library_entry_status(&id, "retired", None)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("library entry {id} retired"),
+    }))
+}
+
+async fn promote_library_entry(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AckJson>, ApiError> {
+    let store = state.store.lock().await;
+    store
+        .get_library_entry(&id)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?
+        .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
+
+    let promoted_at = chrono::Utc::now().to_rfc3339();
+    store
+        .update_library_entry_status(&id, "promoted", Some(&promoted_at))
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("library entry {id} promoted"),
+    }))
+}
+
+async fn reject_library_entry(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AckJson>, ApiError> {
+    let store = state.store.lock().await;
+    store
+        .get_library_entry(&id)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?
+        .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
+
+    store
+        .update_library_entry_status(&id, "rejected", None)
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("library entry {id} rejected"),
+    }))
 }

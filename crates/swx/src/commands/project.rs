@@ -56,6 +56,9 @@ max_amend_attempts = 3
     let created_at = chrono::Utc::now().to_rfc3339();
     register_project(&id, &name, &project_path.to_string_lossy(), &created_at)?;
 
+    // Seed from global library
+    seed_from_library(&swx_dir, &id, &languages);
+
     let result = InitResult {
         id: &id,
         name: &name,
@@ -271,6 +274,102 @@ struct AddRepoResult<'a> {
 struct AckResult<'a> {
     success: bool,
     message: &'a str,
+}
+
+fn seed_from_library(swx_dir: &std::path::Path, project_id: &str, languages: &[String]) {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let db_path = format!("{}/.swx/swx.db", home);
+
+    // Open global store (read-only seeding)
+    let store = match swx_store::db::Store::open(std::path::Path::new(&db_path)) {
+        Ok(s) => s,
+        Err(_) => return, // No global DB yet
+    };
+
+    // Query promoted entries
+    let entries = store.list_library_entries_by_status("promoted", 1000).unwrap_or_default();
+    if entries.is_empty() {
+        return;
+    }
+
+    let library_path = std::path::PathBuf::from(format!("{}/.swx/library", home));
+    if !library_path.exists() {
+        return;
+    }
+
+    let mut count = 0;
+
+    for entry in &entries {
+        // Filter by context relevance
+        if !languages.is_empty() {
+            if let Ok(tags) = serde_json::from_str::<serde_json::Value>(&entry.context_tags) {
+                if let Some(entry_langs) = tags.get("languages").and_then(|l| l.as_array()) {
+                    let entry_lang_strs: Vec<String> = entry_langs.iter()
+                        .filter_map(|v| v.as_str().map(String::from)).collect();
+                    if !entry_lang_strs.is_empty()
+                        && !entry_lang_strs.iter().any(|l| languages.contains(l))
+                    {
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Read content from the entry artifact in library
+        let entry_path = library_path.join("entries").join(&entry.id).join("entry.json");
+        let content = match std::fs::read_to_string(&entry_path) {
+            Ok(c) => {
+                match serde_json::from_str::<serde_json::Value>(&c) {
+                    Ok(v) => v.get("diff").and_then(|d| d.as_str()).unwrap_or("").to_string(),
+                    Err(_) => continue,
+                }
+            }
+            Err(_) => continue,
+        };
+
+        if content.is_empty() {
+            continue;
+        }
+
+        // Apply based on kind
+        let applied = match entry.kind.as_str() {
+            "scaffold" => {
+                let dst_dir = swx_dir.join("scaffolds");
+                let _ = std::fs::create_dir_all(&dst_dir);
+                let dst = dst_dir.join(&entry.target);
+                if !dst.exists() {
+                    std::fs::write(&dst, &content).is_ok()
+                } else { false }
+            }
+            "pattern" => {
+                let dst_dir = swx_dir.join("patterns");
+                let _ = std::fs::create_dir_all(&dst_dir);
+                let dst = dst_dir.join(format!("{}.md", entry.id));
+                if !dst.exists() {
+                    std::fs::write(&dst, &content).is_ok()
+                } else { false }
+            }
+            _ => false,
+        };
+
+        if applied {
+            // Record adoption in global DB
+            let now = chrono::Utc::now().to_rfc3339();
+            let adoption = swx_store::library::LibraryAdoptionRow {
+                id: ulid::Ulid::new().to_string(),
+                library_entry_id: entry.id.clone(),
+                project_id: project_id.into(),
+                applied_at: now,
+                local_evolution_id: None,
+            };
+            let _ = store.insert_library_adoption(&adoption);
+            count += 1;
+        }
+    }
+
+    if count > 0 {
+        println!("  Bootstrapped {} evolutions from global library", count);
+    }
 }
 
 #[cfg(test)]

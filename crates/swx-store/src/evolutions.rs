@@ -16,6 +16,8 @@ pub struct EvolutionRow {
     pub post_score: Option<f64>,
     pub created_at: String,      // RFC 3339
     pub applied_at: Option<String>,
+    pub project_id: Option<String>,
+    pub project_specific: bool,
 }
 
 impl Store {
@@ -23,8 +25,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO evolutions (id, kind, target, diff, reason,
              source_episodes, safety_tier, status, pre_score, post_score,
-             created_at, applied_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             created_at, applied_at, project_id, project_specific)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 row.id,
                 row.kind,
@@ -38,6 +40,8 @@ impl Store {
                 row.post_score,
                 row.created_at,
                 row.applied_at,
+                row.project_id,
+                row.project_specific as i32,
             ],
         )?;
         Ok(())
@@ -47,7 +51,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, target, diff, reason, source_episodes,
                     safety_tier, status, pre_score, post_score,
-                    created_at, applied_at
+                    created_at, applied_at, project_id, project_specific
              FROM evolutions WHERE id = ?1"
         )?;
 
@@ -65,6 +69,8 @@ impl Store {
                 post_score: row.get(9)?,
                 created_at: row.get(10)?,
                 applied_at: row.get(11)?,
+                project_id: row.get(12)?,
+                project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
             })
         });
 
@@ -97,7 +103,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, target, diff, reason, source_episodes,
                     safety_tier, status, pre_score, post_score,
-                    created_at, applied_at
+                    created_at, applied_at, project_id, project_specific
              FROM evolutions
              WHERE target = ?1
              ORDER BY created_at DESC
@@ -118,6 +124,8 @@ impl Store {
                 post_score: row.get(9)?,
                 created_at: row.get(10)?,
                 applied_at: row.get(11)?,
+                project_id: row.get(12)?,
+                project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
             })
         })?.collect::<Result<Vec<_>, _>>()?;
 
@@ -132,7 +140,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, target, diff, reason, source_episodes,
                     safety_tier, status, pre_score, post_score,
-                    created_at, applied_at
+                    created_at, applied_at, project_id, project_specific
              FROM evolutions
              WHERE status = ?1
              ORDER BY created_at DESC
@@ -153,6 +161,8 @@ impl Store {
                 post_score: row.get(9)?,
                 created_at: row.get(10)?,
                 applied_at: row.get(11)?,
+                project_id: row.get(12)?,
+                project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
             })
         })?.collect::<Result<Vec<_>, _>>()?;
 
@@ -166,7 +176,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, target, diff, reason, source_episodes,
                     safety_tier, status, pre_score, post_score,
-                    created_at, applied_at
+                    created_at, applied_at, project_id, project_specific
              FROM evolutions
              ORDER BY created_at DESC
              LIMIT ?1"
@@ -186,6 +196,8 @@ impl Store {
                 post_score: row.get(9)?,
                 created_at: row.get(10)?,
                 applied_at: row.get(11)?,
+                project_id: row.get(12)?,
+                project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
             })
         })?.collect::<Result<Vec<_>, _>>()?;
 
@@ -220,6 +232,8 @@ mod tests {
             post_score: None,
             created_at: "2026-03-11T00:00:00Z".to_string(),
             applied_at: None,
+            project_id: None,
+            project_specific: false,
         }
     }
 
@@ -346,5 +360,17 @@ mod tests {
         store.insert_evolution(&make_evolution("evo-1", "s1", "proposed")).unwrap();
         store.insert_evolution(&make_evolution("evo-2", "s2", "applied")).unwrap();
         assert_eq!(store.count_evolutions().unwrap(), 2);
+    }
+
+    #[test]
+    fn test_evolution_row_with_project_id() {
+        let store = Store::open_in_memory().unwrap();
+        let mut row = make_evolution("evo-proj", "code-verify", "applied");
+        row.project_id = Some("proj-1".into());
+        row.project_specific = false;
+        store.insert_evolution(&row).unwrap();
+        let got = store.get_evolution("evo-proj").unwrap().unwrap();
+        assert_eq!(got.project_id, Some("proj-1".into()));
+        assert!(!got.project_specific);
     }
 }

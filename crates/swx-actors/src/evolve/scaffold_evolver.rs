@@ -59,7 +59,7 @@ impl Actor for ScaffoldEvolver {
     async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
         self.state = AgentState::Activated;
 
-        let (_trigger, _project_id) = match msg.payload {
+        let (_trigger, project_id) = match msg.payload {
             MessagePayload::ScaffoldEvolveRequest {
                 trigger,
                 project_id,
@@ -225,6 +225,8 @@ impl Actor for ScaffoldEvolver {
             post_score: None,
             created_at: now.to_rfc3339(),
             applied_at,
+            project_id: Some(project_id.clone()),
+            project_specific: false,
         };
 
         let store = self.store.lock().await;
