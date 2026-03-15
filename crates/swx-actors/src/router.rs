@@ -30,7 +30,9 @@ impl TaskRouter {
 
         let messages = vec![
             ChatMessage::new(Role::System, format!(
-                "Given this task description, which agent should handle it?\nAvailable agents:\n{}\nRespond with ONLY the agent name, nothing else.",
+                "You are a task router. Pick the ONE best agent from the list below.\n\
+                 ONLY these agents exist — do NOT invent new ones:\n{}\n\n\
+                 Reply with ONLY the agent name (e.g. \"backend\"). No explanation, no @, no other text.",
                 agent_list
             )),
             ChatMessage::new(Role::User, description.to_string()),
