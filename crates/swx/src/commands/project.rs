@@ -47,6 +47,10 @@ max_amend_attempts = 3
     );
     std::fs::write(swx_dir.join("project.toml"), &project_toml)?;
 
+    // Generate verification.toml with language-appropriate commands
+    let verification_toml = generate_verification_toml(&languages);
+    std::fs::write(swx_dir.join("verification.toml"), &verification_toml)?;
+
     // Register in global registry
     let id = ulid::Ulid::new().to_string();
     let created_at = chrono::Utc::now().to_rfc3339();
@@ -61,9 +65,10 @@ max_amend_attempts = 3
 
     format.print(&result, |r| {
         println!("Project initialized: {}", r.name);
-        println!("  Path:      {}", r.path);
-        println!("  Languages: {}", r.languages.join(", "));
-        println!("  Config:    {}/.swx/project.toml", r.path);
+        println!("  Path:         {}", r.path);
+        println!("  Languages:    {}", r.languages.join(", "));
+        println!("  Config:       {}/.swx/project.toml", r.path);
+        println!("  Verification: {}/.swx/verification.toml", r.path);
     });
 
     Ok(())
@@ -148,6 +153,44 @@ pub async fn index(full: bool, format: OutputFormat) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn generate_verification_toml(languages: &[String]) -> String {
+    let mut commands = Vec::new();
+    for lang in languages {
+        match lang.as_str() {
+            "rust" => {
+                commands.push("cargo build".to_string());
+                commands.push("cargo test".to_string());
+            }
+            "typescript" => {
+                commands.push("npm install --prefer-offline".to_string());
+                commands.push("npm test".to_string());
+            }
+            "python" => {
+                commands.push("python -m pytest".to_string());
+            }
+            "go" => {
+                commands.push("go build ./...".to_string());
+                commands.push("go test ./...".to_string());
+            }
+            _ => {}
+        }
+    }
+    if commands.is_empty() {
+        commands.push("echo 'no verification commands configured'".to_string());
+    }
+
+    let cmds_toml = commands
+        .iter()
+        .map(|c| format!("  \"{}\"", c))
+        .collect::<Vec<_>>()
+        .join(",\n");
+
+    format!(
+        "[verification]\ncommands = [\n{}\n]\ntimeout_seconds = 300\n",
+        cmds_toml
+    )
+}
+
 fn detect_languages(path: &Path) -> Vec<String> {
     let mut langs = Vec::new();
     if path.join("Cargo.toml").exists() {
@@ -228,4 +271,56 @@ struct AddRepoResult<'a> {
 struct AckResult<'a> {
     success: bool,
     message: &'a str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_toml_rust() {
+        let toml = generate_verification_toml(&["rust".into()]);
+        assert!(toml.contains("cargo build"));
+        assert!(toml.contains("cargo test"));
+    }
+
+    #[test]
+    fn verification_toml_typescript() {
+        let toml = generate_verification_toml(&["typescript".into()]);
+        assert!(toml.contains("npm install"));
+        assert!(toml.contains("npm test"));
+    }
+
+    #[test]
+    fn verification_toml_multi_language() {
+        let toml = generate_verification_toml(&["rust".into(), "typescript".into()]);
+        assert!(toml.contains("cargo build"));
+        assert!(toml.contains("npm test"));
+    }
+
+    #[test]
+    fn verification_toml_unknown_fallback() {
+        let toml = generate_verification_toml(&["unknown".into()]);
+        assert!(toml.contains("no verification commands configured"));
+    }
+
+    #[test]
+    fn verification_toml_python() {
+        let toml = generate_verification_toml(&["python".into()]);
+        assert!(toml.contains("pytest"));
+    }
+
+    #[test]
+    fn verification_toml_go() {
+        let toml = generate_verification_toml(&["go".into()]);
+        assert!(toml.contains("go build"));
+        assert!(toml.contains("go test"));
+    }
+
+    #[test]
+    fn verification_toml_has_header_and_timeout() {
+        let toml_str = generate_verification_toml(&["rust".into()]);
+        assert!(toml_str.starts_with("[verification]"));
+        assert!(toml_str.contains("timeout_seconds = 300"));
+    }
 }
