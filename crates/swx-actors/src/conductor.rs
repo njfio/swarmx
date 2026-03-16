@@ -137,6 +137,8 @@ pub struct Conductor {
     dispatch_rx: mpsc::Receiver<DispatchOutcome>,
     /// Sender side of dispatch channel, cloned into background tasks.
     dispatch_tx: mpsc::Sender<DispatchOutcome>,
+    /// Direct skill registry reference (independent of MemoryStore).
+    skill_registry_direct: Option<Arc<swx_memory::skills::SkillRegistry>>,
 }
 
 /// Resolve an agent hint to an AgentId, falling back to LLM classification.
@@ -221,6 +223,7 @@ impl Conductor {
             active_permits: HashMap::new(),
             dispatch_rx,
             dispatch_tx,
+            skill_registry_direct: None,
         }
     }
 
@@ -266,9 +269,18 @@ impl Conductor {
         self.memory = Some(Arc::new(memory));
     }
 
+    /// Set the skill registry directly (independent of MemoryStore).
+    pub fn set_skill_registry(&mut self, registry: Arc<swx_memory::skills::SkillRegistry>) {
+        self.skill_registry_direct = Some(registry);
+    }
+
     /// Return a cloned SkillRegistry wrapped in an Arc, if a memory store is configured.
     fn skill_registry(&self) -> Option<Arc<swx_memory::skills::SkillRegistry>> {
-        self.memory.as_ref().map(|m| Arc::new(m.skills().clone()))
+        if let Some(ref sr) = self.skill_registry_direct {
+            Some(sr.clone())
+        } else {
+            self.memory.as_ref().map(|m| Arc::new(m.skills().clone()))
+        }
     }
 
     /// Extract file paths from task artifacts, detect skill triggers, and return

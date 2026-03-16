@@ -1110,12 +1110,12 @@ async fn main() -> anyhow::Result<()> {
     // Stream fan-out for live LLM events — shared across all agents and HTTP/WS endpoints
     let stream_fanout = swx_actors::streaming::StreamFanOut::default();
 
-    // Spawn all agents — execution agents get QueryContext and StreamFanOut
-    let backend = BackendAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
-    let frontend = FrontendAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
-    let api = ApiAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
-    let data = DataAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
-    let reviewer = ReviewerAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
+    // Spawn all agents — execution agents get QueryContext, StreamFanOut, and SkillRegistry
+    let backend = BackendAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let frontend = FrontendAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let api = ApiAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let data = DataAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let reviewer = ReviewerAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
     let resolver = ResolverAgent::new(gateway.clone());
 
     conductor.register_agent(mailbox::spawn(Box::new(backend), outbox_tx.clone()));
@@ -1126,17 +1126,17 @@ async fn main() -> anyhow::Result<()> {
     conductor.register_agent(mailbox::spawn(Box::new(resolver), outbox_tx.clone()));
 
     // Execution agents
-    let infra = InfraAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
-    let integrator = IntegratorAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let infra = InfraAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let integrator = IntegratorAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
     conductor.register_agent(mailbox::spawn(Box::new(infra), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(integrator), outbox_tx.clone()));
 
     // Specialist agents
-    let refactor = RefactorAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
-    let debug_ag = DebugAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
-    let migrate = MigrateAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
-    let a11y = A11yAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
-    let i18n = I18nAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone());
+    let refactor = RefactorAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let debug_ag = DebugAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let migrate = MigrateAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let a11y = A11yAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let i18n = I18nAgent::new(gateway.clone()).with_query_context(query_ctx.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
     conductor.register_agent(mailbox::spawn(Box::new(refactor), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(debug_ag), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(migrate), outbox_tx.clone()));
@@ -1144,18 +1144,18 @@ async fn main() -> anyhow::Result<()> {
     conductor.register_agent(mailbox::spawn(Box::new(i18n), outbox_tx.clone()));
 
     // Planning agents
-    let spec_agent = SpecAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
-    let architect = ArchitectAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
-    let planner = PlannerAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
+    let spec_agent = SpecAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let architect = ArchitectAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let planner = PlannerAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
     conductor.register_agent(mailbox::spawn(Box::new(spec_agent), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(architect), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(planner), outbox_tx.clone()));
 
     // Assurance agents
-    let tester = TesterAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
-    let security = SecurityAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
-    let perf = PerfAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
-    let docs = DocsAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone());
+    let tester = TesterAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let security = SecurityAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let perf = PerfAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let docs = DocsAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
     conductor.register_agent(mailbox::spawn(Box::new(tester), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(security), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(perf), outbox_tx.clone()));
@@ -1164,6 +1164,9 @@ async fn main() -> anyhow::Result<()> {
     // Delivery: Merger
     let merger = MergerAgent::new();
     conductor.register_agent(mailbox::spawn(Box::new(merger), outbox_tx.clone()));
+
+    // Wire skill registry to Conductor (for auto_inject_skills and Gate 3 triggers)
+    conductor.set_skill_registry(skill_registry.clone());
 
     // Evolution agents: Reflection, SkillEvolver, ScaffoldEvolver, ConsolidationAgent
     conductor.set_evolution_config(evolution_config.clone());

@@ -19,12 +19,15 @@ If `.swx/docs/` doesn't exist, work from the task description alone.";
 pub const SKILLS_SECTION: &str = "
 ## Skills
 
-You may have access to reusable workflow skills in `.agents/skills/`. Skills encode proven patterns for specific tasks. Before starting complex work:
-1. Run `list_files` on `.agents/skills/` to see available skills
-2. Read the SKILL.md frontmatter (name + description) of any relevant skill
-3. If a skill matches your current task, read the full SKILL.md body and follow its workflow
+You have access to reusable workflow skills via the `activate_skill` tool. Skills encode proven patterns for specific tasks like code verification, testing, dependency auditing, and documentation sync.
 
-Skills are particularly useful for: code verification, test coverage analysis, dependency auditing, and documentation sync.";
+When to use skills:
+- After making code changes: activate `code-change-verification`
+- Before modifying runtime/API code: activate `implementation-strategy`
+- When adding dependencies: activate `dependency-audit`
+- When updating documentation: activate `docs-sync`
+
+To use a skill, call `activate_skill` with the skill name. The tool returns the full workflow instructions and any reference documents. Follow the returned instructions to complete the skill workflow.";
 
 /// Instructions for coordinating with other agents via contracts.
 pub const CONTRACT_COORDINATION_SECTION: &str = "
@@ -47,7 +50,7 @@ pub const WORKFLOW_SECTION: &str = "
 
 1. Read `.swx/docs/` planning documents to understand requirements, data models, and API contracts
 2. Read existing code with read_file/list_files/search_files to understand the codebase
-3. Check `.agents/skills/` for any relevant workflow skills
+3. Use `activate_skill` to load any relevant workflow skills
 4. Implement the solution by creating/editing files with write_file/edit_file
 5. Run tests after making changes with run_command
 6. Use query_peer to ask other agents about their work on the same task if you need to coordinate";

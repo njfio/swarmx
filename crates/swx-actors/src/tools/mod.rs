@@ -368,21 +368,26 @@ pub fn build_planning_tools(
 }
 
 /// Create a ToolRegistry with read-only tools for assurance agents (Reviewer, Security, Perf, Docs).
-/// Same as planning tools: read_file, list_files, search_files.
+/// Same as planning tools: read_file, list_files, search_files, plus optional activate_skill.
 pub fn build_assurance_tools(
     sandbox: Arc<sandbox::Sandbox>,
+    skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
 ) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
     let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
+    if let Some(sr) = skill_registry {
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+    }
     (registry, skills_tracker)
 }
 
 /// Create a ToolRegistry with read-only tools plus run_command for the TesterAgent.
 pub fn build_tester_tools(
     sandbox: Arc<sandbox::Sandbox>,
+    skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
 ) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
     let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut registry = ToolRegistry::new();
@@ -390,6 +395,9 @@ pub fn build_tester_tools(
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(command::RunCommandTool::new(sandbox)));
+    if let Some(sr) = skill_registry {
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+    }
     (registry, skills_tracker)
 }
 

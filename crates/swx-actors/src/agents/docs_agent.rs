@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use swx_memory::skills::SkillRegistry;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::artifact::CodeLocation;
 use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
@@ -18,6 +19,7 @@ pub struct DocsAgent {
     state: AgentState,
     gateway: Arc<LlmGateway>,
     stream_fanout: Option<StreamFanOut>,
+    skill_registry: Option<Arc<SkillRegistry>>,
 }
 
 impl DocsAgent {
@@ -26,11 +28,17 @@ impl DocsAgent {
             state: AgentState::Idle,
             gateway,
             stream_fanout: None,
+            skill_registry: None,
         }
     }
 
     pub fn with_stream_fanout(mut self, fanout: StreamFanOut) -> Self {
         self.stream_fanout = Some(fanout);
+        self
+    }
+
+    pub fn with_skill_registry(mut self, registry: Arc<SkillRegistry>) -> Self {
+        self.skill_registry = Some(registry);
         self
     }
 }
@@ -83,7 +91,7 @@ impl Actor for DocsAgent {
 
         let full_response = if let Some(ref wt) = worktree_path {
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
-            let (tools, skills_tracker) = build_assurance_tools(sandbox);
+            let (tools, skills_tracker) = build_assurance_tools(sandbox, self.skill_registry.clone());
             let mut runner = AgentRunner::new(self.gateway.clone())
                 .with_max_iterations(10);
             if let Some(ref fanout) = self.stream_fanout {
