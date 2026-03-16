@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::path::PathBuf;
+use swx_memory::skills::SkillRegistry;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::message::{Message, MessagePayload};
 use swx_llm::gateway::LlmGateway;
@@ -55,6 +56,7 @@ Analyze the existing code with read_file, list_files, and search_files to unders
 pub struct SpecAgent {
     state: AgentState,
     runner: AgentRunner,
+    skill_registry: Option<Arc<SkillRegistry>>,
 }
 
 impl SpecAgent {
@@ -62,11 +64,17 @@ impl SpecAgent {
         Self {
             state: AgentState::Idle,
             runner: AgentRunner::new(gateway),
+            skill_registry: None,
         }
     }
 
     pub fn with_stream_fanout(mut self, fanout: StreamFanOut) -> Self {
         self.runner.set_stream_fanout(fanout);
+        self
+    }
+
+    pub fn with_skill_registry(mut self, registry: Arc<SkillRegistry>) -> Self {
+        self.skill_registry = Some(registry);
         self
     }
 }
@@ -91,7 +99,7 @@ impl Actor for SpecAgent {
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        let (tools, skills_tracker) = build_planning_tools(sandbox, None);
+        let (tools, skills_tracker) = build_planning_tools(sandbox, self.skill_registry.clone());
         let task_id_str = task_id.to_string();
         let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools, skills_tracker).await;
 
