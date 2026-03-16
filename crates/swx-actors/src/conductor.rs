@@ -197,7 +197,7 @@ impl Conductor {
             gatekeeper,
             router,
             config,
-            task_budget_default: 2_000_000,
+            task_budget_default: 4_000_000,
             worktree_paths: HashMap::new(),
             handoff_summaries: HashMap::new(),
             memory: None,
