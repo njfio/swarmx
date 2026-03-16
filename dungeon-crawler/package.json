@@ -1,0 +1,33 @@
+{
+  "name": "dungeon-crawler",
+  "version": "1.0.0",
+  "description": "Roguelike Dungeon Crawler with AI Learning - Built with PhaserJS",
+  "main": "src/main.ts",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "type-check": "tsc --noEmit",
+    "lint": "echo 'Linting not configured yet'"
+  },
+  "keywords": [
+    "phaser",
+    "roguelike",
+    "dungeon-crawler",
+    "ai",
+    "reinforcement-learning",
+    "typescript"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@types/node": "^25.5.0",
+    "phaser": "^3.60.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.4"
+  }
+}
