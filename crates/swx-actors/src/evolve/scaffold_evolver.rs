@@ -209,8 +209,8 @@ impl Actor for ScaffoldEvolver {
             } else {
                 parsed.target_id.clone()
             },
-            // Store original content for potential rollback (same pattern as SkillEvolver)
-            diff: current_config.clone(),
+            // Store the proposed new content so it can be applied on approval
+            diff: parsed.content.clone(),
             reason: parsed.reason,
             source_episodes: serde_json::to_string(&source_ids).unwrap_or_default(),
             safety_tier: serde_json::to_string(&safety_tier)
