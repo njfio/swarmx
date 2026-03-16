@@ -49,6 +49,8 @@ export const useEventStore = create<EventStore>((set) => ({
 
 let eventSource: EventSource | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempts = 0;
+const MAX_RECONNECT_DELAY_MS = 30_000;
 
 /** Fetch persisted event history from the backend. */
 async function loadHistory(): Promise<void> {
@@ -92,6 +94,7 @@ export async function connectSSE() {
 
   es.onopen = () => {
     console.log('[SSE] connected');
+    reconnectAttempts = 0; // reset backoff on successful connection
     useEventStore.getState().setConnected(true);
   };
 
@@ -108,11 +111,13 @@ export async function connectSSE() {
     // EventSource auto-reconnects on its own for transient errors.
     // Only clean up if the connection is truly closed (readyState === CLOSED).
     if (es.readyState === EventSource.CLOSED) {
-      console.log('[SSE] connection closed, will reconnect in 3s');
+      reconnectAttempts++;
+      const delay = Math.min(1000 * Math.pow(2, reconnectAttempts - 1), MAX_RECONNECT_DELAY_MS);
+      console.log(`[SSE] connection closed, will reconnect in ${delay}ms (attempt ${reconnectAttempts})`);
       useEventStore.getState().setConnected(false);
       es.close();
       eventSource = null;
-      reconnectTimer = setTimeout(connectSSE, 3000);
+      reconnectTimer = setTimeout(connectSSE, delay);
     } else {
       // CONNECTING state — EventSource is auto-reconnecting, leave it alone
       console.log('[SSE] reconnecting...');

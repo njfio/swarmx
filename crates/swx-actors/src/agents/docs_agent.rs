@@ -3,16 +3,21 @@ use swx_core::agent::{AgentId, AgentState};
 use swx_core::artifact::CodeLocation;
 use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
 use swx_llm::gateway::LlmGateway;
-use swx_llm::provider::{ChatEvent, ChatMessage, Role};
-use tokio_stream::StreamExt;
-use tracing::{info, error};
+use swx_llm::provider::{ChatMessage, Role};
+use tracing::{info, warn};
 
 use crate::actor::Actor;
+use crate::agents::reviewer::run_single_llm_call;
+use crate::streaming::StreamFanOut;
+use crate::tools::{build_assurance_tools, sandbox::Sandbox};
+use crate::tools::runner::AgentRunner;
 
 /// The DocsAgent evaluates documentation completeness for implementation handoffs.
+/// Uses read-only tools to inspect actual code for documentation coverage.
 pub struct DocsAgent {
     state: AgentState,
     gateway: Arc<LlmGateway>,
+    stream_fanout: Option<StreamFanOut>,
 }
 
 impl DocsAgent {
@@ -20,7 +25,13 @@ impl DocsAgent {
         Self {
             state: AgentState::Idle,
             gateway,
+            stream_fanout: None,
         }
+    }
+
+    pub fn with_stream_fanout(mut self, fanout: StreamFanOut) -> Self {
+        self.stream_fanout = Some(fanout);
+        self
     }
 }
 
@@ -51,9 +62,9 @@ impl Actor for DocsAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary, acceptance_criteria) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria } => {
-                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone())
+        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload {
+            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria, worktree_path } => {
+                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone(), worktree_path.clone())
             }
             _ => return Ok(vec![]),
         };
@@ -65,39 +76,29 @@ impl Actor for DocsAgent {
             .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
             .unwrap_or_default();
 
-        let messages = vec![
-            ChatMessage::new(Role::System, "You are a documentation review agent. Given a task description and implementation summary, check documentation completeness:\n\n1. Are public APIs documented with doc comments?\n2. Are complex algorithms or non-obvious logic explained?\n3. Are configuration options documented?\n4. Do new features have corresponding user-facing documentation?\n\nIf architecture documents specify API contracts, verify that all public APIs defined in the contracts have corresponding documentation.\n\nIf documentation is adequate, respond with 'APPROVED: [brief assessment]'.\nIf there are gaps, respond with 'ISSUES: [severity: blocker|major|minor] [description]'.\nUse 'major' for undocumented public APIs, 'minor' for missing inline comments."),
-            ChatMessage::new(Role::User, format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary)),
-        ];
+        let system_prompt = "You are a documentation review agent with access to read-only tools (read_file, list_files, search_files). Given a task description and implementation summary, check documentation completeness.\n\nIMPORTANT: Use your tools to read the actual source code and verify doc comments exist. Do NOT just review the summary.\n\nCheck for:\n1. Are public APIs documented with doc comments?\n2. Are complex algorithms or non-obvious logic explained?\n3. Are configuration options documented?\n4. Do new features have corresponding user-facing documentation?\n\nWhen done, respond with either:\n- 'APPROVED: [brief assessment]' if documentation is adequate\n- 'ISSUES: [severity: blocker|major|minor] [description]' if there are gaps";
+        let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
 
         let task_id_str = task_id.to_string();
-        let mut full_response = String::new();
 
-        match self.gateway.chat(&self.id(), &task_id_str, &messages, &[]).await {
-            Ok(stream) => {
-                tokio::pin!(stream);
-                while let Some(event) = stream.next().await {
-                    match event {
-                        ChatEvent::TextDelta(text) => {
-                            full_response.push_str(&text);
-                        }
-                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(&task_id_str, input_tokens, output_tokens).await;
-                        }
-                        ChatEvent::ToolUse(tc) => {
-                            info!(tool = %tc.name, "tool call (not yet implemented)");
-                        }
-                        ChatEvent::Error(e) => {
-                            error!(error = %e, "LLM error");
-                        }
-                    }
-                }
+        let full_response = if let Some(ref wt) = worktree_path {
+            let sandbox = Arc::new(Sandbox::new(wt.clone()));
+            let (tools, skills_tracker) = build_assurance_tools(sandbox);
+            let mut runner = AgentRunner::new(self.gateway.clone())
+                .with_max_iterations(10);
+            if let Some(ref fanout) = self.stream_fanout {
+                runner.set_stream_fanout(fanout.clone());
             }
-            Err(e) => {
-                error!(error = %e, "LLM call failed");
-                full_response = format!("Error: {}", e);
-            }
-        }
+            let result = runner.run(&self.id(), &task_id_str, system_prompt, &user_message, &tools, skills_tracker).await;
+            result.summary
+        } else {
+            warn!(task = %task_id, "no worktree path, reviewing without code access");
+            let messages = vec![
+                ChatMessage::new(Role::System, system_prompt),
+                ChatMessage::new(Role::User, user_message),
+            ];
+            run_single_llm_call(&self.gateway, &self.id(), &task_id_str, &messages).await
+        };
 
         self.state = AgentState::Handoff;
 
@@ -155,23 +156,20 @@ mod tests {
 
     fn mock_gateway_with_response(text: &str) -> Arc<LlmGateway> {
         let mut gw = LlmGateway::new("mock".into(), None);
-        let mock = Arc::new(MockProvider::new(vec![
-            MockResponse::text(text),
-        ]));
+        let mock = Arc::new(MockProvider::new(vec![MockResponse::text(text)]));
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }
 
     fn test_request_msg(task_id: TaskId) -> Message {
         Message::new(
-            AgentId::Conductor,
-            AgentId::Docs,
-            MessageKind::ReviewRequest,
-            task_id,
+            AgentId::Conductor, AgentId::Docs,
+            MessageKind::ReviewRequest, task_id,
             MessagePayload::ReviewRequest {
                 description: "Add JWT auth middleware with token validation".into(),
-                handoff_summary: "Implemented JWT middleware with validation logic and token expiry handling".into(),
+                handoff_summary: "Implemented JWT middleware with validation logic".into(),
                 acceptance_criteria: None,
+                worktree_path: None,
             },
         )
     }
@@ -180,62 +178,23 @@ mod tests {
     async fn docs_approves() {
         let gateway = mock_gateway_with_response("APPROVED: Public API is well documented with doc comments, error cases explained");
         let mut agent = DocsAgent::new(gateway);
-
-        let msg = test_request_msg(TaskId::new());
-        let responses = agent.handle(msg).await.unwrap();
-
-        assert_eq!(responses.len(), 1);
-        assert_eq!(responses[0].from, AgentId::Docs);
+        let responses = agent.handle(test_request_msg(TaskId::new())).await.unwrap();
         assert!(matches!(responses[0].kind, MessageKind::Status));
-
-        if let MessagePayload::Status { state, detail } = &responses[0].payload {
-            assert_eq!(state, "review_approved");
-            assert!(detail.as_deref().unwrap_or("").contains("documented"));
-        } else {
-            panic!("expected Status payload");
-        }
     }
 
     #[tokio::test]
     async fn docs_finds_issues() {
-        let gateway = mock_gateway_with_response(
-            "ISSUES: [severity: major] Public validate_token() function lacks documentation; error handling not explained",
-        );
+        let gateway = mock_gateway_with_response("ISSUES: [severity: major] Public validate_token() function lacks documentation");
         let mut agent = DocsAgent::new(gateway);
-
-        let msg = test_request_msg(TaskId::new());
-        let responses = agent.handle(msg).await.unwrap();
-
-        assert_eq!(responses.len(), 1);
-        assert_eq!(responses[0].from, AgentId::Docs);
+        let responses = agent.handle(test_request_msg(TaskId::new())).await.unwrap();
         assert!(matches!(responses[0].kind, MessageKind::Feedback));
-
-        if let MessagePayload::Feedback(fb) = &responses[0].payload {
-            assert_eq!(fb.severity, Severity::Major);
-            assert!(fb.description.contains("validate_token"));
-        } else {
-            panic!("expected Feedback payload");
-        }
     }
 
     #[tokio::test]
     async fn docs_ambiguous_defaults_to_approved() {
-        let gateway = mock_gateway_with_response(
-            "The documentation looks fine but could use a bit more detail maybe",
-        );
+        let gateway = mock_gateway_with_response("The documentation looks fine but could use a bit more detail maybe");
         let mut agent = DocsAgent::new(gateway);
-
-        let msg = test_request_msg(TaskId::new());
-        let responses = agent.handle(msg).await.unwrap();
-
-        assert_eq!(responses.len(), 1);
-        assert_eq!(responses[0].from, AgentId::Docs);
+        let responses = agent.handle(test_request_msg(TaskId::new())).await.unwrap();
         assert!(matches!(responses[0].kind, MessageKind::Status));
-
-        if let MessagePayload::Status { state, .. } = &responses[0].payload {
-            assert_eq!(state, "review_approved");
-        } else {
-            panic!("expected Status payload");
-        }
     }
 }

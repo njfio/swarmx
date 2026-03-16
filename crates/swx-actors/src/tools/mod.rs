@@ -367,6 +367,32 @@ pub fn build_planning_tools(
     (registry, skills_tracker)
 }
 
+/// Create a ToolRegistry with read-only tools for assurance agents (Reviewer, Security, Perf, Docs).
+/// Same as planning tools: read_file, list_files, search_files.
+pub fn build_assurance_tools(
+    sandbox: Arc<sandbox::Sandbox>,
+) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
+    let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
+    registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
+    registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
+    (registry, skills_tracker)
+}
+
+/// Create a ToolRegistry with read-only tools plus run_command for the TesterAgent.
+pub fn build_tester_tools(
+    sandbox: Arc<sandbox::Sandbox>,
+) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
+    let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
+    registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
+    registry.register(Arc::new(search::SearchFilesTool::new(sandbox.clone())));
+    registry.register(Arc::new(command::RunCommandTool::new(sandbox)));
+    (registry, skills_tracker)
+}
+
 /// Build a Handoff message from an AgentRunResult.
 pub fn build_handoff(agent_id: AgentId, task_id: TaskId, result: AgentRunResult) -> Message {
     Message::new(

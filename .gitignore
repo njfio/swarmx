@@ -61,3 +61,6 @@ saves/
 
 # Git worktrees
 .worktrees/
+
+# Rust build artifacts
+target/

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use swx_core::agent::{AgentId, AgentPool};
-use swx_core::config::{ConductorConfig, EvolutionConfig};
+use swx_core::config::{ConductorConfig, EvolutionConfig, GitHubConfig};
 use swx_core::id::TaskId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
@@ -101,6 +101,14 @@ pub struct Conductor {
     task_tools_used: HashMap<TaskId, Vec<String>>,
     /// Skills invoked per task, populated from Handoff messages for reflection metadata.
     task_skills_invoked: HashMap<TaskId, Vec<String>>,
+    /// GitHub integration config. When enabled, the Conductor creates PRs after merge
+    /// and syncs issue labels on state transitions.
+    github_config: Option<GitHubConfig>,
+    /// Semaphore limiting concurrent agent executions. Prevents resource exhaustion
+    /// when many tasks are dispatched simultaneously.
+    agent_semaphore: Arc<tokio::sync::Semaphore>,
+    /// Owned semaphore permits for active task executions. Released on Handoff or failure.
+    active_permits: HashMap<TaskId, tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl Conductor {
@@ -113,6 +121,7 @@ impl Conductor {
     ) -> Self {
         let gatekeeper = GateKeeper::new(store.clone());
         let router = TaskRouter::new(gateway.clone());
+        let agent_semaphore = Arc::new(tokio::sync::Semaphore::new(config.max_concurrent_agents));
         Self {
             agents: HashMap::new(),
             inbox,
@@ -144,11 +153,29 @@ impl Conductor {
             pending_queries: None,
             task_tools_used: HashMap::new(),
             task_skills_invoked: HashMap::new(),
+            github_config: None,
+            agent_semaphore,
+            active_permits: HashMap::new(),
         }
     }
 
     pub fn set_library_config(&mut self, config: swx_core::config::LibraryConfig) {
         self.library_config = Some(config);
+    }
+
+    /// Enable GitHub integration. When configured, the Conductor creates PRs after merge
+    /// and syncs issue labels on state transitions.
+    pub fn set_github_config(&mut self, config: GitHubConfig) {
+        if config.integration || config.issues {
+            info!(
+                integration = config.integration,
+                issues = config.issues,
+                owner = %config.owner,
+                repo = %config.repo,
+                "GitHub integration enabled"
+            );
+            self.github_config = Some(config);
+        }
     }
 
     /// Set the shared pending-query registry. Agents and the Conductor share this map
@@ -590,6 +617,19 @@ impl Conductor {
             _ => return,
         };
 
+        // Acquire concurrency permit (blocks if at limit)
+        if !self.active_permits.contains_key(&task_id) {
+            match self.agent_semaphore.clone().acquire_owned().await {
+                Ok(permit) => {
+                    self.active_permits.insert(task_id, permit);
+                }
+                Err(_) => {
+                    error!(task = %task_id, "agent semaphore closed, cannot dispatch");
+                    return;
+                }
+            }
+        }
+
         // Resolve worktree for task isolation. Priority:
         // 1. Explicitly provided worktree_path in the message
         // 2. Previously created worktree (from in-memory map, survives re-dispatches)
@@ -966,6 +1006,8 @@ impl Conductor {
 
     async fn handle_handoff(&mut self, msg: &Message) {
         let task_id = msg.task_ref;
+        // Release concurrency permit — this agent execution slot is now free
+        self.active_permits.remove(&task_id);
         info!(from = %msg.from, task = %task_id, "handoff received");
         self.emit_state_change(task_id, Some(msg.from), "handoff", Some(format!("{} completed work", msg.from))).await;
 
@@ -1167,7 +1209,58 @@ impl Conductor {
             return;
         }
 
-        // Gate 3 passed -> advance to InReview
+        // Gate 3 passed — invoke mandatory skill triggers before advancing
+        {
+            let file_paths: Vec<String> = task.outputs.iter()
+                .map(|a| a.path.to_string_lossy().to_string())
+                .collect();
+            let trigger_result = self.gatekeeper.check_triggers(&file_paths);
+
+            if !trigger_result.skills_to_invoke.is_empty() {
+                info!(
+                    task = %task.id,
+                    triggers = ?trigger_result.triggers,
+                    skills = ?trigger_result.skills_to_invoke,
+                    "gate 3 passed, invoking {} mandatory skill triggers",
+                    trigger_result.skills_to_invoke.len()
+                );
+
+                if let Some(registry) = self.skill_registry() {
+                    for skill_id in &trigger_result.skills_to_invoke {
+                        let result = self.gatekeeper.invoke_skill(skill_id, &registry, &worktree_path).await;
+                        info!(
+                            task = %task.id,
+                            skill = %skill_id,
+                            success = result.success,
+                            scripts = result.scripts_run.len(),
+                            "skill invocation complete"
+                        );
+
+                        // Track invoked skills for reflection metadata
+                        self.task_skills_invoked
+                            .entry(task.id)
+                            .or_default()
+                            .push(skill_id.clone());
+
+                        // Emit skill invocation event
+                        let output_summary = if result.success {
+                            format!("skill {} passed", skill_id)
+                        } else {
+                            let failed_scripts: Vec<&str> = result.scripts_run.iter()
+                                .filter(|s| s.exit_code != 0)
+                                .map(|s| s.path.as_str())
+                                .collect();
+                            format!("skill {} failed: scripts {:?}", skill_id, failed_scripts)
+                        };
+                        self.emit_state_change(task.id, task.agent, "skill_invoked", Some(output_summary)).await;
+                    }
+                } else {
+                    warn!(task = %task.id, "skill triggers detected but no skill registry configured");
+                }
+            }
+        }
+
+        // Advance to InReview
         info!(task = %task.id, "gate 3 passed, advancing to InReview");
         if let Err(e) = task.transition(TaskState::InReview) {
             error!(task = %task.id, error = %e, "failed to transition task to InReview");
@@ -1218,6 +1311,7 @@ impl Conductor {
                         description: task.description.clone(),
                         handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
                         acceptance_criteria: acceptance_criteria.clone(),
+                        worktree_path: self.worktree_paths.get(&task.id).cloned(),
                     },
                 );
                 self.route_to_agent_nonblocking(&review_msg);
@@ -1793,6 +1887,106 @@ impl Conductor {
 
         // Monitor applied evolutions for auto-rollback (success path)
         self.monitor_evolutions(true).await;
+
+        // Cleanup worktree for completed task
+        self.cleanup_worktree(&task.id).await;
+    }
+
+    /// Remove the worktree for a task if one exists.
+    /// Create a GitHub PR after successful merge, if GitHub integration is enabled.
+    async fn github_create_pr(&self, task: &Task, _merge_commit: &str) {
+        let config = match &self.github_config {
+            Some(c) if c.integration && !c.owner.is_empty() && !c.repo.is_empty() => c,
+            _ => return,
+        };
+
+        let client = match swx_github::GitHubClient::from_env(&config.owner, &config.repo) {
+            Ok(c) => c,
+            Err(e) => {
+                warn!(task = %task.id, error = %e, "GitHub token not available, skipping PR creation");
+                return;
+            }
+        };
+
+        let description = task.description.chars().take(200).collect::<String>();
+        let handoff_summary = self.handoff_summaries.get(&task.id)
+            .cloned()
+            .unwrap_or_default();
+
+        let agent_chain: Vec<AgentId> = task.agent.iter().cloned().collect();
+        let mut pr_builder = swx_github::PrBodyBuilder::new(&task.id, &description);
+        pr_builder = pr_builder.agents(&agent_chain);
+        if !handoff_summary.is_empty() {
+            pr_builder = pr_builder.diff_summary(&handoff_summary);
+        }
+        pr_builder = pr_builder.gate_result("Gate 3", "passed");
+        pr_builder = pr_builder.gate_result("Gate 5", "passed");
+
+        let branch = format!("swx/task-{}", &task.id.to_string()[..13.min(task.id.to_string().len())]);
+        let pr_request = pr_builder.into_request(&branch, &config.base_branch);
+
+        match client.create_pr(&pr_request).await {
+            Ok(pr) => {
+                info!(task = %task.id, pr_number = pr.number, url = %pr.html_url, "GitHub PR created");
+            }
+            Err(e) => {
+                warn!(task = %task.id, error = %e, "failed to create GitHub PR");
+            }
+        }
+    }
+
+    /// Sync GitHub issue labels when task state changes, if issue sync is enabled.
+    async fn github_sync_labels(&self, task_id: TaskId, new_state: &TaskState) {
+        let config = match &self.github_config {
+            Some(c) if c.issues && !c.owner.is_empty() && !c.repo.is_empty() => c,
+            _ => return,
+        };
+
+        let client = match swx_github::GitHubClient::from_env(&config.owner, &config.repo) {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+
+        let labels = swx_github::state_to_labels(new_state);
+
+        // Use the task's numeric issue number if tracked — for now we just log the intent.
+        // Full issue tracking requires a task-to-issue-number mapping table.
+        info!(
+            task = %task_id,
+            labels = ?labels,
+            "would sync GitHub issue labels (issue number mapping not yet implemented)"
+        );
+        // When issue-number mapping is available:
+        // client.set_issue_labels(issue_number, &label_strs).await;
+        let _ = client;
+    }
+
+    async fn cleanup_worktree(&mut self, task_id: &TaskId) {
+        if let Some(worktree_path) = self.worktree_paths.remove(task_id) {
+            let repo_root = self.resolve_project_root(task_id).await;
+            if let Some(root) = repo_root {
+                info!(task = %task_id, path = %worktree_path.display(), "cleaning up worktree");
+                if let Err(e) = swx_git::worktree::remove(&root, &worktree_path).await {
+                    warn!(task = %task_id, error = %e, "failed to remove worktree (may already be gone)");
+                }
+            }
+        }
+        self.handoff_summaries.remove(task_id);
+        // Ensure concurrency permit is released on cleanup
+        self.active_permits.remove(task_id);
+    }
+
+    /// Resolve the project root for a task.
+    async fn resolve_project_root(&self, task_id: &TaskId) -> Option<std::path::PathBuf> {
+        // Check per-task project root first
+        if let Some(ref roots) = self.shared_task_project_roots {
+            let roots = roots.lock().await;
+            if let Some(root) = roots.get(task_id) {
+                return Some(root.clone());
+            }
+        }
+        // Fall back to default project root
+        self.project_root.clone()
     }
 
     /// Check if all sub-tasks of a parent are terminal. If so, unblock the parent
@@ -1890,12 +2084,23 @@ impl Conductor {
             None => return,
         };
 
+        // Extract merge commit SHA from status detail if present
+        let merge_commit = if let MessagePayload::Status { detail, .. } = &msg.payload {
+            detail.clone().unwrap_or_default()
+        } else {
+            String::new()
+        };
+
         if let Err(e) = task.transition(TaskState::Merged) {
             error!(task = %task_id, error = %e, "failed to transition task to Merged after merge_complete");
             return;
         }
         self.update_task_in_store(&task).await;
         self.emit_state_change(task_id, Some(AgentId::Merger), "merged", Some("merge completed".into())).await;
+
+        // GitHub: create PR if integration is enabled
+        self.github_create_pr(&task, &merge_commit).await;
+
         self.post_merge_actions(&task).await;
     }
 
@@ -2540,6 +2745,7 @@ impl Conductor {
                             description: task.description.clone(),
                             handoff_summary: format!("Tree search winner (score: {:?})", winner_score),
                             acceptance_criteria: None,
+                            worktree_path: self.worktree_paths.get(&task.id).cloned(),
                         },
                     );
                     self.route_to_agent_nonblocking(&review_msg);

@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use sha2::Digest;
 use swx_core::agent::AgentId;
 use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
 use swx_llm::gateway::LlmGateway;
@@ -265,6 +266,8 @@ pub struct AgentRunner {
     max_context_tokens: usize,
     summarization_threshold: usize,
     stream_fanout: Option<StreamFanOut>,
+    /// Sandbox root for computing artifact checksums. If None, checksums are "unknown".
+    sandbox_root: Option<std::path::PathBuf>,
 }
 
 impl AgentRunner {
@@ -275,6 +278,7 @@ impl AgentRunner {
             max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
             summarization_threshold: DEFAULT_SUMMARIZATION_THRESHOLD,
             stream_fanout: None,
+            sandbox_root: None,
         }
     }
 
@@ -296,6 +300,17 @@ impl AgentRunner {
     /// Set a stream fan-out for broadcasting live LLM events to subscribers.
     pub fn with_stream_fanout(mut self, fanout: StreamFanOut) -> Self {
         self.stream_fanout = Some(fanout);
+        self
+    }
+
+    /// Set the stream fan-out on an already-constructed runner (mutable borrow).
+    pub fn set_stream_fanout(&mut self, fanout: StreamFanOut) {
+        self.stream_fanout = Some(fanout);
+    }
+
+    /// Set the sandbox root for computing real artifact checksums.
+    pub fn with_sandbox_root(mut self, root: std::path::PathBuf) -> Self {
+        self.sandbox_root = Some(root);
         self
     }
 
@@ -571,10 +586,23 @@ impl AgentRunner {
                             } else {
                                 ArtifactAction::Modified
                             };
+                            // Compute real SHA-256 checksum if sandbox root is available
+                            let checksum = if let Some(ref root) = self.sandbox_root {
+                                let resolved = root.join(path_str);
+                                match std::fs::read(&resolved) {
+                                    Ok(bytes) => {
+                                        let hash = sha2::Sha256::digest(&bytes);
+                                        Sha256(format!("{:x}", hash))
+                                    }
+                                    Err(_) => Sha256("unreadable".into()),
+                                }
+                            } else {
+                                Sha256("unknown".into())
+                            };
                             artifacts.push(Artifact {
                                 path: path_str.into(),
                                 action,
-                                checksum: Sha256("placeholder".into()),
+                                checksum,
                                 description: format!("{} by agent", tc.name),
                             });
                         }

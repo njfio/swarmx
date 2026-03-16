@@ -9,5 +9,5 @@ mod pr;
 mod issues;
 
 pub use client::GitHubClient;
-pub use pr::{PrRequest, PrResponse};
-pub use issues::{IssueRequest, IssueResponse, IssueComment};
+pub use pr::{PrBodyBuilder, PrRequest, PrResponse};
+pub use issues::{state_to_labels, IssueRequest, IssueResponse, IssueComment};

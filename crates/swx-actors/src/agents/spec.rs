@@ -6,6 +6,7 @@ use swx_llm::gateway::LlmGateway;
 use tracing::info;
 
 use crate::actor::Actor;
+use crate::streaming::StreamFanOut;
 use crate::tools::{build_planning_tools, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
@@ -62,6 +63,11 @@ impl SpecAgent {
             state: AgentState::Idle,
             runner: AgentRunner::new(gateway),
         }
+    }
+
+    pub fn with_stream_fanout(mut self, fanout: StreamFanOut) -> Self {
+        self.runner.set_stream_fanout(fanout);
+        self
     }
 }
 
