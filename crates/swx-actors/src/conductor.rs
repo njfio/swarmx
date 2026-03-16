@@ -27,6 +27,7 @@ struct PlanningContext {
     spec_output: Option<String>,
     architecture_output: Option<String>,
     gate1_attempts: u32,
+    gate2_attempts: u32,
 }
 
 /// Tracks which assurance agents have pending reviews for a task.
@@ -886,6 +887,7 @@ impl Conductor {
                 spec_output: None,
                 architecture_output: None,
                 gate1_attempts: 0,
+                gate2_attempts: 0,
             });
             let spec_msg = Message::new(
                 AgentId::Conductor,
@@ -1581,6 +1583,35 @@ impl Conductor {
                 if let Err(reason) = check_gate2(&summary) {
                     warn!(task = %task_id, %reason, "gate 2 failed");
                     self.emit_state_change(task_id, Some(AgentId::Architect), "gate2_failed", Some(reason.clone())).await;
+                    // Send reflection
+                    if let Some(task) = self.load_task(&task_id).await {
+                        self.send_reflection_request(&task, &format!("gate2_fail: {}", reason), false).await;
+                    }
+                    // Retry: re-send to architect with feedback about what sections are missing
+                    let gate2_attempts = self.planning_state.get(&task_id)
+                        .map(|ctx| ctx.gate2_attempts).unwrap_or(0);
+                    if gate2_attempts < 2 {
+                        info!(task = %task_id, attempt = gate2_attempts + 1, "retrying architect agent with gate 2 feedback");
+                        if let Some(ctx) = self.planning_state.get_mut(&task_id) {
+                            ctx.gate2_attempts += 1;
+                            let description = format!(
+                                "# Original Task\n{}\n\n# Specification\n{}\n\n[Gate 2 FAILED]: {}. Your output MUST include these exact markdown headers: \
+                                 \"## Approach\", \"## Data Design\", \"## API Contracts\", \
+                                 \"## Shared Types\", \"## File Boundaries\", \"## Risks\" (with severity and mitigations). Please try again.",
+                                ctx.original_description,
+                                ctx.spec_output.as_deref().unwrap_or(""),
+                                reason
+                            );
+                            let worktree_path = ctx.worktree_path.clone();
+                            let arch_msg = Message::new(
+                                AgentId::Conductor, AgentId::Architect,
+                                MessageKind::TaskAssign, task_id,
+                                MessagePayload::TaskAssign { description, worktree_path },
+                            );
+                            self.route_to_agent_nonblocking(&arch_msg);
+                        }
+                        return;
+                    }
                     self.planning_state.remove(&task_id);
                     self.escalate_to_arbiter_hold(task_id, &reason).await;
                     return;
