@@ -216,7 +216,7 @@ pub struct ConductorConfig {
     pub max_concurrent_agents: usize,
 }
 
-fn default_max_amend_attempts() -> u8 { 3 }
+fn default_max_amend_attempts() -> u8 { 5 }
 fn default_planning_enabled() -> bool { true }
 fn default_merge_target() -> String { "master".into() }
 fn default_max_concurrent_agents() -> usize { 8 }
@@ -401,24 +401,24 @@ default_model = "claude-opus-4-6"
     #[test]
     fn conductor_config_defaults() {
         let config = ConductorConfig::default();
-        assert_eq!(config.max_amend_attempts, 3);
+        assert_eq!(config.max_amend_attempts, 5);
     }
 
     #[test]
     fn conductor_config_from_toml() {
         let toml_str = r#"
 [conductor]
-max_amend_attempts = 5
+max_amend_attempts = 7
 "#;
         let project: ProjectFile = toml::from_str(toml_str).unwrap();
-        assert_eq!(project.conductor.max_amend_attempts, 5);
+        assert_eq!(project.conductor.max_amend_attempts, 7);
     }
 
     #[test]
     fn conductor_config_missing_section_uses_default() {
         let toml_str = "";
         let project: ProjectFile = toml::from_str(toml_str).unwrap();
-        assert_eq!(project.conductor.max_amend_attempts, 3);
+        assert_eq!(project.conductor.max_amend_attempts, 5);
     }
 
     #[test]
