@@ -2072,7 +2072,12 @@ impl Conductor {
         let gate5_result = self.gatekeeper.check_gate5(task).await;
 
         if !gate5_result.passed() {
-            info!(task = %task.id, output = %gate5_result.output, "gate 5 failed");
+            warn!(task = %task.id, output = %gate5_result.output, "gate 5 failed");
+            self.emit_state_change(task.id, task.agent, "gate5_failed",
+                Some(format!("gate 5: {}", gate5_result.output))).await;
+            // Gate 5 failures are structural (prerequisite not met), not quality issues.
+            // Escalate so the user can see what's wrong rather than silently stalling.
+            self.escalate_to_arbiter_hold(task.id, &format!("gate 5 failed: {}", gate5_result.output)).await;
             return;
         }
 
