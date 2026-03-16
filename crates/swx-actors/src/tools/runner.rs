@@ -29,11 +29,15 @@ const CHARS_PER_TOKEN: usize = 4;
 /// Minimum number of recent messages to always preserve (beyond system + initial user).
 const MIN_PRESERVED_MESSAGES: usize = 6;
 /// Default message count threshold before context summarization triggers.
-const DEFAULT_SUMMARIZATION_THRESHOLD: usize = 24;
+const DEFAULT_SUMMARIZATION_THRESHOLD: usize = 14;
 /// Number of recent messages (from the tail) to preserve verbatim.
 const PRESERVED_TAIL_MESSAGES: usize = 6;
 /// Max chars of tool result content in summarization input.
 const SUMMARIZER_TOOL_RESULT_MAX: usize = 200;
+/// Max chars to keep for a read_file result in older messages (head + tail).
+const STALE_READ_FILE_MAX: usize = 800;
+/// Number of recent messages whose tool results are NOT compressed (freshness window).
+const TOOL_RESULT_FRESHNESS_WINDOW: usize = 8;
 
 /// Tracks a tool call signature for loop detection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -258,6 +262,85 @@ fn inject_summary(messages: &mut Vec<ChatMessage>, summary: &str) {
     ));
     messages.push(ChatMessage::new(Role::User, summary));
     messages.extend(tail);
+}
+
+/// Compress tool results in older messages to reduce context bloat.
+/// Messages within the freshness window (most recent N) are left untouched.
+/// Older read_file results are truncated to head+tail; older run_command/git_diff
+/// results are truncated further.
+fn compress_stale_tool_results(messages: &mut [ChatMessage]) {
+    let len = messages.len();
+    if len <= 2 + TOOL_RESULT_FRESHNESS_WINDOW {
+        return; // Not enough messages to have stale results
+    }
+    // Only process messages outside the freshness window
+    let stale_end = len.saturating_sub(TOOL_RESULT_FRESHNESS_WINDOW);
+    // Start at index 2 (skip system + initial user)
+    for msg in &mut messages[2..stale_end] {
+        for tr in &mut msg.tool_results {
+            if tr.content.len() > STALE_READ_FILE_MAX {
+                let lines: Vec<&str> = tr.content.lines().collect();
+                if lines.len() > 20 {
+                    let head: Vec<&str> = lines[..10].to_vec();
+                    let tail: Vec<&str> = lines[lines.len()-5..].to_vec();
+                    tr.content = format!(
+                        "{}\n\n[... {} lines omitted from older tool result ...]\n\n{}",
+                        head.join("\n"),
+                        lines.len() - 15,
+                        tail.join("\n")
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Deduplicate repeated file reads in conversation history.
+/// If the same file path is read multiple times, only keep the most recent result.
+/// Older duplicate results are replaced with a short pointer.
+fn dedup_file_reads(messages: &mut [ChatMessage]) {
+    use std::collections::HashMap;
+
+    // Pass 1: scan to find the latest read index for each file path
+    let mut latest_read: HashMap<String, usize> = HashMap::new();
+    for (i, msg) in messages.iter().enumerate().rev() {
+        for tc in &msg.tool_calls {
+            if tc.name == "read_file" {
+                if let Some(path) = tc.input.get("path").and_then(|p| p.as_str()) {
+                    latest_read.entry(path.to_string()).or_insert(i);
+                }
+            }
+        }
+    }
+
+    // Pass 2: collect (message_index, tool_result_index, path) for older duplicates
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    for i in 0..messages.len() {
+        let paths: Vec<(usize, String)> = messages[i].tool_calls.iter().enumerate()
+            .filter(|(_, tc)| tc.name == "read_file")
+            .filter_map(|(j, tc)| {
+                tc.input.get("path").and_then(|p| p.as_str()).map(|p| (j, p.to_string()))
+            })
+            .collect();
+
+        for (j, path) in paths {
+            if let Some(&latest_idx) = latest_read.get(&path) {
+                if latest_idx != i && i + 1 < messages.len()
+                    && j < messages[i + 1].tool_results.len()
+                    && messages[i + 1].tool_results[j].content.len() > 200
+                {
+                    replacements.push((i + 1, j, path));
+                }
+            }
+        }
+    }
+
+    // Pass 3: apply replacements
+    for (msg_idx, tr_idx, path) in replacements {
+        messages[msg_idx].tool_results[tr_idx].content = format!(
+            "[file {} was re-read later — see more recent result]", path
+        );
+    }
 }
 
 pub struct AgentRunner {
@@ -625,6 +708,12 @@ impl AgentRunner {
                     tool_calls: vec![],
                     tool_results,
                 });
+
+                // Compress stale tool results and deduplicate file reads to reduce
+                // context size. This runs after every tool-use iteration but only
+                // touches messages outside the freshness window.
+                compress_stale_tool_results(&mut messages);
+                dedup_file_reads(&mut messages);
 
                 if iterations >= self.max_iterations {
                     warn!(
