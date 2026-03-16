@@ -140,7 +140,8 @@ pub struct Conductor {
     /// Sender side of dispatch channel, cloned into background tasks.
     dispatch_tx: mpsc::Sender<DispatchOutcome>,
     /// Direct skill registry reference (independent of MemoryStore).
-    skill_registry_direct: Option<Arc<swx_memory::skills::SkillRegistry>>,
+    /// Wrapped in RwLock for record_invocation() mutation.
+    skill_registry_direct: Option<Arc<std::sync::RwLock<swx_memory::skills::SkillRegistry>>>,
 }
 
 /// Resolve an agent hint to an AgentId, falling back to LLM classification.
@@ -273,13 +274,24 @@ impl Conductor {
 
     /// Set the skill registry directly (independent of MemoryStore).
     pub fn set_skill_registry(&mut self, registry: Arc<swx_memory::skills::SkillRegistry>) {
-        self.skill_registry_direct = Some(registry);
+        self.skill_registry_direct = Some(Arc::new(std::sync::RwLock::new(
+            Arc::try_unwrap(registry).unwrap_or_else(|arc| (*arc).clone())
+        )));
+    }
+
+    /// Record a skill invocation on the shared registry.
+    fn record_skill_invocation(&self, skill_id: &str, success: bool) {
+        if let Some(ref rw) = self.skill_registry_direct {
+            if let Ok(mut reg) = rw.write() {
+                reg.record_invocation(skill_id, success);
+            }
+        }
     }
 
     /// Return a cloned SkillRegistry wrapped in an Arc, if a memory store is configured.
     fn skill_registry(&self) -> Option<Arc<swx_memory::skills::SkillRegistry>> {
-        if let Some(ref sr) = self.skill_registry_direct {
-            Some(sr.clone())
+        if let Some(ref rw) = self.skill_registry_direct {
+            rw.read().ok().map(|reg| Arc::new(reg.clone()))
         } else {
             self.memory.as_ref().map(|m| Arc::new(m.skills().clone()))
         }
@@ -1430,6 +1442,8 @@ impl Conductor {
                             .entry(task.id)
                             .or_default()
                             .push(skill_id.clone());
+                        // Update invocation count on the registry
+                        self.record_skill_invocation(skill_id, result.success);
 
                         // Emit skill invocation event
                         let output_summary = if result.success {

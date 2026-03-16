@@ -204,20 +204,22 @@ impl Actor for SkillEvolver {
 
             let mut status = EvolutionStatus::Proposed;
 
-            // Apply if AutoApply and enabled
+            // Compute the new body by applying the edit (needed for both auto-apply and storage)
+            let new_body = apply_skill_edit(
+                &skill_body,
+                &parsed.action,
+                &parsed.target_text,
+                &parsed.new_text,
+            );
+
+            // Apply immediately if AutoApply and enabled
             if safety_tier == SafetyTier::AutoApply && self.config.auto_apply_enabled {
-                let edit_result = apply_skill_edit(
-                    &skill_body,
-                    &parsed.action,
-                    &parsed.target_text,
-                    &parsed.new_text,
-                );
-                if let Some(new_body) = edit_result {
+                if let Some(ref body) = new_body {
                     if let Some(meta) = self.skills.get(skill_id) {
                         // Backup original before modifying
                         let backup_path = meta.path.with_extension("md.bak");
                         let _ = std::fs::copy(&meta.path, &backup_path);
-                        if write_skill_body(&meta.path, &new_body).is_ok() {
+                        if write_skill_body(&meta.path, body).is_ok() {
                             status = EvolutionStatus::Applied;
                             applied += 1;
                             tracing::info!(skill = %skill_id, "auto-applied evolution");
@@ -226,8 +228,9 @@ impl Actor for SkillEvolver {
                 }
             }
 
-            // Store the original body for potential rollback
-            let diff = skill_body.clone();
+            // Store the proposed new content so it can be applied on approval.
+            // Falls back to original body if the edit didn't produce a result.
+            let diff = new_body.unwrap_or_else(|| skill_body.clone());
 
             let now = Utc::now();
             let applied_at = if status == EvolutionStatus::Applied {
