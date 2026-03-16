@@ -32,6 +32,7 @@ struct PlanningContext {
 /// Tracks which assurance agents have pending reviews for a task.
 struct AssuranceState {
     pending: HashSet<AgentId>,
+    collected_feedback: Vec<(AgentId, swx_core::message::Feedback)>,
 }
 
 /// Tracks an applied evolution for auto-rollback monitoring.
@@ -1210,6 +1211,26 @@ impl Conductor {
             }
         }
 
+        // Auto-resume: if the task is in ArbiterHold but the agent produced a valid
+        // handoff (was working when hold was triggered), transition back to InProgress
+        // so the normal Gate 3 pipeline can proceed.
+        if matches!(task.state, TaskState::ArbiterHold { .. }) {
+            info!(
+                task = %task_id,
+                from = %msg.from,
+                "agent completed work while task was in ArbiterHold, auto-resuming"
+            );
+            if let Err(e) = task.transition(TaskState::InProgress) {
+                error!(task = %task_id, error = %e, "failed to auto-resume from ArbiterHold");
+                return;
+            }
+            self.update_task_in_store(&task).await;
+            self.emit_state_change(
+                task_id, Some(msg.from), "auto_resumed",
+                Some("agent handoff received while in ArbiterHold, auto-resuming".into())
+            ).await;
+        }
+
         // Gate 3: Implementation Complete
         let worktree = self.worktree_paths.get(&task_id).cloned();
         let worktree_path = worktree.unwrap_or_else(|| PathBuf::from("."));
@@ -1457,6 +1478,7 @@ impl Conductor {
             self.gateway.set_task_budget(&task.id.to_string(), assurance_budget).await;
             self.assurance_state.insert(task.id, AssuranceState {
                 pending: assurance_agents.clone(),
+                collected_feedback: Vec::new(),
             });
             let acceptance_criteria = {
                 let source_id = task.parent_id.unwrap_or(task.id);
@@ -1772,6 +1794,10 @@ impl Conductor {
             }
         };
         info!(task = %task_id, agent = %target, "sub-task routed");
+        // Cache worktree path so Gate 3 and assurance agents can find it later
+        if let Some(ref wt) = worktree_path {
+            self.worktree_paths.insert(task_id, wt.clone());
+        }
         // Update task: assign agent and transition Created → Assigned → InProgress
         if let Some(mut task) = self.load_task(&task_id).await {
             task.agent = Some(target);
@@ -1813,6 +1839,10 @@ impl Conductor {
         target: AgentId,
     ) {
         info!(task = %task_id, agent = %target, "sub-task routed");
+        // Cache worktree path so Gate 3 and assurance agents can find it later
+        if let Some(ref wt) = worktree_path {
+            self.worktree_paths.insert(task_id, wt.clone());
+        }
         // Update task: assign agent and transition Created → Assigned → InProgress
         if let Some(mut task) = self.load_task(&task_id).await {
             task.agent = Some(target);
@@ -1880,30 +1910,47 @@ impl Conductor {
         }
     }
 
-    /// Handle Feedback messages — forward to Resolver.
+    /// Handle Feedback messages — accumulate in AssuranceState until all agents respond.
+    /// When all assurance agents have responded (mix of approvals + feedback),
+    /// bundle feedback into a single resolver request (one review cycle = one amend count).
     async fn handle_feedback(&mut self, msg: &Message) {
-        info!(from = %msg.from, task = %msg.task_ref, "feedback received, routing to resolver");
-        // Emit event so assurance agent feedback is visible in the dashboard
-        let detail = match &msg.payload {
-            MessagePayload::Feedback(fb) => Some(format!("{} sent feedback: {}", msg.from, truncate_output(&fb.description, 200))),
-            _ => Some(format!("{} sent feedback", msg.from)),
+        let task_id = msg.task_ref;
+        let feedback = match &msg.payload {
+            MessagePayload::Feedback(fb) => fb.clone(),
+            _ => return,
         };
-        self.emit_state_change(msg.task_ref, Some(msg.from), "feedback", detail).await;
 
-        let resolver_msg = Message::new(
-            msg.from,
-            AgentId::Resolver,
-            MessageKind::Feedback,
-            msg.task_ref,
-            msg.payload.clone(),
-        );
-        self.route_to_agent_nonblocking(&resolver_msg);
+        // Emit event for dashboard visibility
+        let detail = Some(format!("{} sent feedback: {}", msg.from, truncate_output(&feedback.description, 200)));
+        self.emit_state_change(task_id, Some(msg.from), "feedback", detail).await;
+
+        // Accumulate feedback in AssuranceState and remove sender from pending
+        let all_done = if let Some(state) = self.assurance_state.get_mut(&task_id) {
+            state.collected_feedback.push((msg.from, feedback));
+            state.pending.remove(&msg.from);
+            state.pending.is_empty()
+        } else {
+            // No assurance state (feedback outside review cycle) — route directly
+            info!(from = %msg.from, task = %task_id, "feedback received outside review cycle, routing directly to resolver");
+            let resolver_msg = Message::new(
+                msg.from, AgentId::Resolver,
+                MessageKind::Feedback, task_id,
+                msg.payload.clone(),
+            );
+            self.route_to_agent_nonblocking(&resolver_msg);
+            return;
+        };
+
+        if all_done {
+            self.finalize_assurance_round(task_id).await;
+        }
     }
 
-    /// Handle approval from an assurance agent. When all pending agents have approved,
-    /// advance through Gate 5.
+    /// Handle approval from an assurance agent. When all pending agents have responded,
+    /// finalize the review round (advance Gate 5 or bundle feedback to resolver).
     async fn handle_assurance_approved(&mut self, task_id: TaskId, agent_id: AgentId) {
-        self.emit_state_change(task_id, Some(agent_id), "review_approved", Some(format!("{} approved", agent_id))).await;
+        self.emit_state_change(task_id, Some(agent_id), "review_approved",
+            Some(format!("{} approved", agent_id))).await;
 
         let all_done = if let Some(state) = self.assurance_state.get_mut(&task_id) {
             state.pending.remove(&agent_id);
@@ -1913,10 +1960,69 @@ impl Conductor {
         };
 
         if all_done {
-            self.assurance_state.remove(&task_id);
+            self.finalize_assurance_round(task_id).await;
+        }
+    }
+
+    /// Called when all assurance agents have responded (mix of approvals + feedback).
+    /// If all approved, advance Gate 5. If any sent feedback, bundle into one resolver request.
+    async fn finalize_assurance_round(&mut self, task_id: TaskId) {
+        let state = match self.assurance_state.remove(&task_id) {
+            Some(s) => s,
+            None => return,
+        };
+
+        if state.collected_feedback.is_empty() {
+            // All approved — advance through Gate 5
             if let Some(mut task) = self.load_task(&task_id).await {
                 self.advance_through_gate5(&mut task).await;
             }
+        } else {
+            // Bundle all feedback into one resolver request (one amend count)
+            use swx_core::message::{Feedback, Severity};
+
+            let max_severity = state.collected_feedback.iter()
+                .map(|(_, fb)| match fb.severity {
+                    Severity::Blocker => 4u8,
+                    Severity::Major => 3,
+                    Severity::Minor => 2,
+                    Severity::Suggestion => 1,
+                })
+                .max()
+                .unwrap_or(1);
+            let severity = match max_severity {
+                4 => Severity::Blocker,
+                3 => Severity::Major,
+                2 => Severity::Minor,
+                _ => Severity::Suggestion,
+            };
+
+            let combined_description = state.collected_feedback.iter()
+                .map(|(agent, fb)| format!("[{}] ({:?}) {}", agent, fb.severity, fb.description))
+                .collect::<Vec<_>>()
+                .join("\n\n---\n\n");
+
+            info!(
+                task = %task_id,
+                feedback_count = state.collected_feedback.len(),
+                severity = ?severity,
+                "bundled assurance feedback into single resolver request"
+            );
+
+            let bundled = Feedback {
+                severity,
+                location: state.collected_feedback[0].1.location.clone(),
+                description: combined_description,
+                evidence: String::new(),
+                recommendation: "Address all issues listed above.".to_string(),
+            };
+
+            let resolver_msg = Message::new(
+                AgentId::Conductor, AgentId::Resolver,
+                MessageKind::Feedback, task_id,
+                MessagePayload::Feedback(bundled),
+            );
+            self.route_to_agent_nonblocking(&resolver_msg);
         }
     }
 
@@ -2390,6 +2496,20 @@ impl Conductor {
             Some(t) => t,
             None => return,
         };
+
+        // Debounce: if task is already InProgress (agent working on previous amend),
+        // don't burn an amend count. Feedback will be addressed in the next review cycle.
+        if matches!(task.state, TaskState::InProgress) {
+            info!(
+                task = %task_id,
+                "amend requested but agent is already working (InProgress), skipping to avoid burning amend count"
+            );
+            self.emit_state_change(
+                task_id, task.agent, "amend_debounced",
+                Some("feedback received while agent is working, will be addressed in next cycle".into())
+            ).await;
+            return;
+        }
 
         // Get current amend attempt count (persistent counter on Task struct)
         let current_attempt = task.amend_count;
