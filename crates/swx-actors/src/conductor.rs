@@ -2369,6 +2369,88 @@ impl Conductor {
             None => return,
         };
 
+        // Consolidate sub-task branches into the parent branch.
+        // Each sub-task worked on its own branch (task/{sub-task-id}).
+        // Before merging the parent into develop/master, we need to merge all
+        // sub-task branches into the parent branch so their work is included.
+        let parent_branch = parent.branch.clone().unwrap_or_else(|| format!("task/{}", parent.id));
+        let repo_path = {
+            let per_task = if let Some(ref shared) = self.shared_task_project_roots {
+                let roots = shared.lock().await;
+                roots.get(&parent_id).cloned()
+            } else {
+                None
+            };
+            per_task
+                .or_else(|| parent.project_path.clone())
+                .or_else(|| self.project_root.clone())
+        };
+
+        if let Some(ref repo) = repo_path {
+            // Collect sub-task branches
+            let sub_branches: Vec<String> = {
+                let store = self.store.lock().await;
+                if let Ok(all_tasks) = store.list_tasks(None, None) {
+                    all_tasks.iter()
+                        .filter(|t| t.parent_id == Some(parent_id) && !matches!(t.state, TaskState::Cancelled))
+                        .filter_map(|t| t.branch.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            };
+
+            if !sub_branches.is_empty() {
+                info!(
+                    parent = %parent_id,
+                    count = sub_branches.len(),
+                    "consolidating sub-task branches into parent branch"
+                );
+
+                // Checkout the parent branch in the parent's worktree
+                let parent_wt = self.worktree_paths.get(&parent_id)
+                    .cloned()
+                    .unwrap_or_else(|| repo.join(".worktrees").join(parent_id.to_string()));
+
+                // Use the repo root for git operations (worktree inherits the repo)
+                let git_dir = if parent_wt.exists() { &parent_wt } else { repo };
+
+                // Ensure we're on the parent branch
+                if let Err(e) = swx_git::ops::git(git_dir, &["checkout", &parent_branch]).await {
+                    warn!(parent = %parent_id, error = %e, "failed to checkout parent branch, trying from repo root");
+                    if let Err(e2) = swx_git::ops::git(repo, &["checkout", &parent_branch]).await {
+                        error!(parent = %parent_id, error = %e2, "failed to checkout parent branch from repo root");
+                    }
+                }
+
+                let mut merged_count = 0u32;
+                let mut failed_branches = Vec::new();
+                for sub_branch in &sub_branches {
+                    match swx_git::ops::git(git_dir, &["merge", "--no-ff", sub_branch, "-m",
+                        &format!("merge: {} into {}", sub_branch, parent_branch)]).await
+                    {
+                        Ok(_) => {
+                            merged_count += 1;
+                            info!(parent = %parent_id, branch = %sub_branch, "sub-task branch merged into parent");
+                        }
+                        Err(e) => {
+                            warn!(parent = %parent_id, branch = %sub_branch, error = %e,
+                                "failed to merge sub-task branch, attempting abort + continue");
+                            let _ = swx_git::ops::git(git_dir, &["merge", "--abort"]).await;
+                            failed_branches.push(sub_branch.clone());
+                        }
+                    }
+                }
+
+                self.emit_state_change(parent_id, None, "branches_consolidated",
+                    Some(format!("merged {}/{} sub-task branches into parent branch{}",
+                        merged_count, sub_branches.len(),
+                        if failed_branches.is_empty() { String::new() }
+                        else { format!(" (failed: {})", failed_branches.join(", ")) }
+                    ))).await;
+            }
+        }
+
         // Transition: Blocked → InProgress → InReview → Approved
         // (Parent task itself doesn't need re-execution; sub-tasks already did the work)
         if let Err(e) = parent.transition(TaskState::InProgress) {
@@ -2391,25 +2473,15 @@ impl Conductor {
         self.emit_state_change(parent_id, parent.agent, "approved",
             Some("all sub-tasks completed, parent ready for merge".into())).await;
 
-        // Now route the parent task to merger (it has the actual branch)
+        // Now route the parent task to merger (it has the consolidated branch)
         if self.agents.contains_key(&AgentId::Merger) {
-            let branch = parent.branch.clone().unwrap_or_else(|| format!("task/{}", parent.id));
-            let repo_path = {
-                let per_task = if let Some(ref shared) = self.shared_task_project_roots {
-                    let roots = shared.lock().await;
-                    roots.get(&parent_id).cloned()
-                } else {
-                    None
-                };
-                per_task.or_else(|| self.project_root.clone())
-            };
             let merge_msg = Message::new(
                 AgentId::Conductor,
                 AgentId::Merger,
                 MessageKind::MergeRequest,
                 parent_id,
                 MessagePayload::MergeRequest {
-                    branch,
+                    branch: parent_branch,
                     target: self.config.merge_target.clone(),
                     repo_path,
                 },
