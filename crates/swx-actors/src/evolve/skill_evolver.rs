@@ -212,25 +212,37 @@ impl Actor for SkillEvolver {
                 &parsed.new_text,
             );
 
+            // If the edit couldn't find the target text, skip this evolution entirely.
+            // Storing the original body would cause a no-op on approval.
+            let new_body = match new_body {
+                Some(body) => body,
+                None => {
+                    tracing::warn!(
+                        skill = %skill_id,
+                        action = %parsed.action,
+                        target = %parsed.target_text,
+                        "skill edit target text not found in body, skipping evolution"
+                    );
+                    continue;
+                }
+            };
+
             // Apply immediately if AutoApply and enabled
             if safety_tier == SafetyTier::AutoApply && self.config.auto_apply_enabled {
-                if let Some(ref body) = new_body {
-                    if let Some(meta) = self.skills.get(skill_id) {
-                        // Backup original before modifying
-                        let backup_path = meta.path.with_extension("md.bak");
-                        let _ = std::fs::copy(&meta.path, &backup_path);
-                        if write_skill_body(&meta.path, body).is_ok() {
-                            status = EvolutionStatus::Applied;
-                            applied += 1;
-                            tracing::info!(skill = %skill_id, "auto-applied evolution");
-                        }
+                if let Some(meta) = self.skills.get(skill_id) {
+                    // Backup original before modifying
+                    let backup_path = meta.path.with_extension("md.bak");
+                    let _ = std::fs::copy(&meta.path, &backup_path);
+                    if write_skill_body(&meta.path, &new_body).is_ok() {
+                        status = EvolutionStatus::Applied;
+                        applied += 1;
+                        tracing::info!(skill = %skill_id, "auto-applied evolution");
                     }
                 }
             }
 
-            // Store the proposed new content so it can be applied on approval.
-            // Falls back to original body if the edit didn't produce a result.
-            let diff = new_body.unwrap_or_else(|| skill_body.clone());
+            // Store the proposed new content for application on approval.
+            let diff = new_body;
 
             let now = Utc::now();
             let applied_at = if status == EvolutionStatus::Applied {
@@ -434,6 +446,64 @@ fn classify_safety_tier(section: &str) -> SafetyTier {
 // Skill editing
 // ---------------------------------------------------------------------------
 
+/// Find target_text in body with fuzzy matching.
+/// Tries exact match first, then trimmed line matching, then normalized whitespace.
+fn find_fuzzy(body: &str, target_text: &str) -> Option<(usize, usize)> {
+    // Exact match
+    if let Some(pos) = body.find(target_text) {
+        return Some((pos, pos + target_text.len()));
+    }
+
+    // Trimmed: try matching each line after trimming whitespace
+    let target_trimmed = target_text.trim();
+    for (i, line) in body.lines().enumerate() {
+        if line.trim() == target_trimmed {
+            let pos = body.lines().take(i).map(|l| l.len() + 1).sum::<usize>();
+            return Some((pos, pos + line.len()));
+        }
+    }
+
+    // Normalized whitespace: collapse all whitespace to single spaces
+    let normalize = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let body_norm = normalize(body);
+    let target_norm = normalize(target_text);
+    if let Some(norm_pos) = body_norm.find(&target_norm) {
+        // Map back to approximate position in original body
+        // Find the start by counting characters
+        let mut orig_pos = 0;
+        let mut norm_count = 0;
+        for (i, ch) in body.char_indices() {
+            if !ch.is_whitespace() {
+                if norm_count == norm_pos {
+                    orig_pos = i;
+                    break;
+                }
+                norm_count += 1;
+            } else if norm_count > 0 && norm_count < norm_pos {
+                norm_count += 1; // count collapsed space
+            }
+        }
+        // Find the end similarly
+        let mut end_pos = body.len();
+        let target_end = norm_pos + target_norm.len();
+        let mut nc = 0;
+        for (i, ch) in body.char_indices() {
+            if !ch.is_whitespace() {
+                nc += 1;
+            } else if nc > 0 {
+                nc += 1;
+            }
+            if nc >= target_end {
+                end_pos = i + ch.len_utf8();
+                break;
+            }
+        }
+        return Some((orig_pos, end_pos));
+    }
+
+    None
+}
+
 fn apply_skill_edit(
     body: &str,
     action: &str,
@@ -441,43 +511,54 @@ fn apply_skill_edit(
     new_text: &str,
 ) -> Option<String> {
     if target_text.is_empty() {
+        // Empty target with insert_after at end of file
+        if action == "insert_after" {
+            let mut result = body.to_string();
+            result.push('\n');
+            result.push_str(new_text);
+            return Some(result);
+        }
         return None;
     }
 
     match action {
         "replace" => {
-            if body.contains(target_text) {
-                Some(body.replacen(target_text, new_text, 1))
+            if let Some((start, end)) = find_fuzzy(body, target_text) {
+                let mut result = body[..start].to_string();
+                result.push_str(new_text);
+                result.push_str(&body[end..]);
+                Some(result)
             } else {
                 None
             }
         }
         "insert_after" => {
-            if let Some(pos) = body.find(target_text) {
-                let insert_pos = pos + target_text.len();
-                let mut result = body[..insert_pos].to_string();
+            if let Some((_, end)) = find_fuzzy(body, target_text) {
+                let mut result = body[..end].to_string();
                 result.push('\n');
                 result.push_str(new_text);
-                result.push_str(&body[insert_pos..]);
+                result.push_str(&body[end..]);
                 Some(result)
             } else {
                 None
             }
         }
         "insert_before" => {
-            if let Some(pos) = body.find(target_text) {
-                let mut result = body[..pos].to_string();
+            if let Some((start, _)) = find_fuzzy(body, target_text) {
+                let mut result = body[..start].to_string();
                 result.push_str(new_text);
                 result.push('\n');
-                result.push_str(&body[pos..]);
+                result.push_str(&body[start..]);
                 Some(result)
             } else {
                 None
             }
         }
         "delete" => {
-            if body.contains(target_text) {
-                Some(body.replacen(target_text, "", 1))
+            if let Some((start, end)) = find_fuzzy(body, target_text) {
+                let mut result = body[..start].to_string();
+                result.push_str(&body[end..]);
+                Some(result)
             } else {
                 None
             }
