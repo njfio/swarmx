@@ -9,13 +9,15 @@ use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
 use swx_llm::gateway::LlmGateway;
 use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::task::JoinSet;
 use tracing::{info, warn, error};
+
+use crate::router::TaskRouter;
 
 use crate::actor::ActorHandle;
 use crate::artifact_materializer;
 use crate::gatekeeper::{GateKeeper, SharedStore};
 use crate::planning::{check_gate1, check_gate2, parse_sub_tasks};
-use crate::router::TaskRouter;
 use crate::tools::query_peer::PendingQueries;
 
 /// Accumulated context for tasks in the planning phase.
@@ -42,6 +44,27 @@ struct EvolutionMonitor {
     failures: u32,
 }
 
+/// Result from a background task dispatch pipeline.
+/// The Conductor spawns classification/worktree work as background tokio tasks
+/// and receives results via a channel, allowing parallel task dispatch.
+enum DispatchOutcome {
+    /// Task is ready to be routed to an agent.
+    Ready {
+        task_id: TaskId,
+        target: AgentId,
+        description: String,
+        worktree_path: Option<PathBuf>,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        /// New worktree that was created (path, branch) — needs caching in Conductor state.
+        new_worktree: Option<(PathBuf, String)>,
+    },
+    /// Background dispatch failed — needs escalation.
+    Failed {
+        task_id: TaskId,
+        reason: String,
+    },
+}
+
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
 pub struct Conductor {
     agents: HashMap<AgentId, ActorHandle>,
@@ -59,7 +82,8 @@ pub struct Conductor {
     /// Map of task_id -> handoff summary for reviewer context.
     handoff_summaries: HashMap<TaskId, String>,
     /// Optional memory store for injecting context into task descriptions.
-    memory: Option<swx_memory::MemoryStore>,
+    /// Wrapped in Arc to allow sharing with background dispatch tasks.
+    memory: Option<Arc<swx_memory::MemoryStore>>,
     /// Counter for tasks since last skill evolution trigger.
     tasks_since_evolution: u32,
     /// Counter for tasks since last scaffold evolution trigger.
@@ -109,6 +133,44 @@ pub struct Conductor {
     agent_semaphore: Arc<tokio::sync::Semaphore>,
     /// Owned semaphore permits for active task executions. Released on Handoff or failure.
     active_permits: HashMap<TaskId, tokio::sync::OwnedSemaphorePermit>,
+    /// Channel for receiving results from background dispatch tasks (classification + worktree).
+    dispatch_rx: mpsc::Receiver<DispatchOutcome>,
+    /// Sender side of dispatch channel, cloned into background tasks.
+    dispatch_tx: mpsc::Sender<DispatchOutcome>,
+}
+
+/// Resolve an agent hint to an AgentId, falling back to LLM classification.
+/// This is a free function (not a method) so it can be used inside spawned tasks.
+async fn resolve_agent_hint_or_classify(
+    hint: Option<&str>,
+    description: &str,
+    available: &[AgentId],
+    task_id: &TaskId,
+    gateway: Arc<LlmGateway>,
+) -> AgentId {
+    if let Some(hint) = hint {
+        let normalized = hint.trim_start_matches('@');
+        match normalized {
+            "frontend" => return AgentId::Frontend,
+            "backend" => return AgentId::Backend,
+            "api" => return AgentId::Api,
+            "data" => return AgentId::Data,
+            "infra" => return AgentId::Infra,
+            "integrator" => return AgentId::Integrator,
+            "refactor" => return AgentId::Refactor,
+            "debug" => return AgentId::Debug,
+            "migrate" => return AgentId::Migrate,
+            "a11y" => return AgentId::A11y,
+            "i18n" => return AgentId::I18n,
+            _ => {} // Fall through to LLM classification
+        }
+    }
+    if available.is_empty() {
+        AgentId::Backend
+    } else {
+        let router = TaskRouter::new(gateway);
+        router.classify(description, available, &task_id.to_string()).await
+    }
 }
 
 impl Conductor {
@@ -122,6 +184,7 @@ impl Conductor {
         let gatekeeper = GateKeeper::new(store.clone());
         let router = TaskRouter::new(gateway.clone());
         let agent_semaphore = Arc::new(tokio::sync::Semaphore::new(config.max_concurrent_agents));
+        let (dispatch_tx, dispatch_rx) = mpsc::channel(64);
         Self {
             agents: HashMap::new(),
             inbox,
@@ -156,6 +219,8 @@ impl Conductor {
             github_config: None,
             agent_semaphore,
             active_permits: HashMap::new(),
+            dispatch_rx,
+            dispatch_tx,
         }
     }
 
@@ -198,7 +263,7 @@ impl Conductor {
 
     /// Set the memory store for injecting context into task descriptions.
     pub fn set_memory_store(&mut self, memory: swx_memory::MemoryStore) {
-        self.memory = Some(memory);
+        self.memory = Some(Arc::new(memory));
     }
 
     /// Return a cloned SkillRegistry wrapped in an Arc, if a memory store is configured.
@@ -379,10 +444,28 @@ impl Conductor {
     }
 
     /// Run the conductor's message routing loop.
+    ///
+    /// Uses `tokio::select!` to process both incoming messages and background
+    /// dispatch results concurrently. This allows multiple tasks to be classified
+    /// and dispatched in parallel rather than blocking the main loop on each
+    /// LLM classification call.
     pub async fn run(&mut self) {
         info!("conductor started");
 
-        while let Some(msg) = self.inbox.recv().await {
+        loop {
+        tokio::select! {
+            // Prefer dispatch results — they're cheap to finalize and unblock agents
+            biased;
+
+            outcome = self.dispatch_rx.recv() => {
+                if let Some(outcome) = outcome {
+                    self.finalize_dispatch(outcome).await;
+                }
+            }
+
+            msg = self.inbox.recv() => {
+            let Some(msg) = msg else { break };
+
             // Retry any pending sends from previous iterations
             self.drain_pending_sends();
 
@@ -558,9 +641,63 @@ impl Conductor {
                     self.route_to_agent_nonblocking(&msg);
                 }
             }
-        }
+            } // msg branch
+        } // select!
+        } // loop
 
         info!("conductor stopped");
+    }
+
+    /// Finalize a background dispatch result: cache state, load scaffold, route to agent.
+    async fn finalize_dispatch(&mut self, outcome: DispatchOutcome) {
+        match outcome {
+            DispatchOutcome::Ready {
+                task_id, target, description, worktree_path, permit, new_worktree,
+            } => {
+                // Store the semaphore permit
+                self.active_permits.insert(task_id, permit);
+
+                // Cache worktree path
+                if let Some((ref path, ref branch)) = new_worktree {
+                    self.worktree_paths.insert(task_id, path.clone());
+                    if let Some(mut task) = self.load_task(&task_id).await {
+                        task.branch = Some(branch.clone());
+                        self.update_task_in_store(&task).await;
+                    }
+                    self.emit_state_change(task_id, None, "worktree_created",
+                        Some(format!("{}", path.display()))).await;
+                } else if let Some(ref wt) = worktree_path {
+                    self.worktree_paths.entry(task_id).or_insert_with(|| wt.clone());
+                }
+
+                // Inject evolved scaffold context for the target agent
+                let scaffold_ctx = self.load_scaffold_context(target);
+                let description = if scaffold_ctx.is_empty() {
+                    description
+                } else {
+                    format!("{}{}", description, scaffold_ctx)
+                };
+
+                self.emit_state_change(task_id, Some(target), "in_progress",
+                    Some(format!("routed to {}", target))).await;
+
+                let routed_msg = Message::new(
+                    AgentId::Conductor,
+                    target,
+                    MessageKind::TaskAssign,
+                    task_id,
+                    MessagePayload::TaskAssign {
+                        description,
+                        worktree_path,
+                    },
+                );
+                self.route_to_agent_nonblocking(&routed_msg);
+            }
+            DispatchOutcome::Failed { task_id, reason } => {
+                error!(task = %task_id, reason = %reason, "background dispatch failed");
+                self.escalate_to_arbiter_hold(task_id, &reason).await;
+            }
+        }
     }
 
     /// Route a message to an agent without blocking. If the agent's mailbox is full,
@@ -616,19 +753,6 @@ impl Conductor {
             MessagePayload::TaskAssign { description, .. } => description.clone(),
             _ => return,
         };
-
-        // Acquire concurrency permit (blocks if at limit)
-        if !self.active_permits.contains_key(&task_id) {
-            match self.agent_semaphore.clone().acquire_owned().await {
-                Ok(permit) => {
-                    self.active_permits.insert(task_id, permit);
-                }
-                Err(_) => {
-                    error!(task = %task_id, "agent semaphore closed, cannot dispatch");
-                    return;
-                }
-            }
-        }
 
         // Resolve worktree for task isolation. Priority:
         // 1. Explicitly provided worktree_path in the message
@@ -766,101 +890,131 @@ impl Conductor {
             warn!(task = %task_id, "planning enabled but not all planning agents registered, falling through to normal routing");
         }
 
-        // Classify via router
+        // --- Execution path: spawn background task for LLM classification + context ---
+        // This allows the Conductor to continue processing other messages while
+        // the LLM classifies this task and memory context is assembled.
         let available = self.routable_agents();
-        let target = if available.is_empty() {
-            AgentId::Backend
-        } else {
-            self.router.classify(&description, &available, &task_id.to_string()).await
-        };
+        let semaphore = self.agent_semaphore.clone();
+        let store = self.store.clone();
+        let gateway = self.gateway.clone();
+        let memory = self.memory.clone();
+        let dispatch_tx = self.dispatch_tx.clone();
+        let task_budget = self.task_budget_default;
+        let has_permit = self.active_permits.contains_key(&task_id);
 
-        info!(task = %task_id, agent = %target, "task routed");
-
-        // Update task.agent and transition Created → Assigned → InProgress
-        if let Some(mut task) = self.load_task(&task_id).await {
-            task.agent = Some(target);
-            if matches!(task.state, TaskState::Created) {
-                let _ = task.transition(TaskState::Assigned);
-                let _ = task.transition(TaskState::InProgress);
-            }
-            self.update_task_in_store(&task).await;
-            self.emit_state_change(task_id, Some(target), "in_progress", Some(format!("routed to {}", target))).await;
-        }
-        // Set per-task token budget
-        self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
-
-        // Assemble context using ContextBuilder (PRD §11.4)
-        let description = {
-            use crate::context_builder::ContextBuilder;
-
-            // Default token budget (~180k tokens for Claude, leaving room for response)
-            let token_budget = 150_000;
-            let mut builder = ContextBuilder::new(token_budget)
-                .task_spec(&description);
-
-            // Inject memory context if available
-            if let Some(ref memory) = self.memory {
-                let agent_str = target.to_string();
-                let project_str = if let Some(task) = self.load_task(&task_id).await {
-                    task.project.to_string()
-                } else {
-                    String::new()
-                };
-                if !project_str.is_empty() {
-                    match memory
-                        .context_for_task(&description, &agent_str, &project_str, 5, 3)
-                        .await
-                    {
-                        Ok(ctx) => {
-                            let context_text =
-                                crate::evolve::reflection::format_memory_context(&ctx);
-                            if !context_text.is_empty() {
-                                // Split memory context into episodic and semantic if possible
-                                builder = builder.episodic_memories(&context_text);
-                            }
-                        }
-                        Err(e) => {
-                            warn!(error = %e, "failed to fetch memory context, continuing without it");
-                        }
+        tokio::spawn(async move {
+            // Acquire concurrency permit if not already held
+            let permit = if !has_permit {
+                match semaphore.acquire_owned().await {
+                    Ok(p) => p,
+                    Err(_) => {
+                        let _ = dispatch_tx.send(DispatchOutcome::Failed {
+                            task_id,
+                            reason: "agent semaphore closed, cannot dispatch".into(),
+                        }).await;
+                        return;
                     }
+                }
+            } else {
+                // Re-dispatch path: task already holds a permit, acquire a temporary one
+                // that will be dropped (the existing permit in active_permits is retained)
+                match semaphore.acquire_owned().await {
+                    Ok(p) => p,
+                    Err(_) => {
+                        let _ = dispatch_tx.send(DispatchOutcome::Failed {
+                            task_id,
+                            reason: "agent semaphore closed".into(),
+                        }).await;
+                        return;
+                    }
+                }
+            };
+
+            // Classify via router (LLM call — the main bottleneck this parallelizes)
+            let router = TaskRouter::new(gateway.clone());
+            let target = if available.is_empty() {
+                AgentId::Backend
+            } else {
+                router.classify(&description, &available, &task_id.to_string()).await
+            };
+
+            info!(task = %task_id, agent = %target, "task routed (background)");
+
+            // Update task.agent and transition Created → Assigned → InProgress
+            {
+                let s = store.lock().await;
+                if let Ok(mut task) = s.get_task(&task_id) {
+                    task.agent = Some(target);
+                    if matches!(task.state, TaskState::Created) {
+                        let _ = task.transition(TaskState::Assigned);
+                        let _ = task.transition(TaskState::InProgress);
+                    }
+                    let _ = s.update_task(&task);
                 }
             }
 
-            let built = builder.build();
+            // Set per-task token budget
+            gateway.set_task_budget(&task_id.to_string(), task_budget).await;
 
-            if !built.excluded.is_empty() {
-                info!(
-                    task = %task_id,
-                    excluded = built.excluded.len(),
-                    tokens = built.total_estimated_tokens,
-                    "context assembled with exclusions"
-                );
-            }
+            // Assemble context using ContextBuilder (PRD §11.4)
+            let description = {
+                use crate::context_builder::ContextBuilder;
 
-            // Use user_message as the enriched description
-            built.user_message
-        };
+                let token_budget = 150_000;
+                let mut builder = ContextBuilder::new(token_budget)
+                    .task_spec(&description);
 
-        // Inject evolved scaffold context for the target agent
-        let scaffold_ctx = self.load_scaffold_context(target);
-        let description = if scaffold_ctx.is_empty() {
-            description
-        } else {
-            format!("{}{}", description, scaffold_ctx)
-        };
+                // Inject memory context if available
+                if let Some(ref memory) = memory {
+                    let agent_str = target.to_string();
+                    let project_str = {
+                        let s = store.lock().await;
+                        s.get_task(&task_id).ok().map(|t| t.project.to_string()).unwrap_or_default()
+                    };
+                    if !project_str.is_empty() {
+                        match memory
+                            .context_for_task(&description, &agent_str, &project_str, 5, 3)
+                            .await
+                        {
+                            Ok(ctx) => {
+                                let context_text =
+                                    crate::evolve::reflection::format_memory_context(&ctx);
+                                if !context_text.is_empty() {
+                                    builder = builder.episodic_memories(&context_text);
+                                }
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "failed to fetch memory context, continuing without it");
+                            }
+                        }
+                    }
+                }
 
-        // worktree_path was already created at the top of handle_task_assign
-        let routed_msg = Message::new(
-            AgentId::Conductor,
-            target,
-            MessageKind::TaskAssign,
-            task_id,
-            MessagePayload::TaskAssign {
+                let built = builder.build();
+
+                if !built.excluded.is_empty() {
+                    info!(
+                        task = %task_id,
+                        excluded = built.excluded.len(),
+                        tokens = built.total_estimated_tokens,
+                        "context assembled with exclusions"
+                    );
+                }
+
+                built.user_message
+            };
+
+            // Send result back to the Conductor main loop for finalization
+            // (scaffold context injection + agent routing happen there)
+            let _ = dispatch_tx.send(DispatchOutcome::Ready {
+                task_id,
+                target,
                 description,
                 worktree_path,
-            },
-        );
-        self.route_to_agent_nonblocking(&routed_msg);
+                permit,
+                new_worktree: None, // worktree was already created inline above
+            }).await;
+        });
     }
 
     /// Handle inter-agent Query messages.
@@ -1497,7 +1651,7 @@ impl Conductor {
                     }
                 }
 
-                // Pass 2: wire dependencies (1-indexed → TaskId) and route
+                // Pass 2: wire dependencies (1-indexed → TaskId)
                 for (i, sub) in sub_tasks.iter().enumerate() {
                     let sub_task_id = sub_task_ids[i];
                     if !sub.depends_on.is_empty() {
@@ -1512,7 +1666,45 @@ impl Conductor {
                             self.update_task_in_store(&sub_task).await;
                         }
                     }
-                    self.route_sub_task(sub_task_id, &sub_descriptions[i], &worktree_path, &sub.agent_hint).await;
+                }
+
+                // Pass 3: classify all sub-tasks in PARALLEL via JoinSet.
+                // This is the key optimization — previously each sub-task's LLM
+                // classification blocked the main loop for seconds, serializing
+                // all sub-task dispatch.
+                let available = self.routable_agents();
+                let mut classify_set: JoinSet<(usize, AgentId)> = JoinSet::new();
+
+                for (i, sub) in sub_tasks.iter().enumerate() {
+                    let sub_task_id = sub_task_ids[i];
+                    let description = sub_descriptions[i].clone();
+                    let hint = sub.agent_hint.clone();
+                    let avail = available.clone();
+                    let gw = self.gateway.clone();
+
+                    classify_set.spawn(async move {
+                        let target = resolve_agent_hint_or_classify(
+                            hint.as_deref(), &description, &avail, &sub_task_id, gw,
+                        ).await;
+                        (i, target)
+                    });
+                }
+
+                // Collect all classification results
+                let mut classifications: Vec<(usize, AgentId)> = Vec::with_capacity(sub_tasks.len());
+                while let Some(result) = classify_set.join_next().await {
+                    match result {
+                        Ok(pair) => classifications.push(pair),
+                        Err(e) => error!(error = %e, "sub-task classification panicked"),
+                    }
+                }
+                // Sort by index to maintain order
+                classifications.sort_by_key(|(i, _)| *i);
+
+                // Pass 4: route all classified sub-tasks sequentially (fast — just state updates + sends)
+                for (i, target) in classifications {
+                    let sub_task_id = sub_task_ids[i];
+                    self.route_classified_sub_task(sub_task_id, &sub_descriptions[i], &worktree_path, target).await;
                 }
                 // Transition parent task to Blocked
                 if let Some(mut parent) = self.load_task(&task_id).await {
@@ -1567,6 +1759,47 @@ impl Conductor {
                 self.router.classify(description, &available, &task_id.to_string()).await
             }
         };
+        info!(task = %task_id, agent = %target, "sub-task routed");
+        // Update task: assign agent and transition Created → Assigned → InProgress
+        if let Some(mut task) = self.load_task(&task_id).await {
+            task.agent = Some(target);
+            if matches!(task.state, TaskState::Created) {
+                let _ = task.transition(TaskState::Assigned);
+                let _ = task.transition(TaskState::InProgress);
+            }
+            self.update_task_in_store(&task).await;
+            self.emit_state_change(task_id, Some(target), "in_progress",
+                Some(format!("sub-task assigned to @{}", target))).await;
+        }
+        // Set per-task token budget for sub-task
+        self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
+        // Inject evolved scaffold context for the target agent
+        let scaffold_ctx = self.load_scaffold_context(target);
+        let enriched_desc = if scaffold_ctx.is_empty() {
+            description.to_string()
+        } else {
+            format!("{}{}", description, scaffold_ctx)
+        };
+        let routed_msg = Message::new(
+            AgentId::Conductor, target,
+            MessageKind::TaskAssign, task_id,
+            MessagePayload::TaskAssign {
+                description: enriched_desc,
+                worktree_path: worktree_path.clone(),
+            },
+        );
+        self.route_to_agent_nonblocking(&routed_msg);
+    }
+
+    /// Route a sub-task that has already been classified to an agent.
+    /// This is the fast path — no LLM call, just state updates and message routing.
+    async fn route_classified_sub_task(
+        &mut self,
+        task_id: TaskId,
+        description: &str,
+        worktree_path: &Option<PathBuf>,
+        target: AgentId,
+    ) {
         info!(task = %task_id, agent = %target, "sub-task routed");
         // Update task: assign agent and transition Created → Assigned → InProgress
         if let Some(mut task) = self.load_task(&task_id).await {
