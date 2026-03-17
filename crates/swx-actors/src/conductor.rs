@@ -1270,6 +1270,34 @@ impl Conductor {
             }
         }
 
+        // Auto-commit: if the agent produced artifacts, commit them in the worktree
+        // so diffs are visible and the branch consolidation merge works correctly.
+        if !task.outputs.is_empty() {
+            if let Some(wt) = self.worktree_paths.get(&task_id) {
+                let agent_name = task.agent.map(|a| a.to_string()).unwrap_or_else(|| "agent".into());
+                let task_title = &task.description;
+                let short_title: String = task_title.chars().take(50).collect();
+                let commit_msg = format!("feat({}): {}", agent_name, short_title);
+                // git add -A && git commit
+                match swx_git::ops::git(wt, &["add", "-A"]).await {
+                    Ok(_) => {
+                        // Check if there's anything to commit
+                        match swx_git::ops::git(wt, &["diff", "--cached", "--quiet"]).await {
+                            Err(_) => {
+                                // There are staged changes — commit them
+                                let _ = swx_git::ops::git(wt, &["commit", "-m", &commit_msg]).await;
+                                info!(task = %task_id, "auto-committed agent work in worktree");
+                            }
+                            Ok(_) => {} // Nothing staged, skip
+                        }
+                    }
+                    Err(e) => {
+                        warn!(task = %task_id, error = %e, "failed to git add in worktree");
+                    }
+                }
+            }
+        }
+
         // Auto-resume: if the task is in ArbiterHold but the agent produced a valid
         // handoff (was working when hold was triggered), transition back to InProgress
         // so the normal Gate 3 pipeline can proceed.
