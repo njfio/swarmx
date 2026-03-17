@@ -90,6 +90,7 @@ impl Actor for ReviewerAgent {
 
         // Use AgentRunner with read-only tools if worktree is available
         let full_response = if let Some(ref wt) = worktree_path {
+            info!(task = %task_id, worktree = %wt.display(), exists = wt.exists(), "ReviewerAgent using worktree");
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
             let (tools, skills_tracker) = build_assurance_tools(sandbox, self.skill_registry.clone());
             let mut runner = AgentRunner::new(self.gateway.clone())

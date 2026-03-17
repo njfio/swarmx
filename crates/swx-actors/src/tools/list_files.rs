@@ -107,6 +107,12 @@ impl Tool for ListFilesTool {
             }
 
             entries.sort();
+            tracing::debug!(
+                path = %path_str,
+                resolved = %resolved.display(),
+                count = entries.len(),
+                "list_files result"
+            );
             Ok(entries.join("\n"))
         }
     }

@@ -153,6 +153,32 @@ pub fn recover_tasks(store: &Arc<Mutex<Store>>) -> (RecoveryReport, Vec<Message>
             "recovery: re-dispatching task"
         );
 
+        // Resolve worktree path: check for existing worktree on disk.
+        // For sub-tasks, try the parent's worktree first.
+        let worktree_path = {
+            let project_root = task.project_path.as_deref()
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let wt_dir = project_root.join(".worktrees").join(task.id.to_string());
+            if wt_dir.exists() {
+                Some(wt_dir)
+            } else if let Some(parent_id) = task.parent_id {
+                let parent_wt = project_root.join(".worktrees").join(parent_id.to_string());
+                if parent_wt.exists() {
+                    info!(
+                        task = %task_id_str,
+                        parent = %parent_id,
+                        path = %parent_wt.display(),
+                        "recovery: sub-task reusing parent worktree"
+                    );
+                    Some(parent_wt)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
         let msg = Message::new(
             AgentId::Conductor,
             agent,
@@ -160,7 +186,7 @@ pub fn recover_tasks(store: &Arc<Mutex<Store>>) -> (RecoveryReport, Vec<Message>
             task.id,
             MessagePayload::TaskAssign {
                 description: task.description.clone(),
-                worktree_path: None,
+                worktree_path,
             },
         );
         messages.push(msg);

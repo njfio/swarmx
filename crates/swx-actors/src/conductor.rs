@@ -847,6 +847,21 @@ impl Conductor {
             }
         }
 
+        // For sub-tasks, try to reuse the parent's worktree before creating a new one
+        if worktree_path.is_none() {
+            if let Some(task) = self.load_task(&task_id).await {
+                if let Some(parent_id) = task.parent_id {
+                    if let Some(parent_wt) = self.worktree_paths.get(&parent_id) {
+                        if parent_wt.exists() {
+                            info!(task = %task_id, parent = %parent_id, path = %parent_wt.display(), "sub-task reusing parent worktree");
+                            worktree_path = Some(parent_wt.clone());
+                            self.worktree_paths.insert(task_id, parent_wt.clone());
+                        }
+                    }
+                }
+            }
+        }
+
         if worktree_path.is_none() {
             // Resolve project root priority:
             // 1. task.project_path from DB (survives daemon restarts)
