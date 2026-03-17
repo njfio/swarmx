@@ -25,7 +25,6 @@ pub const IGNORED_DIRS: &[&str] = &[
     "node_modules",
     "target",
     ".git",
-    ".worktrees",
     "dist",
     "build",
     ".next",
