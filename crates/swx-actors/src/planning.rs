@@ -43,19 +43,38 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
                 }
                 let t = line.trim();
                 if !t.is_empty() {
-                    // Accept numbered items (1. ...) or bullet items (- ... / * ...)
-                    if t.starts_with("- ") || t.starts_with("* ") {
+                    // Accept numbered items (1. ...), bullet items (- ... / * ...),
+                    // MUST:/SHOULD: prefixed items, or any line that looks like a list entry
+                    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
                         has_items = true;
                         break;
                     }
+                    // Numbered: "1." "2)" "1:" etc.
                     let mut chars = t.chars();
                     if let Some(first) = chars.next() {
                         if first.is_ascii_digit() {
-                            if chars.next() == Some('.') {
-                                has_items = true;
-                                break;
+                            if let Some(second) = chars.next() {
+                                if second == '.' || second == ')' || second == ':' {
+                                    has_items = true;
+                                    break;
+                                }
+                                // Multi-digit numbers: "10. ..."
+                                if second.is_ascii_digit() {
+                                    if let Some(third) = chars.next() {
+                                        if third == '.' || third == ')' {
+                                            has_items = true;
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                         }
+                    }
+                    // MUST/SHOULD/SHALL prefixed (common spec format)
+                    let upper = t.to_uppercase();
+                    if upper.starts_with("MUST") || upper.starts_with("SHOULD") || upper.starts_with("SHALL") {
+                        has_items = true;
+                        break;
                     }
                 }
             }
