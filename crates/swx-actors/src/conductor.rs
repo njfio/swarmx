@@ -202,7 +202,7 @@ impl Conductor {
             gatekeeper,
             router,
             config,
-            task_budget_default: 4_000_000,
+            task_budget_default: 10_000_000,
             worktree_paths: HashMap::new(),
             handoff_summaries: HashMap::new(),
             memory: None,
@@ -1397,6 +1397,9 @@ impl Conductor {
             }
             self.update_task_in_store(&task).await;
             self.emit_state_change(task.id, task.agent, "amending", Some(format!("gate3 attempt {}/{}: {}", new_attempt, max, gate3_output))).await;
+
+            // Reset token budget for this amend attempt
+            self.gateway.set_task_budget(&task.id.to_string(), self.task_budget_default).await;
 
             // Re-dispatch to agent with feedback about what went wrong
             if let Some(agent) = task.agent {
@@ -2760,6 +2763,9 @@ impl Conductor {
                 self.send_library_curate_request(&task);
             }
         }
+
+        // Reset token budget for the amend attempt (previous budget may be exhausted)
+        self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
 
         // Re-send TaskAssign to original agent with feedback context + memory
         if let Some(agent) = task.agent {
