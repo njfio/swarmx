@@ -950,9 +950,36 @@ async fn main() -> anyhow::Result<()> {
     info!(path = %store_path.display(), "store opened");
 
     // Load skill registry
+    // Skills are searched in multiple locations:
+    // 1. Relative to the binary (swarmx repo): {binary_dir}/../.agents/skills
+    // 2. Relative to CWD: .agents/skills (for project-local skills)
+    // 3. Project override: .swx/skills
     use swx_memory::skills::SkillRegistry;
+    let global_skills = {
+        let binary_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let mut candidates = Vec::new();
+        // Check relative to binary (handles: target/release/swxd -> ../../.agents/skills)
+        if let Some(ref bin_dir) = binary_dir {
+            for ancestor in bin_dir.ancestors().take(4) {
+                let candidate = ancestor.join(".agents/skills");
+                if candidate.exists() {
+                    candidates.push(candidate);
+                    break;
+                }
+            }
+        }
+        // Check CWD
+        let cwd_skills = std::path::PathBuf::from(".agents/skills");
+        if cwd_skills.exists() && !candidates.iter().any(|c| c == &cwd_skills) {
+            candidates.push(cwd_skills);
+        }
+        candidates.into_iter().next().unwrap_or_else(|| std::path::PathBuf::from(".agents/skills"))
+    };
+    info!(path = %global_skills.display(), "skills search path");
     let skill_registry = match SkillRegistry::load(
-        std::path::Path::new(".agents/skills"),
+        &global_skills,
         Some(std::path::Path::new(".swx/skills")),
     ) {
         Ok(reg) => {
@@ -1186,12 +1213,11 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => warn!(error = %e, "failed to create ReflectionAgent — memory captures disabled"),
     }
 
-    let global_skills_path = std::path::Path::new(".agents/skills");
     let project_skills_path = std::path::Path::new(".swx/skills");
     match swx_actors::evolve::SkillEvolver::new(
         gateway.clone(),
         shared_store.clone(),
-        global_skills_path,
+        &global_skills,
         if project_skills_path.exists() { Some(project_skills_path) } else { None },
         evolution_config.clone(),
     ) {
@@ -1232,7 +1258,7 @@ async fn main() -> anyhow::Result<()> {
             shared_store.clone(),
             embedder,
             &memory_db_path,
-            global_skills_path,
+            &global_skills,
             if project_skills_path.exists() { Some(project_skills_path) } else { None },
         ).await {
             Ok(memory_store) => {
@@ -1252,7 +1278,7 @@ async fn main() -> anyhow::Result<()> {
             shared_store.clone(),
             embedder,
             &memory_db_path,
-            global_skills_path,
+            &global_skills,
             if project_skills_path.exists() { Some(project_skills_path) } else { None },
         ).await {
             Ok(memory_store) => {
@@ -1309,7 +1335,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Wire evolution paths into conductor for apply/rollback operations
-    conductor.set_skills_root(global_skills_path.to_path_buf());
+    conductor.set_skills_root(global_skills.clone());
     conductor.set_scaffolds_root(scaffolds_path.clone());
 
     info!("agents registered");
