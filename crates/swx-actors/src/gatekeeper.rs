@@ -57,6 +57,27 @@ impl GateKeeper {
             return result;
         }
 
+        // Verify at least one artifact actually exists on disk.
+        // Agents may report write_file calls that silently failed.
+        let files_exist = task.outputs.iter().any(|a| {
+            let path = worktree_path.join(&a.path);
+            path.exists()
+        });
+        if !files_exist {
+            let artifact_paths: Vec<String> = task.outputs.iter()
+                .take(5)
+                .map(|a| a.path.to_string_lossy().to_string())
+                .collect();
+            let result = GateResult::new(
+                GateId::Gate3Implementation,
+                task.id,
+                GateStatus::Failed,
+                format!("artifacts reported but none exist on disk: {:?}", artifact_paths),
+            );
+            self.record(&result).await;
+            return result;
+        }
+
         // Run verification
         let config = verification::load_config(worktree_path);
         let (status, output) = match config {
@@ -408,7 +429,7 @@ mod tests {
         let task = insert_test_task(&store).await;
         let gk = GateKeeper::new(store.clone());
 
-        // Create a temp worktree with verification config
+        // Create a temp worktree with verification config and the artifact file
         let dir = tempfile::tempdir().unwrap();
         let swx_dir = dir.path().join(".swx");
         fs::create_dir_all(&swx_dir).unwrap();
@@ -417,6 +438,10 @@ mod tests {
             "[verification]\ncommands = [\"echo ok\"]\n",
         )
         .unwrap();
+        // Create the artifact file so the disk-existence check passes
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("main.rs"), "fn main() {}").unwrap();
 
         let result = gk.check_gate3(&task, dir.path()).await;
         assert!(result.passed());

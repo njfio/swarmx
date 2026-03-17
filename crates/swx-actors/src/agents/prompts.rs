@@ -54,3 +54,12 @@ pub const WORKFLOW_SECTION: &str = "
 4. Implement the solution by creating/editing files with write_file/edit_file
 5. Run tests after making changes with run_command
 6. Use query_peer to ask other agents about their work on the same task if you need to coordinate";
+
+/// Critical rule for assurance agents: empty workspace = reject.
+pub const ASSURANCE_EMPTY_CHECK: &str = "
+
+CRITICAL: Before reviewing, use list_files to check if implementation files actually exist.
+If the workspace is empty or the implementation files described in the summary do not exist,
+you MUST respond with:
+'ISSUES: [severity: blocker] No implementation files found. The workspace is empty or the described files do not exist.'
+Do NOT approve empty or missing implementations. An empty workspace is ALWAYS a blocker.";
