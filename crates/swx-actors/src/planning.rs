@@ -38,7 +38,11 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
                 continue;
             }
             if in_ac {
-                if line.trim().starts_with('#') {
+                // Only break on same-level (##) or higher (#) headers, not sub-headers (###)
+                let trimmed_line = line.trim();
+                if (trimmed_line.starts_with("## ") || trimmed_line.starts_with("# "))
+                    && !trimmed_line.to_lowercase().contains("acceptance criteria")
+                {
                     break;
                 }
                 let t = line.trim();
