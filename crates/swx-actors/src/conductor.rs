@@ -69,7 +69,9 @@ enum DispatchOutcome {
 
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
 pub struct Conductor {
-    agents: HashMap<AgentId, ActorHandle>,
+    agents: HashMap<AgentId, Vec<ActorHandle>>,
+    /// Round-robin counters for agent pool dispatch.
+    agent_rr: HashMap<AgentId, usize>,
     inbox: mpsc::Receiver<Message>,
     event_tx: broadcast::Sender<Message>,
     store: SharedStore,
@@ -192,6 +194,7 @@ impl Conductor {
         let (dispatch_tx, dispatch_rx) = mpsc::channel(64);
         Self {
             agents: HashMap::new(),
+            agent_rr: HashMap::new(),
             inbox,
             event_tx,
             store,
@@ -419,8 +422,15 @@ impl Conductor {
     }
 
     pub fn register_agent(&mut self, handle: ActorHandle) {
-        info!(agent = %handle.id, "registered agent");
-        self.agents.insert(handle.id, handle);
+        let id = handle.id;
+        let pool = self.agents.entry(id).or_insert_with(Vec::new);
+        let instance = pool.len();
+        pool.push(handle);
+        if instance > 0 {
+            info!(agent = %id, instance, "registered agent (pool instance)");
+        } else {
+            info!(agent = %id, "registered agent");
+        }
     }
 
     /// Set worktree path for a task (used by gate checks).
@@ -728,16 +738,42 @@ impl Conductor {
 
     /// Route a message to an agent without blocking. If the agent's mailbox is full,
     /// the message is queued for retry on the next loop iteration.
+    /// Route a message to an agent, using round-robin selection when multiple
+    /// instances exist in a pool. Prefers idle instances over busy ones.
     fn route_to_agent_nonblocking(&mut self, msg: &Message) {
-        if let Some(handle) = self.agents.get(&msg.to) {
-            match handle.try_send(msg.clone()) {
+        if let Some(handles) = self.agents.get(&msg.to) {
+            if handles.is_empty() {
+                warn!(agent = %msg.to, "agent pool is empty");
+                return;
+            }
+
+            // Pick instance: prefer idle, fall back to round-robin
+            let selected = if handles.len() == 1 {
+                0
+            } else {
+                // Try to find an idle instance first
+                let idle_idx = handles.iter().position(|h| {
+                    *h.state_rx.borrow() == swx_core::agent::AgentState::Idle
+                });
+                if let Some(idx) = idle_idx {
+                    idx
+                } else {
+                    // Round-robin fallback
+                    let counter = self.agent_rr.entry(msg.to).or_insert(0);
+                    let idx = *counter % handles.len();
+                    *counter = idx + 1;
+                    idx
+                }
+            };
+
+            match handles[selected].try_send(msg.clone()) {
                 Ok(()) => {}
                 Err(tokio::sync::mpsc::error::TrySendError::Full(m)) => {
-                    warn!(agent = %msg.to, task = %msg.task_ref, "agent mailbox full, queuing for retry");
+                    warn!(agent = %msg.to, task = %msg.task_ref, instance = selected, "agent mailbox full, queuing for retry");
                     self.pending_sends.push(m);
                 }
                 Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                    error!(agent = %msg.to, "agent mailbox closed");
+                    error!(agent = %msg.to, instance = selected, "agent mailbox closed");
                 }
             }
         } else {
@@ -754,14 +790,23 @@ impl Conductor {
         let count = pending.len();
         let mut still_pending = Vec::new();
         for msg in pending {
-            if let Some(handle) = self.agents.get(&msg.to) {
-                match handle.try_send(msg.clone()) {
-                    Ok(()) => {}
-                    Err(tokio::sync::mpsc::error::TrySendError::Full(m)) => {
-                        still_pending.push(m);
-                    }
-                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                        error!(agent = %msg.to, "agent mailbox closed (dropping pending message)");
+            if let Some(handles) = self.agents.get(&msg.to) {
+                // Try first idle instance, then round-robin
+                let idx = if handles.len() <= 1 {
+                    0
+                } else {
+                    handles.iter().position(|h| *h.state_rx.borrow() == swx_core::agent::AgentState::Idle)
+                        .unwrap_or(0)
+                };
+                if let Some(handle) = handles.get(idx) {
+                    match handle.try_send(msg.clone()) {
+                        Ok(()) => {}
+                        Err(tokio::sync::mpsc::error::TrySendError::Full(m)) => {
+                            still_pending.push(m);
+                        }
+                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                            error!(agent = %msg.to, "agent mailbox closed (dropping pending message)");
+                        }
                     }
                 }
             }
@@ -2177,18 +2222,20 @@ impl Conductor {
             if gate6_result.passed() {
                 info!(task = %task.id, "gate 6 passed: post-merge verified");
                 // Send post-merge verify request to @resolver for final verification
-                if let Some(resolver) = self.agents.get(&AgentId::Resolver) {
-                    let msg = Message::new(
-                        AgentId::Conductor,
-                        AgentId::Resolver,
-                        MessageKind::PostMergeVerifyRequest,
-                        task.id,
-                        MessagePayload::PostMergeVerifyRequest {
-                            branch: "develop".into(),
-                            merge_commit: String::new(),
-                        },
-                    );
-                    let _ = resolver.send(msg).await;
+                if let Some(resolvers) = self.agents.get(&AgentId::Resolver) {
+                    if let Some(resolver) = resolvers.first() {
+                        let msg = Message::new(
+                            AgentId::Conductor,
+                            AgentId::Resolver,
+                            MessageKind::PostMergeVerifyRequest,
+                            task.id,
+                            MessagePayload::PostMergeVerifyRequest {
+                                branch: "develop".into(),
+                                merge_commit: String::new(),
+                            },
+                        );
+                        let _ = resolver.send(msg).await;
+                    }
                 }
                 // Transition to Verified
                 let mut task_mut = task.clone();
