@@ -2457,11 +2457,19 @@ impl Conductor {
 
     async fn cleanup_worktree(&mut self, task_id: &TaskId) {
         if let Some(worktree_path) = self.worktree_paths.remove(task_id) {
-            let repo_root = self.resolve_project_root(task_id).await;
-            if let Some(root) = repo_root {
-                info!(task = %task_id, path = %worktree_path.display(), "cleaning up worktree");
-                if let Err(e) = swx_git::worktree::remove(&root, &worktree_path).await {
-                    warn!(task = %task_id, error = %e, "failed to remove worktree (may already be gone)");
+            // Don't delete the worktree if other tasks are still using it.
+            // Sub-tasks share the parent's worktree — deleting it when one finishes
+            // destroys all other sub-tasks' files.
+            let still_in_use = self.worktree_paths.values().any(|p| p == &worktree_path);
+            if still_in_use {
+                info!(task = %task_id, path = %worktree_path.display(), "worktree still in use by other tasks, skipping removal");
+            } else {
+                let repo_root = self.resolve_project_root(task_id).await;
+                if let Some(root) = repo_root {
+                    info!(task = %task_id, path = %worktree_path.display(), "cleaning up worktree");
+                    if let Err(e) = swx_git::worktree::remove(&root, &worktree_path).await {
+                        warn!(task = %task_id, error = %e, "failed to remove worktree (may already be gone)");
+                    }
                 }
             }
         }
