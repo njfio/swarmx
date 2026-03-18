@@ -1140,7 +1140,7 @@ async fn main() -> anyhow::Result<()> {
     // Execution agent pool size: spawn multiple instances for high-traffic agent types.
     // The Conductor round-robins across pool instances, preferring idle ones.
     let exec_pool_size: usize = std::env::var("SWX_EXEC_POOL_SIZE")
-        .ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+        .ok().and_then(|s| s.parse().ok()).unwrap_or(2);
     info!(pool_size = exec_pool_size, "spawning execution agent pools");
 
     // Helper macro to spawn N instances of an execution agent

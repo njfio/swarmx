@@ -1879,10 +1879,34 @@ impl Conductor {
                 // Sort by index to maintain order
                 classifications.sort_by_key(|(i, _)| *i);
 
-                // Pass 4: route all classified sub-tasks sequentially (fast — just state updates + sends)
+                // Pass 4: route classified sub-tasks, blocking those with unmet dependencies
                 for (i, target) in classifications {
                     let sub_task_id = sub_task_ids[i];
-                    self.route_classified_sub_task(sub_task_id, &sub_descriptions[i], &worktree_path, target).await;
+
+                    // Check if this sub-task has unmet dependencies
+                    let should_block = if let Some(task) = self.load_task(&sub_task_id).await {
+                        self.has_unmet_dependencies(&task).await
+                    } else {
+                        false
+                    };
+
+                    if should_block {
+                        // Block — cache assignment for later dispatch when deps complete
+                        if let Some(mut t) = self.load_task(&sub_task_id).await {
+                            let _ = t.transition(TaskState::Blocked {
+                                reason: "waiting for dependencies".to_string(),
+                            });
+                            t.agent = Some(target);
+                            self.update_task_in_store(&t).await;
+                            if let Some(ref wt) = worktree_path {
+                                self.worktree_paths.insert(sub_task_id, wt.clone());
+                            }
+                            self.task_affinity.insert(sub_task_id, (target, 0));
+                            info!(task = %sub_task_id, agent = %target, "sub-task blocked on dependencies");
+                        }
+                    } else {
+                        self.route_classified_sub_task(sub_task_id, &sub_descriptions[i], &worktree_path, target).await;
+                    }
                 }
                 // Transition parent task to Blocked
                 if let Some(mut parent) = self.load_task(&task_id).await {
@@ -2214,6 +2238,9 @@ impl Conductor {
             self.emit_state_change(task.id, task.agent, "merged", Some("sub-task merged (commits on parent branch)".into())).await;
             self.post_merge_actions(task).await;
 
+            // Check if any blocked siblings can now be unblocked
+            self.try_unblock_dependents(task.id).await;
+
             // Check if all sibling sub-tasks are now terminal (Closed/Cancelled)
             // If so, unblock and advance the parent task
             self.try_complete_parent(parent_id).await;
@@ -2331,6 +2358,9 @@ impl Conductor {
                 }
             }
         }
+
+        // Unblock any sibling sub-tasks that depended on this task
+        self.try_unblock_dependents(task.id).await;
 
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
@@ -2499,6 +2529,44 @@ impl Conductor {
         self.project_root.clone()
     }
 
+    /// When a sub-task completes, check if any blocked siblings can now be unblocked.
+    async fn try_unblock_dependents(&mut self, completed_task_id: TaskId) {
+        let parent_id = if let Some(task) = self.load_task(&completed_task_id).await {
+            task.parent_id
+        } else {
+            return;
+        };
+        let Some(parent_id) = parent_id else { return };
+
+        let siblings: Vec<Task> = {
+            let store = self.store.lock().await;
+            store.list_tasks(None, None).ok().unwrap_or_default()
+                .into_iter()
+                .filter(|t| t.parent_id == Some(parent_id)
+                    && matches!(t.state, TaskState::Blocked { .. })
+                    && t.depends_on.contains(&completed_task_id))
+                .collect()
+        };
+
+        for sibling in siblings {
+            if !self.has_unmet_dependencies(&sibling).await {
+                info!(task = %sibling.id, "dependencies satisfied, unblocking sub-task");
+                let mut t = sibling;
+                if let Err(e) = t.transition(TaskState::InProgress) {
+                    error!(task = %t.id, error = %e, "failed to unblock dependent task");
+                    continue;
+                }
+                self.update_task_in_store(&t).await;
+                self.emit_state_change(t.id, t.agent, "unblocked",
+                    Some("all dependencies completed, dispatching to agent".into())).await;
+
+                let agent = t.agent.unwrap_or(AgentId::Backend);
+                let worktree = self.worktree_paths.get(&t.id).cloned();
+                self.route_classified_sub_task(t.id, &t.description, &worktree, agent).await;
+            }
+        }
+    }
+
     /// Check if all sub-tasks of a parent are terminal. If so, unblock the parent
     /// and advance it through the merge pipeline (using the parent's own branch).
     async fn try_complete_parent(&mut self, parent_id: TaskId) {
@@ -2607,6 +2675,23 @@ impl Conductor {
                         if failed_branches.is_empty() { String::new() }
                         else { format!(" (failed: {})", failed_branches.join(", ")) }
                     ))).await;
+            }
+        }
+
+        // Verify the consolidated project builds before advancing to merge
+        if let Some(wt) = self.worktree_paths.get(&parent_id).cloned() {
+            use swx_sandbox::verification;
+            let config = verification::load_config(&wt);
+            if let Some(cfg) = config {
+                let result = verification::run_verification(&wt, &cfg).await;
+                if result.status != swx_core::gate::GateStatus::Passed {
+                    warn!(parent = %parent_id, output = %result.output,
+                        "consolidated build failed, holding parent");
+                    self.escalate_to_arbiter_hold(parent_id,
+                        &format!("consolidated build failed: {}", result.output)).await;
+                    return;
+                }
+                info!(parent = %parent_id, "consolidated build verification passed");
             }
         }
 
@@ -2996,6 +3081,21 @@ impl Conductor {
                 None
             }
         }
+    }
+
+    /// Check if a task has dependencies that haven't completed yet.
+    async fn has_unmet_dependencies(&self, task: &Task) -> bool {
+        if task.depends_on.is_empty() {
+            return false;
+        }
+        for dep_id in &task.depends_on {
+            if let Some(dep) = self.load_task(dep_id).await {
+                if !matches!(dep.state, TaskState::Closed | TaskState::Cancelled) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     async fn update_task_in_store(&self, task: &Task) {

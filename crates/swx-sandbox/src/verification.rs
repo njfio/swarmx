@@ -79,11 +79,15 @@ fn auto_detect_verification(worktree: &Path) -> Option<VerificationConfig> {
             }
         }
         if !commands.is_empty() {
+            // Ensure dependencies are installed before running build commands
+            if !worktree.join("node_modules").exists() {
+                commands.insert(0, "npm install".to_string());
+            }
             info!(commands = ?commands, "auto-detected Node.js/TypeScript verification");
             return Some(VerificationConfig {
                 commands,
                 order: "strict".into(),
-                timeout_seconds: 120,
+                timeout_seconds: 180, // extra time for npm install
             });
         }
     }

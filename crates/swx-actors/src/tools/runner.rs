@@ -357,7 +357,7 @@ impl AgentRunner {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             gateway,
-            max_iterations: 200,
+            max_iterations: 50,
             max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
             summarization_threshold: DEFAULT_SUMMARIZATION_THRESHOLD,
             stream_fanout: None,
