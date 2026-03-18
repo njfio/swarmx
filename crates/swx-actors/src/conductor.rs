@@ -72,6 +72,8 @@ pub struct Conductor {
     agents: HashMap<AgentId, Vec<ActorHandle>>,
     /// Round-robin counters for agent pool dispatch.
     agent_rr: HashMap<AgentId, usize>,
+    /// Sticky routing: maps task_id → pool instance index for consistent dispatch.
+    task_affinity: HashMap<TaskId, (AgentId, usize)>,
     inbox: mpsc::Receiver<Message>,
     event_tx: broadcast::Sender<Message>,
     store: SharedStore,
@@ -195,6 +197,7 @@ impl Conductor {
         Self {
             agents: HashMap::new(),
             agent_rr: HashMap::new(),
+            task_affinity: HashMap::new(),
             inbox,
             event_tx,
             store,
@@ -740,6 +743,10 @@ impl Conductor {
     /// the message is queued for retry on the next loop iteration.
     /// Route a message to an agent, using round-robin selection when multiple
     /// instances exist in a pool. Prefers idle instances over busy ones.
+    /// Route a message to an agent pool with sticky affinity.
+    /// Once a task is assigned to a specific pool instance, all subsequent
+    /// messages for that task go to the same instance (prevents race conditions
+    /// when amend cycles re-dispatch to the pool).
     fn route_to_agent_nonblocking(&mut self, msg: &Message) {
         if let Some(handles) = self.agents.get(&msg.to) {
             if handles.is_empty() {
@@ -747,24 +754,25 @@ impl Conductor {
                 return;
             }
 
-            // Pick instance: prefer idle, fall back to round-robin
-            let selected = if handles.len() == 1 {
+            let pool_len = handles.len();
+            let selected = if pool_len == 1 {
                 0
             } else {
-                // Try to find an idle instance first
-                let idle_idx = handles.iter().position(|h| {
-                    *h.state_rx.borrow() == swx_core::agent::AgentState::Idle
-                });
-                if let Some(idx) = idle_idx {
-                    idx
+                // Sticky routing: reuse previous instance for this task
+                if let Some(&(agent, idx)) = self.task_affinity.get(&msg.task_ref) {
+                    if agent == msg.to && idx < pool_len {
+                        idx
+                    } else {
+                        // Agent type changed — pick new instance
+                        pick_pool_instance(&mut self.agent_rr, msg.to, handles)
+                    }
                 } else {
-                    // Round-robin fallback
-                    let counter = self.agent_rr.entry(msg.to).or_insert(0);
-                    let idx = *counter % handles.len();
-                    *counter = idx + 1;
-                    idx
+                    pick_pool_instance(&mut self.agent_rr, msg.to, handles)
                 }
             };
+
+            // Record affinity
+            self.task_affinity.insert(msg.task_ref, (msg.to, selected));
 
             match handles[selected].try_send(msg.clone()) {
                 Ok(()) => {}
@@ -3676,6 +3684,23 @@ impl Conductor {
             self.evolution_monitor.remove(&evo_id);
         }
     }
+}
+
+/// Pick a pool instance: prefer idle, fall back to round-robin.
+fn pick_pool_instance(
+    rr: &mut HashMap<AgentId, usize>,
+    agent: AgentId,
+    handles: &[ActorHandle],
+) -> usize {
+    if let Some(idx) = handles.iter().position(|h| {
+        *h.state_rx.borrow() == swx_core::agent::AgentState::Idle
+    }) {
+        return idx;
+    }
+    let counter = rr.entry(agent).or_insert(0);
+    let idx = *counter % handles.len();
+    *counter = idx + 1;
+    idx
 }
 
 fn truncate_output(s: &str, max: usize) -> String {
