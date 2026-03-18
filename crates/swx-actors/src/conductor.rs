@@ -2330,6 +2330,8 @@ impl Conductor {
                     } else {
                         self.update_task_in_store(&closed_task).await;
                         info!(task = %task.id, "task closed after gate 6 verification");
+                        // Unblock any sibling sub-tasks that depend on this one
+                        self.try_unblock_dependents(task.id).await;
                     }
                 }
             } else {
