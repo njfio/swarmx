@@ -37,14 +37,88 @@ struct VerificationFile {
 }
 
 /// Load verification config from a worktree's `.swx/verification.toml`.
+/// If no config file exists, auto-detects the project type and returns
+/// a default build verification command.
 pub fn load_config(worktree: &Path) -> Option<VerificationConfig> {
     let config_path = worktree.join(".swx/verification.toml");
-    if !config_path.exists() {
-        return None;
+    if config_path.exists() {
+        let content = std::fs::read_to_string(&config_path).ok()?;
+        let file: VerificationFile = toml::from_str(&content).ok()?;
+        return Some(file.verification);
     }
-    let content = std::fs::read_to_string(&config_path).ok()?;
-    let file: VerificationFile = toml::from_str(&content).ok()?;
-    Some(file.verification)
+
+    // Auto-detect project type and return default build commands
+    auto_detect_verification(worktree)
+}
+
+/// Auto-detect project type from manifest files and return appropriate
+/// build verification commands. This ensures Gate 3 catches compilation
+/// errors even when no verification.toml is configured.
+fn auto_detect_verification(worktree: &Path) -> Option<VerificationConfig> {
+    // Node.js / TypeScript
+    if worktree.join("package.json").exists() {
+        let mut commands = Vec::new();
+        // Check what scripts are available
+        if let Ok(content) = std::fs::read_to_string(worktree.join("package.json")) {
+            if let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&content) {
+                let scripts = pkg.get("scripts").and_then(|s| s.as_object());
+                if let Some(scripts) = scripts {
+                    if scripts.contains_key("typecheck") {
+                        commands.push("npm run typecheck".to_string());
+                    }
+                    if scripts.contains_key("build") {
+                        commands.push("npm run build".to_string());
+                    } else if scripts.contains_key("tsc") {
+                        commands.push("npm run tsc".to_string());
+                    }
+                    // If no build or typecheck, try npx tsc directly
+                    if commands.is_empty() && worktree.join("tsconfig.json").exists() {
+                        commands.push("npx tsc --noEmit".to_string());
+                    }
+                }
+            }
+        }
+        if !commands.is_empty() {
+            info!(commands = ?commands, "auto-detected Node.js/TypeScript verification");
+            return Some(VerificationConfig {
+                commands,
+                order: "strict".into(),
+                timeout_seconds: 120,
+            });
+        }
+    }
+
+    // Rust
+    if worktree.join("Cargo.toml").exists() {
+        info!("auto-detected Rust verification");
+        return Some(VerificationConfig {
+            commands: vec!["cargo build".to_string()],
+            order: "strict".into(),
+            timeout_seconds: 300,
+        });
+    }
+
+    // Python
+    if worktree.join("pyproject.toml").exists() || worktree.join("setup.py").exists() {
+        info!("auto-detected Python verification");
+        return Some(VerificationConfig {
+            commands: vec!["python -m py_compile $(find . -name '*.py' -not -path '*/.*' | head -20 | tr '\\n' ' ')".to_string()],
+            order: "strict".into(),
+            timeout_seconds: 60,
+        });
+    }
+
+    // Go
+    if worktree.join("go.mod").exists() {
+        info!("auto-detected Go verification");
+        return Some(VerificationConfig {
+            commands: vec!["go build ./...".to_string()],
+            order: "strict".into(),
+            timeout_seconds: 120,
+        });
+    }
+
+    None
 }
 
 /// Run verification commands in the given worktree directory.
