@@ -336,7 +336,7 @@ function Collapsible({ label, defaultOpen = false, forceOpen, children }: { labe
   return (
     <div>
       <button
-        onClick={() => setLocalOpen(!localOpen)}
+        onClick={(e) => { e.stopPropagation(); setLocalOpen(!localOpen); }}
         className="flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200 transition-colors w-full text-left"
       >
         <span className="text-[10px]">{open ? '▾' : '▸'}</span>
@@ -368,7 +368,7 @@ function MessageRow({ msg, forceExpanded }: { msg: RichMessage; forceExpanded?: 
     <div className="border-b border-zinc-800/30">
       {/* Header line — clickable */}
       <button
-        onClick={() => setLocalExpanded(!localExpanded)}
+        onClick={(e) => { e.stopPropagation(); setLocalExpanded(!localExpanded); }}
         className="flex items-center gap-2 text-xs py-2 px-3 w-full text-left hover:bg-zinc-800/30 transition-colors"
       >
         <span className="text-[10px] text-zinc-500">{expanded ? '▾' : '▸'}</span>
@@ -449,7 +449,7 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
         <span>{messages.length} messages</span>
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setAllExpanded(allExpanded === true ? undefined : true)}
+            onClick={(e) => { e.stopPropagation(); setAllExpanded(allExpanded === true ? undefined : true); }}
             className={`px-1.5 py-0.5 rounded text-[10px] transition-colors ${
               allExpanded === true
                 ? 'bg-blue-500/20 text-blue-300'
@@ -460,7 +460,7 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
             Expand All
           </button>
           <button
-            onClick={() => setAllExpanded(allExpanded === false ? undefined : false)}
+            onClick={(e) => { e.stopPropagation(); setAllExpanded(allExpanded === false ? undefined : false); }}
             className={`px-1.5 py-0.5 rounded text-[10px] transition-colors ${
               allExpanded === false
                 ? 'bg-blue-500/20 text-blue-300'
