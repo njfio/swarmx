@@ -96,7 +96,7 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
     case 'task_assign':
       return (
         <div className="space-y-1">
-          <Collapsible label="Description">
+          <Collapsible label="Description" defaultOpen>
             <Pre text={payload.description as string} />
           </Collapsible>
           {!!payload.worktree_path && (
@@ -315,12 +315,13 @@ function Pre({ text }: { text: string }) {
   );
 }
 
-function Collapsible({ label, defaultOpen = false, children }: { label: string; defaultOpen?: boolean; children: React.ReactNode }) {
-  const [open, setOpen] = useState(defaultOpen);
+function Collapsible({ label, defaultOpen = false, forceOpen, children }: { label: string; defaultOpen?: boolean; forceOpen?: boolean; children: React.ReactNode }) {
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const open = forceOpen !== undefined ? forceOpen : localOpen;
   return (
     <div>
       <button
-        onClick={() => setOpen(!open)}
+        onClick={() => setLocalOpen(!localOpen)}
         className="flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200 transition-colors w-full text-left"
       >
         <span className="text-[10px]">{open ? '▾' : '▸'}</span>
@@ -343,15 +344,16 @@ async function fetchMessages(taskId: string): Promise<RichMessage[]> {
 
 // ── Components ─────────────────────────────────────────────────────
 
-function MessageRow({ msg }: { msg: RichMessage }) {
-  const [expanded, setExpanded] = useState(false);
+function MessageRow({ msg, forceExpanded }: { msg: RichMessage; forceExpanded?: boolean }) {
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const expanded = forceExpanded !== undefined ? forceExpanded : localExpanded;
   const kindColor = KIND_COLORS[msg.kind] || 'text-zinc-400';
 
   return (
     <div className="border-b border-zinc-800/30">
       {/* Header line — clickable */}
       <button
-        onClick={() => setExpanded(!expanded)}
+        onClick={() => setLocalExpanded(!localExpanded)}
         className="flex items-center gap-2 text-xs py-2 px-3 w-full text-left hover:bg-zinc-800/30 transition-colors"
       >
         <span className="text-[10px] text-zinc-500">{expanded ? '▾' : '▸'}</span>
@@ -422,14 +424,41 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
     );
   }
 
+  // undefined = individual control, true/false = forced all
+  const [allExpanded, setAllExpanded] = useState<boolean | undefined>(undefined);
+
   return (
     <div className="bg-zinc-900/50 border-l-2 border-blue-500/30 ml-2">
-      <div className="px-3 py-1.5 text-xs text-zinc-500 border-b border-zinc-800/50 flex justify-between">
+      <div className="px-3 py-1.5 text-xs text-zinc-500 border-b border-zinc-800/50 flex justify-between items-center">
         <span>{messages.length} messages</span>
-        <span className="font-mono">{taskId.slice(-8)}</span>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setAllExpanded(allExpanded === true ? undefined : true)}
+            className={`px-1.5 py-0.5 rounded text-[10px] transition-colors ${
+              allExpanded === true
+                ? 'bg-blue-500/20 text-blue-300'
+                : 'bg-zinc-800 text-zinc-500 hover:text-zinc-300'
+            }`}
+            title="Expand all messages"
+          >
+            Expand All
+          </button>
+          <button
+            onClick={() => setAllExpanded(allExpanded === false ? undefined : false)}
+            className={`px-1.5 py-0.5 rounded text-[10px] transition-colors ${
+              allExpanded === false
+                ? 'bg-blue-500/20 text-blue-300'
+                : 'bg-zinc-800 text-zinc-500 hover:text-zinc-300'
+            }`}
+            title="Collapse all messages"
+          >
+            Collapse All
+          </button>
+          <span className="font-mono">{taskId.slice(-8)}</span>
+        </div>
       </div>
       {messages.map((msg) => (
-        <MessageRow key={msg.id} msg={msg} />
+        <MessageRow key={msg.id} msg={msg} forceExpanded={allExpanded} />
       ))}
     </div>
   );
