@@ -48,12 +48,15 @@ When consuming an interface built by another agent:
 pub const WORKFLOW_SECTION: &str = "
 ## Workflow
 
-1. Read `.swx/docs/` planning documents to understand requirements, data models, and API contracts
-2. Read existing code with read_file/list_files/search_files to understand the codebase
-3. Use `activate_skill` to load any relevant workflow skills
-4. Implement the solution by creating/editing files with write_file/edit_file
-5. Run tests after making changes with run_command
-6. Use query_peer to ask other agents about their work on the same task if you need to coordinate";
+1. FIRST: Read `.swx/docs/architecture.md` — find the ## Shared Types section and note the shared types file path. ALL types you use MUST be imported from this file. Do NOT create your own type definitions for types that already exist in the shared types file.
+2. Read `.swx/docs/spec.md` and `.swx/docs/plan.md` for requirements and task context
+3. Read existing code with read_file/list_files/search_files — check what already exists before creating new files
+4. Use `activate_skill` to load any relevant workflow skills
+5. Implement the solution by creating/editing files with write_file/edit_file. Import shared types — never redefine them.
+6. Run `run_command` with the project's build/typecheck command to verify your code compiles before handing off
+7. Use query_peer to ask other agents about their work on the same task if you need to coordinate
+
+CRITICAL: Your code MUST compile. Before finishing, run the build or typecheck command (e.g., `npm run typecheck` or `cargo build`). If it fails, fix the errors before handing off.";
 
 /// Critical rule for assurance agents: empty workspace = reject.
 pub const ASSURANCE_EMPTY_CHECK: &str = "

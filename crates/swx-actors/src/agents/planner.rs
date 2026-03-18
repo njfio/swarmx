@@ -23,12 +23,12 @@ Each sub-task must have:
 4. CONTRACTS — which API contracts or data models from the architecture this sub-task implements
 5. DEPENDENCIES — which other sub-tasks must complete first (use sub-task numbers)
 
-Guidelines:
-- Prefer parallel sub-tasks where possible
+CRITICAL RULES:
+- Sub-task #1 MUST ALWAYS be 'Create shared type definitions and project scaffolding' with Dependencies: none. This task creates ALL shared types, interfaces, enums, and constants from the architecture's ## Shared Types section into a single source-of-truth file. EVERY other sub-task MUST depend on sub-task #1.
+- Each sub-task description MUST include: 'IMPORTANT: Before writing any code, read .swx/docs/architecture.md for shared types and API contracts. Import types from the shared types file — do NOT redefine them.'
 - Each sub-task should be independently testable
-- Data model / schema sub-tasks should come first (other agents depend on them)
+- The code MUST compile. Sub-tasks must use the exact type names and interfaces defined in ## Shared Types.
 - Reference specific sections: 'Implement the POST /api/users endpoint per ## API Contracts'
-- If multiple agents need the same types, note: 'Shared type User defined in ## Shared Types'
 
 Output as a numbered list using this exact format:
 
