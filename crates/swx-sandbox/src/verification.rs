@@ -47,8 +47,14 @@ pub fn load_config(worktree: &Path) -> Option<VerificationConfig> {
         return Some(file.verification);
     }
 
-    // Auto-detect project type and return default build commands
-    auto_detect_verification(worktree)
+    // Auto-detect project type and return default build commands.
+    // Only auto-detect in real project worktrees (identified by having a .swx directory).
+    // This prevents spurious builds when the worktree defaults to "." (e.g. in tests).
+    if worktree.join(".swx").is_dir() {
+        return auto_detect_verification(worktree);
+    }
+
+    None
 }
 
 /// Auto-detect project type from manifest files and return appropriate

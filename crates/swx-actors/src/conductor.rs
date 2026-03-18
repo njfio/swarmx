@@ -504,7 +504,6 @@ impl Conductor {
 
             msg = self.inbox.recv() => {
             let Some(msg) = msg else { break };
-
             // Retry any pending sends from previous iterations
             self.drain_pending_sends();
 
@@ -2360,7 +2359,10 @@ impl Conductor {
         }
 
         // Unblock any sibling sub-tasks that depended on this task
-        self.try_unblock_dependents(task.id).await;
+        // (only relevant for sub-tasks that have a parent)
+        if task.parent_id.is_some() {
+            self.try_unblock_dependents(task.id).await;
+        }
 
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
