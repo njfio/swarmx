@@ -396,6 +396,8 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
   const [messages, setMessages] = useState<RichMessage[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // undefined = individual control, true/false = forced all — must be before early returns
+  const [allExpanded, setAllExpanded] = useState<boolean | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -440,9 +442,6 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
       </div>
     );
   }
-
-  // undefined = individual control, true/false = forced all
-  const [allExpanded, setAllExpanded] = useState<boolean | undefined>(undefined);
 
   return (
     <div className="bg-zinc-900/50 border-l-2 border-blue-500/30 ml-2">
