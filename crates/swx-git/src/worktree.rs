@@ -49,6 +49,19 @@ pub async fn create(repo: &Path, worktree_dir: &Path, branch: &str) -> GitResult
         ]).await?;
     }
 
+    // If the repo has existing untracked/modified files (e.g., from a previous run),
+    // commit them to the current branch so worktrees inherit the existing codebase.
+    let status = git(repo, &["status", "--porcelain"]).await.unwrap_or_default();
+    if !status.is_empty() {
+        info!(repo = %repo.display(), "existing files detected — committing to current branch before worktree creation");
+        let _ = git(repo, &["add", "-A"]).await;
+        let _ = git(repo, &[
+            "-c", "user.name=swxd",
+            "-c", "user.email=swxd@localhost",
+            "commit", "-m", "chore: commit existing project files (auto-created by swxd)",
+        ]).await;
+    }
+
     git(repo, &[
         "worktree", "add", "-b", branch,
         &worktree_dir.to_string_lossy(),
