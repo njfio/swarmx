@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
+import Markdown from 'react-markdown';
 import { useEventStore, type SseEvent } from '../stores/events';
 import { api, type RichMessage } from '../api/client';
 
@@ -95,8 +96,9 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
     case 'task_assign':
       return (
         <div className="space-y-1">
-          <Label text="Description" />
-          <Pre text={payload.description as string} />
+          <Collapsible label="Description">
+            <Pre text={payload.description as string} />
+          </Collapsible>
           {!!payload.worktree_path && (
             <>
               <Label text="Worktree" />
@@ -109,39 +111,36 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
     case 'handoff':
       return (
         <div className="space-y-1">
-          <Label text="Summary" />
-          <Pre text={payload.summary as string} />
+          <Collapsible label="Summary" defaultOpen>
+            <Pre text={payload.summary as string} />
+          </Collapsible>
           {(payload.artifacts as unknown[])?.length > 0 && (
-            <>
-              <Label text="Artifacts" />
+            <Collapsible label={`Artifacts (${(payload.artifacts as unknown[]).length})`}>
               <ul className="list-disc list-inside text-xs text-zinc-300">
                 {(payload.artifacts as Array<{ path?: string; description?: string }>).map((a, i) => (
                   <li key={i} className="font-mono">{a.path || a.description || JSON.stringify(a)}</li>
                 ))}
               </ul>
-            </>
+            </Collapsible>
           )}
           {(payload.limitations as string[])?.length > 0 && (
-            <>
-              <Label text="Limitations" />
+            <Collapsible label="Limitations">
               <ul className="list-disc list-inside text-xs text-yellow-300">
                 {(payload.limitations as string[]).map((l, i) => <li key={i}>{l}</li>)}
               </ul>
-            </>
+            </Collapsible>
           )}
           {(payload.next_focus as string[])?.length > 0 && (
-            <>
-              <Label text="Next Focus" />
+            <Collapsible label="Next Focus">
               <ul className="list-disc list-inside text-xs text-zinc-300">
                 {(payload.next_focus as string[]).map((n, i) => <li key={i}>{n}</li>)}
               </ul>
-            </>
+            </Collapsible>
           )}
           {!!payload.verification_report && (
-            <>
-              <Label text="Verification Report" />
+            <Collapsible label="Verification Report">
               <Pre text={JSON.stringify(payload.verification_report, null, 2)} />
-            </>
+            </Collapsible>
           )}
         </div>
       );
@@ -155,19 +154,18 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
             <Label text="Severity" />
             <span className={`text-xs font-semibold ${severityColor}`}>{severity}</span>
           </div>
-          <Label text="Description" />
-          <Pre text={payload.description as string} />
+          <Collapsible label="Description" defaultOpen>
+            <Pre text={payload.description as string} />
+          </Collapsible>
           {!!payload.evidence && (
-            <>
-              <Label text="Evidence" />
+            <Collapsible label="Evidence">
               <Pre text={payload.evidence as string} />
-            </>
+            </Collapsible>
           )}
           {!!payload.recommendation && (
-            <>
-              <Label text="Recommendation" />
+            <Collapsible label="Recommendation">
               <Pre text={payload.recommendation as string} />
-            </>
+            </Collapsible>
           )}
         </div>
       );
@@ -176,10 +174,12 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
     case 'review_request':
       return (
         <div className="space-y-1">
-          <Label text="Description" />
-          <Pre text={payload.description as string} />
-          <Label text="Handoff Summary" />
-          <Pre text={payload.handoff_summary as string} />
+          <Collapsible label="Description">
+            <Pre text={payload.description as string} />
+          </Collapsible>
+          <Collapsible label="Handoff Summary">
+            <Pre text={payload.handoff_summary as string} />
+          </Collapsible>
         </div>
       );
 
@@ -216,7 +216,11 @@ function PayloadDetail({ payload }: { payload: Record<string, unknown> }) {
             <Label text="State" />
             <span className="text-zinc-300 text-xs">{payload.state as string}</span>
           </div>
-          {!!payload.detail && <Pre text={payload.detail as string} />}
+          {!!payload.detail && (
+            <Collapsible label="Detail" defaultOpen>
+              <Pre text={payload.detail as string} />
+            </Collapsible>
+          )}
         </div>
       );
 
@@ -298,9 +302,32 @@ function Label({ text }: { text: string }) {
 function Pre({ text }: { text: string }) {
   if (!text) return null;
   return (
-    <pre className="text-xs text-zinc-300 bg-zinc-900 rounded px-2 py-1.5 overflow-x-auto whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
-      {text}
-    </pre>
+    <div className="text-xs text-zinc-300 bg-zinc-900 rounded px-2 py-1.5 overflow-x-auto max-h-60 overflow-y-auto prose prose-invert prose-xs max-w-none
+      prose-headings:text-zinc-200 prose-headings:text-xs prose-headings:font-semibold prose-headings:mt-2 prose-headings:mb-1
+      prose-p:my-1 prose-p:text-zinc-300
+      prose-li:my-0 prose-li:text-zinc-300
+      prose-code:text-cyan-300 prose-code:bg-zinc-800 prose-code:px-1 prose-code:rounded prose-code:text-[10px]
+      prose-pre:bg-zinc-950 prose-pre:rounded prose-pre:p-2 prose-pre:my-1
+      prose-strong:text-zinc-100
+      prose-a:text-blue-400">
+      <Markdown>{text}</Markdown>
+    </div>
+  );
+}
+
+function Collapsible({ label, defaultOpen = false, children }: { label: string; defaultOpen?: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div>
+      <button
+        onClick={() => setOpen(!open)}
+        className="flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200 transition-colors w-full text-left"
+      >
+        <span className="text-[10px]">{open ? '▾' : '▸'}</span>
+        <span className="font-semibold uppercase tracking-wider text-zinc-500">{label}</span>
+      </button>
+      {open && <div className="mt-1">{children}</div>}
+    </div>
   );
 }
 
@@ -317,12 +344,17 @@ async function fetchMessages(taskId: string): Promise<RichMessage[]> {
 // ── Components ─────────────────────────────────────────────────────
 
 function MessageRow({ msg }: { msg: RichMessage }) {
+  const [expanded, setExpanded] = useState(false);
   const kindColor = KIND_COLORS[msg.kind] || 'text-zinc-400';
 
   return (
-    <div className="flex flex-col gap-1 py-2 px-3 border-b border-zinc-800/30">
-      {/* Header line */}
-      <div className="flex items-center gap-2 text-xs">
+    <div className="border-b border-zinc-800/30">
+      {/* Header line — clickable */}
+      <button
+        onClick={() => setExpanded(!expanded)}
+        className="flex items-center gap-2 text-xs py-2 px-3 w-full text-left hover:bg-zinc-800/30 transition-colors"
+      >
+        <span className="text-[10px] text-zinc-500">{expanded ? '▾' : '▸'}</span>
         <span className="text-zinc-600 font-mono whitespace-nowrap">
           {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 } as Intl.DateTimeFormatOptions)}
         </span>
@@ -330,11 +362,13 @@ function MessageRow({ msg }: { msg: RichMessage }) {
         <span className="text-emerald-400 font-mono">
           @{msg.from_agent} → @{msg.to_agent}
         </span>
-      </div>
-      {/* Payload detail */}
-      <div className="ml-4">
-        <PayloadDetail payload={msg.payload} />
-      </div>
+      </button>
+      {/* Payload detail — collapsible */}
+      {expanded && (
+        <div className="ml-8 pb-2 px-3">
+          <PayloadDetail payload={msg.payload} />
+        </div>
+      )}
     </div>
   );
 }
