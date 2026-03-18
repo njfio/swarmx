@@ -41,7 +41,7 @@ impl TaskState {
     pub fn valid_transitions(&self) -> Vec<TaskState> {
         use TaskState::*;
         match self {
-            Created => vec![Assigned, Cancelled],
+            Created => vec![Assigned, Blocked { reason: String::new() }, Cancelled],
             Assigned => vec![InProgress, Blocked { reason: String::new() }, Cancelled],
             InProgress => vec![
                 InReview,
