@@ -1,7 +1,20 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, Component, type ErrorInfo, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import { useEventStore, type SseEvent } from '../stores/events';
 import { api, type RichMessage } from '../api/client';
+
+// Error boundary to prevent white-screen crashes from bad payload data
+class PayloadErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
+  state = { error: null as string | null };
+  static getDerivedStateFromError(error: Error) { return { error: error.message }; }
+  componentDidCatch(error: Error, info: ErrorInfo) { console.error('PayloadDetail crash:', error, info); }
+  render() {
+    if (this.state.error) {
+      return <div className="text-xs text-red-400 bg-red-900/20 rounded px-2 py-1">Render error: {this.state.error}</div>;
+    }
+    return this.props.children;
+  }
+}
 
 // ── State styles ───────────────────────────────────────────────────
 
@@ -299,8 +312,10 @@ function Label({ text }: { text: string }) {
   return <span className="text-zinc-500 text-xs font-semibold uppercase tracking-wider">{text}</span>;
 }
 
-function Pre({ text }: { text: string }) {
+function Pre({ text }: { text: unknown }) {
   if (!text) return null;
+  // Ensure we always pass a string to Markdown
+  const content = typeof text === 'string' ? text : JSON.stringify(text, null, 2);
   return (
     <div className="text-xs text-zinc-300 bg-zinc-900 rounded px-2 py-1.5 overflow-x-auto max-h-60 overflow-y-auto prose prose-invert prose-xs max-w-none
       prose-headings:text-zinc-200 prose-headings:text-xs prose-headings:font-semibold prose-headings:mt-2 prose-headings:mb-1
@@ -310,7 +325,7 @@ function Pre({ text }: { text: string }) {
       prose-pre:bg-zinc-950 prose-pre:rounded prose-pre:p-2 prose-pre:my-1
       prose-strong:text-zinc-100
       prose-a:text-blue-400">
-      <Markdown>{text}</Markdown>
+      <Markdown>{content}</Markdown>
     </div>
   );
 }
@@ -368,7 +383,9 @@ function MessageRow({ msg, forceExpanded }: { msg: RichMessage; forceExpanded?: 
       {/* Payload detail — collapsible */}
       {expanded && (
         <div className="ml-8 pb-2 px-3">
-          <PayloadDetail payload={msg.payload} />
+          <PayloadErrorBoundary>
+            <PayloadDetail payload={msg.payload} />
+          </PayloadErrorBoundary>
         </div>
       )}
     </div>
