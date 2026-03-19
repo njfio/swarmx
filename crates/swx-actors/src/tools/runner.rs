@@ -21,6 +21,8 @@ const LOOP_THRESHOLD: usize = 3;
 const MAX_CORRECTIONS: u32 = 3;
 /// Maximum artifact-nudge retries when agent finishes without creating files.
 const MAX_ARTIFACT_NUDGES: u32 = 2;
+/// Maximum build-check retries after agent finishes (verify code compiles).
+const MAX_BUILD_CHECKS: u32 = 2;
 /// Default max context tokens before sliding window trims old messages.
 /// ~120K tokens leaves room for response within Claude's 200K context.
 const DEFAULT_MAX_CONTEXT_TOKENS: usize = 120_000;
@@ -397,6 +399,11 @@ impl AgentRunner {
         self
     }
 
+    /// Set sandbox root on an existing runner (for per-task worktree paths).
+    pub fn set_sandbox_root(&mut self, root: std::path::PathBuf) {
+        self.sandbox_root = Some(root);
+    }
+
     pub async fn run(
         &self,
         agent_id: &AgentId,
@@ -418,6 +425,7 @@ impl AgentRunner {
         let mut artifacts = Vec::new();
         let mut loop_detector = LoopDetector::new();
         let mut artifact_nudges = 0u32;
+        let mut build_checks = 0u32;
         let mut tools_used_set = std::collections::HashSet::new();
 
         loop {
@@ -757,6 +765,45 @@ impl AgentRunner {
                     "You have not created or modified any files yet. Your task REQUIRES you to produce file artifacts using the write_file or edit_file tools. Please implement the requested changes now by writing actual code files. Do not just describe what to do — use the tools to create the files.".to_string(),
                 ));
                 continue;
+            }
+
+            // Build verification: if the agent produced artifacts and we have a sandbox root,
+            // run the project's build/typecheck command. If it fails, inject the errors and
+            // give the agent a chance to fix them — much faster than the Gate 3 amend cycle.
+            if !artifacts.is_empty()
+                && build_checks < MAX_BUILD_CHECKS
+                && iterations < self.max_iterations
+            {
+                if let Some(ref root) = self.sandbox_root {
+                    let config = swx_sandbox::verification::load_config(root);
+                    if let Some(cfg) = config {
+                        let vresult = swx_sandbox::verification::run_verification(root, &cfg).await;
+                        if vresult.status != swx_core::gate::GateStatus::Passed {
+                            build_checks += 1;
+                            warn!(
+                                build_check = build_checks,
+                                max = MAX_BUILD_CHECKS,
+                                "build verification failed after agent finished, injecting errors"
+                            );
+                            messages.push(ChatMessage {
+                                role: Role::Assistant,
+                                content: turn_text,
+                                tool_calls: vec![],
+                                tool_results: vec![],
+                            });
+                            messages.push(ChatMessage::new(
+                                Role::User,
+                                format!(
+                                    "BUILD VERIFICATION FAILED. Your code does not compile. Fix these errors using edit_file before finishing:\n\n{}",
+                                    vresult.output
+                                ),
+                            ));
+                            continue;
+                        } else {
+                            info!("build verification passed");
+                        }
+                    }
+                }
             }
 
             break;

@@ -81,6 +81,7 @@ impl Actor for I18nAgent {
         self.state = AgentState::Executing;
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
+        self.runner.set_sandbox_root(sandbox_root.clone());
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
         let sr = self.skill_registry.clone();
         let (tools, skills_tracker) = if let Some(ref ctx) = self.query_ctx {
