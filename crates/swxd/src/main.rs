@@ -1068,6 +1068,27 @@ async fn main() -> anyhow::Result<()> {
         gateway.add_provider("mock", Arc::new(mock));
         info!("using mock LLM provider (set OPENROUTER_API_KEY or ANTHROPIC_API_KEY for real API)");
     }
+    // Wire per-agent model routing from project config
+    if let Ok(contents) = std::fs::read_to_string(".swx/project.toml") {
+        #[derive(serde::Deserialize)]
+        struct LlmSection {
+            #[serde(default)]
+            model_routing: std::collections::HashMap<String, String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct PartialConfig {
+            #[serde(default)]
+            llm: Option<LlmSection>,
+        }
+        if let Ok(pc) = toml::from_str::<PartialConfig>(&contents) {
+            if let Some(llm) = pc.llm {
+                if !llm.model_routing.is_empty() {
+                    info!(routing = ?llm.model_routing, "per-agent model routing configured");
+                    gateway.set_model_routing(llm.model_routing);
+                }
+            }
+        }
+    }
     let gateway = Arc::new(gateway);
 
     // Setup channels
