@@ -28,6 +28,7 @@ use swx_actors::agents::tester::TesterAgent;
 use swx_actors::agents::security::SecurityAgent;
 use swx_actors::agents::perf::PerfAgent;
 use swx_actors::agents::docs_agent::DocsAgent;
+use swx_actors::agents::qa::QaAgent;
 use swx_actors::agents::merger::MergerAgent;
 use swx_actors::conductor::Conductor;
 use swx_actors::gatekeeper::SharedStore;
@@ -1194,6 +1195,8 @@ async fn main() -> anyhow::Result<()> {
     conductor.register_agent(mailbox::spawn(Box::new(security), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(perf), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(docs), outbox_tx.clone()));
+    let qa = QaAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    conductor.register_agent(mailbox::spawn(Box::new(qa), outbox_tx.clone()));
 
     // Delivery: Merger
     let merger = MergerAgent::new();

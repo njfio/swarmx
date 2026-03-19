@@ -29,6 +29,7 @@ pub enum AgentId {
     Security,
     Perf,
     Docs,
+    Qa,
     // Delivery
     Merger,
     Resolver,
@@ -66,6 +67,7 @@ impl fmt::Display for AgentId {
             AgentId::Security => "security",
             AgentId::Perf => "perf",
             AgentId::Docs => "docs",
+            AgentId::Qa => "qa",
             AgentId::Merger => "merger",
             AgentId::Resolver => "resolver",
             AgentId::Reflection => "reflection",
@@ -107,6 +109,7 @@ impl std::str::FromStr for AgentId {
             "security" => Ok(AgentId::Security),
             "perf" => Ok(AgentId::Perf),
             "docs" => Ok(AgentId::Docs),
+            "qa" => Ok(AgentId::Qa),
             "merger" => Ok(AgentId::Merger),
             "resolver" => Ok(AgentId::Resolver),
             "reflection" => Ok(AgentId::Reflection),
@@ -153,7 +156,7 @@ impl AgentId {
             Self::Refactor | Self::Debug | Self::Migrate
             | Self::A11y | Self::I18n => AgentPool::Specialist,
             Self::Tester | Self::Reviewer | Self::Security
-            | Self::Perf | Self::Docs => AgentPool::Assurance,
+            | Self::Perf | Self::Docs | Self::Qa => AgentPool::Assurance,
             Self::Merger | Self::Resolver => AgentPool::Delivery,
             Self::Reflection | Self::SkillEvolver
             | Self::ScaffoldEvolver | Self::MemoryConsolidator
