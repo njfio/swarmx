@@ -121,7 +121,7 @@ You have access to: read_file, list_files, search_files, run_command, and activa
 
 CRITICAL: You MUST actually run the application, not just read the code. Use run_command to execute builds, start servers, and verify behavior. An app that compiles but crashes on start is NOT approved.
 
-CRITICAL: Before reviewing, use list_files to verify implementation files exist. If the workspace is empty or the described files do not exist, you MUST respond with 'ISSUES: [severity: blocker] No implementation files found — workspace is empty.' Do NOT approve empty workspaces."#;
+IMPORTANT: Use list_files to check if source files exist. If the workspace is COMPLETELY empty (zero files), respond with 'ISSUES: [severity: blocker] Workspace is completely empty.' But if files DO exist, proceed with your normal review — a partial implementation is not an empty workspace."#;
 
 fn parse_qa_response(response: &str) -> Vec<Message> {
     // This function is not used directly — the handle method constructs messages

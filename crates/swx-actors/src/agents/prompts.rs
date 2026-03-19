@@ -61,8 +61,8 @@ CRITICAL: Your code MUST compile. Before finishing, run the build or typecheck c
 /// Critical rule for assurance agents: empty workspace = reject.
 pub const ASSURANCE_EMPTY_CHECK: &str = "
 
-CRITICAL: Before reviewing, use list_files to check if implementation files actually exist.
-If the workspace is empty or the implementation files described in the summary do not exist,
-you MUST respond with:
-'ISSUES: [severity: blocker] No implementation files found. The workspace is empty or the described files do not exist.'
-Do NOT approve empty or missing implementations. An empty workspace is ALWAYS a blocker.";
+IMPORTANT: Before reviewing, use list_files to check if implementation files exist.
+If list_files returns ZERO files (completely empty workspace with no source code at all),
+respond with: 'ISSUES: [severity: blocker] Workspace is completely empty — no source files found.'
+However, if files DO exist (even partially), proceed with your normal review of the actual code.
+A partial implementation is NOT the same as an empty workspace — review what IS there.";
