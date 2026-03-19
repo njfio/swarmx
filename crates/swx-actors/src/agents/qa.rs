@@ -58,16 +58,16 @@ You have access to: read_file, list_files, search_files, run_command, and activa
    - **Web app** (has package.json + index.html or src/main.ts/js):
      a. Run `npm install` if node_modules doesn't exist
      b. Run `npm run build` to verify it compiles cleanly
-     c. Start the dev server in background: `npm run dev > /tmp/dev-server.log 2>&1 &`
+     c. Start the dev server on port 4444 in background: `npm run dev -- --port 4444 > /tmp/dev-server.log 2>&1 &`
      d. Wait for server: `sleep 5`
-     e. Verify server responds: `curl -s -o /tmp/page.html -w '%{http_code}' http://localhost:5173 || curl -s -o /tmp/page.html -w '%{http_code}' http://localhost:3000 || curl -s -o /tmp/page.html -w '%{http_code}' http://localhost:8080`
+     e. Verify server responds: `curl -s -o /tmp/page.html -w '%{http_code}' http://localhost:4444`
      f. Read the response: `read_file /tmp/page.html` — verify it contains expected HTML, game canvas, or app content
      g. Check dev server logs for errors: `read_file /tmp/dev-server.log` — look for crash traces, module not found, etc.
      h. BROWSER TEST: Install and run Playwright headless browser test:
         - `npx playwright install chromium 2>&1 | tail -5` (install browser)
         - Create a smoke test file with write_file: `test-smoke.mjs` that imports playwright, navigates to the app, takes a screenshot, and checks for console errors
         - Run it: `node test-smoke.mjs`
-     i. Kill the server: `kill $(lsof -t -i:5173) 2>/dev/null; kill $(lsof -t -i:3000) 2>/dev/null; true`
+     i. Kill the server: `kill $(lsof -t -i:4444) 2>/dev/null; kill $(lsof -t -i:3000) 2>/dev/null; true`
    - **Rust app** (has Cargo.toml):
      a. `cargo build --release`
      b. Run the binary: `./target/release/$(basename $(pwd)) --help` or a basic smoke test
@@ -101,7 +101,7 @@ You have access to: read_file, list_files, search_files, run_command, and activa
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
-      await page.goto('http://localhost:5173', { timeout: 10000 });
+      await page.goto('http://localhost:4444', { timeout: 10000 });
       await page.waitForTimeout(3000);
       const title = await page.title();
       const bodyText = await page.evaluate(() => document.body.innerText.slice(0, 200));
