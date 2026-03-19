@@ -1459,7 +1459,11 @@ impl Conductor {
                 let mut builder = ContextBuilder::new(token_budget)
                     .task_spec(&task.description)
                     .active_feedback(&format!(
-                        "[Gate 3 failed — attempt {}/{}]: {}. You MUST use write_file or edit_file tools to create code files.",
+                        "[Gate 3 BUILD VERIFICATION FAILED — attempt {}/{}]\n\
+                        The build/typecheck command failed with the errors below. You MUST fix these errors using edit_file.\n\
+                        Read the error messages carefully — each one tells you the file, line number, and what's wrong.\n\
+                        Common fixes: add null checks (x!), add missing properties, fix type mismatches.\n\n\
+                        {}",
                         new_attempt, max, gate3_output
                     ));
 

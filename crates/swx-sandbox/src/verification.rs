@@ -178,13 +178,17 @@ pub async fn run_verification(
                 }
 
                 if !output.status.success() {
-                    combined_output.push_str(&format!(
-                        "FAILED: exit code {}\n",
+                    // Only report the failing command's output, not previous successes
+                    let fail_output = format!(
+                        "=== {} ===\n{}{}\nFAILED: exit code {}\n",
+                        cmd,
+                        if stdout.is_empty() { String::new() } else { format!("{}\n", stdout.trim()) },
+                        if stderr.is_empty() { String::new() } else { format!("{}\n", stderr.trim()) },
                         output.status.code().unwrap_or(-1)
-                    ));
+                    );
                     return VerificationResult {
                         status: GateStatus::Failed,
-                        output: combined_output,
+                        output: fail_output,
                         duration_ms: start.elapsed().as_millis() as u64,
                     };
                 }
