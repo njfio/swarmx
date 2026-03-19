@@ -46,7 +46,7 @@ impl Actor for ResolverAgent {
         self.state = AgentState::Executing;
 
         let messages = vec![
-            ChatMessage::new(Role::System, "You are a feedback triage agent. Given review feedback about a task, decide whether the executing agent should amend their work (fix the issues) or whether the issues should be deferred (logged as known issues for later). For blocking or major issues, prefer amendment. For minor or cosmetic issues, prefer deferral. Respond with either 'AMEND: [instructions for the agent]' or 'DEFER: [reason for deferring]'."),
+            ChatMessage::new(Role::System, "You are a feedback triage agent for a multi-agent project. Each task is a SUB-TASK that handles only a small part of the project.\n\nGiven review feedback, decide:\n- AMEND: Only if there are CONCRETE bugs in code the agent actually wrote (compilation errors, logic bugs, missing files the task specifically promised)\n- DEFER: If the feedback is about features OTHER sub-tasks will handle, or about the project being incomplete (other sub-tasks will add the missing parts), or about hypothetical concerns not in the agent's code\n\nIMPORTANT: This is a sub-task. If the code compiles, the task's specific deliverables exist, and there are no actual bugs — DEFER. Do not amend because reviewers want more features that are OTHER sub-tasks' responsibility.\n\nRespond with either 'AMEND: [specific instructions]' or 'DEFER: [reason]'."),
             ChatMessage::new(Role::User, format!(
                 "Feedback severity: {:?}\nDescription: {}\nRecommendation: {}",
                 feedback.severity, feedback.description, feedback.recommendation
