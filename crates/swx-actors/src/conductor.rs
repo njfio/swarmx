@@ -2717,6 +2717,14 @@ impl Conductor {
         }
         self.update_task_in_store(&parent).await;
 
+        // Run Gate 5 for parent and record it (so Gate 6 can verify it passed)
+        let gate5_result = self.gatekeeper.check_gate5(&parent).await;
+        if !gate5_result.passed() {
+            warn!(parent = %parent_id, output = %gate5_result.output, "parent gate 5 failed");
+            self.escalate_to_arbiter_hold(parent_id, &format!("parent gate 5 failed: {}", gate5_result.output)).await;
+            return;
+        }
+
         if let Err(e) = parent.transition(TaskState::Approved) {
             error!(task = %parent_id, error = %e, "failed to transition parent to Approved");
             return;
@@ -2725,7 +2733,7 @@ impl Conductor {
         self.emit_state_change(parent_id, parent.agent, "approved",
             Some("all sub-tasks completed, parent ready for merge".into())).await;
 
-        // Now route the parent task to merger (it has the consolidated branch)
+        // Route to @merger
         if self.agents.contains_key(&AgentId::Merger) {
             let merge_msg = Message::new(
                 AgentId::Conductor,
@@ -2741,7 +2749,6 @@ impl Conductor {
             info!(task = %parent_id, "routing parent task to @merger for git merge");
             self.route_to_agent_nonblocking(&merge_msg);
         } else {
-            // No merger — direct merge
             if let Err(e) = parent.transition(TaskState::Merged) {
                 error!(task = %parent_id, error = %e, "failed to transition parent to Merged");
                 return;
