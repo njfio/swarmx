@@ -1369,6 +1369,7 @@ async fn main() -> anyhow::Result<()> {
         AgentId::Security,
         AgentId::Perf,
         AgentId::Docs,
+        AgentId::Qa,
         // Delivery
         AgentId::Merger,
         AgentId::Resolver,
