@@ -67,6 +67,12 @@ pub async fn create(repo: &Path, worktree_dir: &Path, branch: &str) -> GitResult
         &worktree_dir.to_string_lossy(),
     ]).await?;
 
+    // Ensure .swx directory exists in the worktree so auto-detect verification works
+    let swx_dir = worktree_dir.join(".swx");
+    if !swx_dir.exists() {
+        let _ = tokio::fs::create_dir_all(&swx_dir).await;
+    }
+
     info!(path = %worktree_dir.display(), branch, "created worktree");
 
     Ok(Worktree {

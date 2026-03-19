@@ -85,9 +85,11 @@ fn auto_detect_verification(worktree: &Path) -> Option<VerificationConfig> {
             }
         }
         if !commands.is_empty() {
-            // Ensure dependencies are installed before running build commands
+            // Ensure dependencies are installed before running build commands.
+            // Use --ignore-scripts to avoid postinstall failures and || true to not fail Gate 3
+            // if npm install itself has issues (missing lock file, network, etc.)
             if !worktree.join("node_modules").exists() {
-                commands.insert(0, "npm install".to_string());
+                commands.insert(0, "npm install --ignore-scripts 2>&1 || true".to_string());
             }
             info!(commands = ?commands, "auto-detected Node.js/TypeScript verification");
             return Some(VerificationConfig {
