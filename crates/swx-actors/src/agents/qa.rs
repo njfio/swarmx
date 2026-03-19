@@ -57,28 +57,63 @@ You have access to: read_file, list_files, search_files, run_command, and activa
 2. DETECT the project type and determine how to run it:
    - **Web app** (has package.json + index.html or src/main.ts/js):
      a. Run `npm install` if node_modules doesn't exist
-     b. Run `npm run build` to verify it compiles
-     c. Start the dev server: `timeout 10 npm run dev &` (background, with timeout)
-     d. Wait 3 seconds: `sleep 3`
-     e. Check if server is running: `curl -s http://localhost:5173 || curl -s http://localhost:3000`
-     f. Check the HTML response for errors, check that key scripts load
-     g. Kill the server: `kill %1 2>/dev/null || true`
+     b. Run `npm run build` to verify it compiles cleanly
+     c. Start the dev server in background: `npm run dev > /tmp/dev-server.log 2>&1 &`
+     d. Wait for server: `sleep 5`
+     e. Verify server responds: `curl -s -o /tmp/page.html -w '%{http_code}' http://localhost:5173 || curl -s -o /tmp/page.html -w '%{http_code}' http://localhost:3000 || curl -s -o /tmp/page.html -w '%{http_code}' http://localhost:8080`
+     f. Read the response: `read_file /tmp/page.html` — verify it contains expected HTML, game canvas, or app content
+     g. Check dev server logs for errors: `read_file /tmp/dev-server.log` — look for crash traces, module not found, etc.
+     h. BROWSER TEST: Install and run Playwright headless browser test:
+        - `npx playwright install chromium 2>&1 | tail -5` (install browser)
+        - Create a smoke test file with write_file: `test-smoke.mjs` that imports playwright, navigates to the app, takes a screenshot, and checks for console errors
+        - Run it: `node test-smoke.mjs`
+     i. Kill the server: `kill $(lsof -t -i:5173) 2>/dev/null; kill $(lsof -t -i:3000) 2>/dev/null; true`
    - **Rust app** (has Cargo.toml):
-     a. `cargo build`
-     b. Run the binary with `--help` or a basic smoke test
+     a. `cargo build --release`
+     b. Run the binary: `./target/release/$(basename $(pwd)) --help` or a basic smoke test
+     c. If it's a web server: start it, curl it, verify response
    - **Python app** (has setup.py or pyproject.toml):
      a. `pip install -e .` or `python -m build`
-     b. Run the entry point with basic args
-   - **Generic**: Try to build and run based on README instructions
+     b. Run the entry point: `python -m $(basename $(pwd)) --help` or similar
+     c. If it's a web app: start it, curl it, verify response
+   - **Go app** (has go.mod):
+     a. `go build ./...`
+     b. Run the binary with basic args
+   - **Generic**: Read README.md for build/run instructions and follow them
 
 3. CHECK for common issues:
    - Does the build succeed without errors?
    - Does the application start without crashing?
-   - For web apps: does the page load? Are there JavaScript errors in the build output?
-   - Are there missing dependencies or imports?
+   - For web apps: does the page load? Is the HTML valid? Are scripts loading?
+   - Check dev server logs for runtime errors (null references, missing modules, import failures)
+   - Are there missing dependencies or broken imports?
    - Do configuration files reference files that exist?
+   - For games: does the canvas element exist? Are assets loading?
 
-4. USE the activate_skill tool to load 'playwright-browser-automation' or 'chrome-devtools-debugging' for advanced browser testing guidance if applicable.
+4. BROWSER TESTING (for web apps — ALWAYS do this):
+   a. Call `activate_skill` with 'playwright-browser-automation' to load browser testing guidance
+   b. Write a Playwright smoke test script using `write_file`:
+      ```javascript
+      // test-smoke.mjs
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage();
+      const errors = [];
+      page.on('pageerror', e => errors.push(e.message));
+      page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+      await page.goto('http://localhost:5173', { timeout: 10000 });
+      await page.waitForTimeout(3000);
+      const title = await page.title();
+      const bodyText = await page.evaluate(() => document.body.innerText.slice(0, 200));
+      await page.screenshot({ path: '/tmp/screenshot.png' });
+      await browser.close();
+      console.log('Title:', title);
+      console.log('Body preview:', bodyText);
+      console.log('Console errors:', errors.length ? errors.join('; ') : 'none');
+      if (errors.length > 0) process.exit(1);
+      ```
+   c. Run the test: `node test-smoke.mjs`
+   d. Report results including title, body preview, and any console errors
 
 5. RESPOND with:
    - 'APPROVED: [summary of what was verified]' if the app builds, starts, and basic functionality works
