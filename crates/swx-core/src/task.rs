@@ -42,7 +42,7 @@ impl TaskState {
         use TaskState::*;
         match self {
             Created => vec![Assigned, Blocked { reason: String::new() }, Cancelled],
-            Assigned => vec![InProgress, Blocked { reason: String::new() }, Cancelled],
+            Assigned => vec![InProgress, Blocked { reason: String::new() }, ArbiterHold { reason: String::new() }, Cancelled],
             InProgress => vec![
                 InReview,
                 Amending { attempt: 0 },

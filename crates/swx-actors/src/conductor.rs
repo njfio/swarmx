@@ -3024,6 +3024,10 @@ impl Conductor {
         self.update_task_in_store(&task).await;
         self.emit_state_change(task_id, task.agent, "arbiter_hold", Some(reason.to_string())).await;
 
+        // Unblock any dependents — treat ArbiterHold as terminal for dependency purposes
+        // so the rest of the swarm can continue working
+        self.try_unblock_dependents(task_id).await;
+
         // Reflection: terminal failure (escalated)
         self.send_reflection_request(&task, &format!("fail:{}:escalation", reason), false).await;
 
@@ -3105,7 +3109,7 @@ impl Conductor {
         }
         for dep_id in &task.depends_on {
             if let Some(dep) = self.load_task(dep_id).await {
-                if !matches!(dep.state, TaskState::Closed | TaskState::Cancelled) {
+                if !matches!(dep.state, TaskState::Closed | TaskState::Cancelled | TaskState::ArbiterHold { .. }) {
                     return true;
                 }
             }
