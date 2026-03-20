@@ -2345,6 +2345,8 @@ impl Conductor {
                     error!(task = %task.id, error = %e, "failed to transition to Reverting");
                 } else {
                     self.update_task_in_store(&task_mut).await;
+                    // Unblock dependents so the chain doesn't stall
+                    self.try_unblock_dependents(task.id).await;
                 }
             }
         } else {
@@ -3109,7 +3111,7 @@ impl Conductor {
         }
         for dep_id in &task.depends_on {
             if let Some(dep) = self.load_task(dep_id).await {
-                if !matches!(dep.state, TaskState::Closed | TaskState::Cancelled | TaskState::ArbiterHold { .. }) {
+                if !matches!(dep.state, TaskState::Closed | TaskState::Cancelled | TaskState::ArbiterHold { .. } | TaskState::Reverting) {
                     return true;
                 }
             }
