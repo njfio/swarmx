@@ -496,6 +496,27 @@ impl Conductor {
     pub async fn run(&mut self) {
         info!("conductor started");
 
+        // On startup, check for parent tasks with all sub-tasks terminal
+        // (handles cases where daemon restarted after sub-tasks completed)
+        {
+            let parent_ids: Vec<TaskId> = {
+                let store = self.store.lock().await;
+                if let Ok(tasks) = store.list_tasks(None, None) {
+                    tasks.iter()
+                        .filter(|t| t.parent_id.is_none()
+                            && matches!(t.state, TaskState::Blocked { .. }))
+                        .map(|t| t.id)
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            };
+            for parent_id in parent_ids {
+                info!(parent = %parent_id, "startup: checking if blocked parent can complete");
+                self.try_complete_parent(parent_id).await;
+            }
+        }
+
         loop {
         tokio::select! {
             // Prefer dispatch results — they're cheap to finalize and unblock agents
