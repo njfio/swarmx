@@ -1223,8 +1223,13 @@ async fn main() -> anyhow::Result<()> {
     let merger = MergerAgent::new();
     conductor.register_agent(mailbox::spawn(Box::new(merger), outbox_tx.clone()));
 
-    // Wire skill registry to Conductor (for auto_inject_skills and Gate 3 triggers)
-    conductor.set_skill_registry(skill_registry.clone());
+    // Create shared RwLock-wrapped registry for both Conductor and HTTP API
+    let shared_skill_registry = Arc::new(std::sync::RwLock::new(
+        Arc::try_unwrap(skill_registry.clone()).unwrap_or_else(|arc| (*arc).clone())
+    ));
+
+    // Wire shared skill registry to Conductor (shared with HTTP API for live invocation counts)
+    conductor.set_shared_skill_registry(shared_skill_registry.clone());
 
     // Evolution agents: Reflection, SkillEvolver, ScaffoldEvolver, ConsolidationAgent
     conductor.set_evolution_config(evolution_config.clone());
@@ -1449,7 +1454,7 @@ async fn main() -> anyhow::Result<()> {
         start_time,
         gateway: gateway.clone(),
         registered_agents: registered_agents.clone(),
-        skill_registry: skill_registry.clone(),
+        skill_registry: shared_skill_registry.clone(),
         stream_fanout: Some(stream_fanout),
         task_project_roots: task_project_roots.clone(),
         default_project_root: default_project_root.clone(),

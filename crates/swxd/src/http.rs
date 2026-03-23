@@ -36,7 +36,7 @@ pub struct AppState {
     pub start_time: Instant,
     pub gateway: Arc<LlmGateway>,
     pub registered_agents: Arc<Vec<AgentId>>,
-    pub skill_registry: Arc<swx_memory::skills::SkillRegistry>,
+    pub skill_registry: Arc<std::sync::RwLock<swx_memory::skills::SkillRegistry>>,
     /// Stream fan-out for WebSocket terminal (PRD §8.2).
     pub stream_fanout: Option<StreamFanOut>,
     /// Per-task project root overrides. Shared with Conductor via SwxService.
@@ -1157,8 +1157,8 @@ async fn memory_browse(
 }
 
 async fn list_skills(State(state): State<Arc<AppState>>) -> Json<Vec<SkillJson>> {
-    let skills: Vec<SkillJson> = state
-        .skill_registry
+    let registry = state.skill_registry.read().unwrap();
+    let skills: Vec<SkillJson> = registry
         .all()
         .into_iter()
         .map(|s| SkillJson {

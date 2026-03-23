@@ -285,6 +285,11 @@ impl Conductor {
         )));
     }
 
+    /// Set a shared RwLock-wrapped skill registry (shared with HTTP API for live counts).
+    pub fn set_shared_skill_registry(&mut self, registry: Arc<std::sync::RwLock<swx_memory::skills::SkillRegistry>>) {
+        self.skill_registry_direct = Some(registry);
+    }
+
     /// Record a skill invocation on the shared registry.
     fn record_skill_invocation(&self, skill_id: &str, success: bool) {
         if let Some(ref rw) = self.skill_registry_direct {
