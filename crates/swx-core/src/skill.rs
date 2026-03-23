@@ -56,15 +56,21 @@ impl SkillTrigger {
 }
 
 /// Evaluate which triggers fire for a set of changed file paths.
+/// Also accepts artifact actions to detect new file creation.
 pub fn detect_triggers(changed_files: &[String]) -> Vec<SkillTrigger> {
+    detect_triggers_with_actions(changed_files, &[])
+}
+
+/// Extended trigger detection with artifact action info.
+pub fn detect_triggers_with_actions(changed_files: &[String], actions: &[&str]) -> Vec<SkillTrigger> {
     let mut triggers = Vec::new();
 
     if !changed_files.is_empty() {
         triggers.push(SkillTrigger::CodeChanged);
     }
 
-    let has_new_files = false; // Caller must track new vs modified
-    if has_new_files {
+    // Check if any files were newly created
+    if actions.iter().any(|a| *a == "created" || *a == "Created") {
         triggers.push(SkillTrigger::NewFileCreated);
     }
 
@@ -73,10 +79,15 @@ pub fn detect_triggers(changed_files: &[String]) -> Vec<SkillTrigger> {
 
         // Dependency files
         if lower.ends_with("package.json")
+            || lower.ends_with("package-lock.json")
             || lower.ends_with("cargo.toml")
+            || lower.ends_with("cargo.lock")
             || lower.ends_with("requirements.txt")
             || lower.ends_with("go.mod")
+            || lower.ends_with("go.sum")
             || lower.ends_with("pyproject.toml")
+            || lower.ends_with("yarn.lock")
+            || lower.ends_with("pnpm-lock.yaml")
         {
             if !triggers.contains(&SkillTrigger::DependencyAdded) {
                 triggers.push(SkillTrigger::DependencyAdded);
@@ -86,10 +97,12 @@ pub fn detect_triggers(changed_files: &[String]) -> Vec<SkillTrigger> {
         // API files
         if lower.contains("openapi")
             || lower.contains("swagger")
-            || lower.ends_with("routes.rs")
-            || lower.ends_with("routes.ts")
-            || lower.ends_with("router.rs")
-            || lower.ends_with("router.ts")
+            || lower.contains("routes")
+            || lower.contains("router")
+            || lower.contains("endpoint")
+            || lower.contains("controller")
+            || lower.contains("handler")
+            || lower.contains("api/")
         {
             if !triggers.contains(&SkillTrigger::ApiChanged) {
                 triggers.push(SkillTrigger::ApiChanged);
@@ -101,10 +114,24 @@ pub fn detect_triggers(changed_files: &[String]) -> Vec<SkillTrigger> {
             || lower.contains("migrate")
             || lower.ends_with(".sql")
             || lower.contains("schema")
+            || lower.contains("model")
+            || lower.contains("entity")
         {
             if !triggers.contains(&SkillTrigger::SchemaChanged) {
                 triggers.push(SkillTrigger::SchemaChanged);
             }
+        }
+
+        // Test files
+        if lower.contains("test")
+            || lower.contains("spec")
+            || lower.ends_with(".test.ts")
+            || lower.ends_with(".test.js")
+            || lower.ends_with("_test.rs")
+            || lower.ends_with("_test.go")
+        {
+            // TestFailure trigger is for when tests fail, not when test files change
+            // But we note it for potential test-failure-analysis
         }
     }
 

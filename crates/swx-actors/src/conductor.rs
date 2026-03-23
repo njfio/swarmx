@@ -323,7 +323,13 @@ impl Conductor {
         let file_paths: Vec<String> = task.outputs.iter()
             .map(|a| a.path.to_string_lossy().to_string())
             .collect();
-        let triggers = swx_core::skill::detect_triggers(&file_paths);
+        let actions: Vec<&str> = task.outputs.iter()
+            .map(|a| match a.action {
+                swx_core::artifact::ArtifactAction::Created => "created",
+                _ => "modified",
+            })
+            .collect();
+        let triggers = swx_core::skill::detect_triggers_with_actions(&file_paths, &actions);
 
         if triggers.is_empty() {
             return vec![];
@@ -1315,6 +1321,10 @@ impl Conductor {
                     .entry(task_id)
                     .or_default()
                     .extend(handoff.skills_invoked.iter().cloned());
+                // Track agent-side skill activations in the shared registry
+                for skill_id in &handoff.skills_invoked {
+                    self.record_skill_invocation(skill_id, true);
+                }
             }
         }
 
@@ -1543,7 +1553,13 @@ impl Conductor {
             let file_paths: Vec<String> = task.outputs.iter()
                 .map(|a| a.path.to_string_lossy().to_string())
                 .collect();
-            let trigger_result = self.gatekeeper.check_triggers(&file_paths);
+            let actions: Vec<&str> = task.outputs.iter()
+                .map(|a| match a.action {
+                    swx_core::artifact::ArtifactAction::Created => "created",
+                    swx_core::artifact::ArtifactAction::Modified => "modified",
+                })
+                .collect();
+            let trigger_result = self.gatekeeper.check_triggers_with_actions(&file_paths, &actions);
 
             if !trigger_result.skills_to_invoke.is_empty() {
                 info!(

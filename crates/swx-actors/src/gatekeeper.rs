@@ -268,7 +268,11 @@ impl GateKeeper {
     /// must be invoked. The Conductor uses this to dispatch
     /// SkillInvokeRequest messages.
     pub fn check_triggers(&self, changed_files: &[String]) -> TriggerResult {
-        let triggers = detect_triggers(changed_files);
+        self.check_triggers_with_actions(changed_files, &[])
+    }
+
+    pub fn check_triggers_with_actions(&self, changed_files: &[String], actions: &[&str]) -> TriggerResult {
+        let triggers = swx_core::skill::detect_triggers_with_actions(changed_files, actions);
         let skills_to_invoke: Vec<String> = triggers
             .iter()
             .map(|t| t.default_skill_id().to_string())
