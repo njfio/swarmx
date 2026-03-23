@@ -56,7 +56,14 @@ pub const WORKFLOW_SECTION: &str = "
 6. Run `run_command` with the project's build/typecheck command to verify your code compiles before handing off
 7. Use query_peer to ask other agents about their work on the same task if you need to coordinate
 
-CRITICAL: Your code MUST compile. Before finishing, run the build or typecheck command (e.g., `npm run typecheck` or `cargo build`). If it fails, fix the errors before handing off.";
+CRITICAL: Your code MUST compile. Before finishing, run the build or typecheck command (e.g., `npm run typecheck` or `cargo build`). If it fails, fix the errors before handing off.
+
+COMMON TYPESCRIPT FIXES:
+- 'Object is possibly null': Add non-null assertion (obj!) or null check (if (obj) { ... })
+- 'Property X does not exist on type Y | Z': Cast to the correct type: (obj as SpecificType).method()
+- PhaserJS: sprite.body is Body|StaticBody — cast with (sprite.body as Phaser.Physics.Arcade.Body).setVelocityX()
+- Unused variables: Remove them or prefix with underscore (_unused)
+- 'Cannot find module': Check the import path matches the actual file location";
 
 /// Critical rule for assurance agents: empty workspace = reject.
 pub const ASSURANCE_EMPTY_CHECK: &str = "
