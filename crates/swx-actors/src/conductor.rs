@@ -2595,7 +2595,7 @@ impl Conductor {
                 if siblings.is_empty() {
                     return;
                 }
-                siblings.iter().all(|t| matches!(t.state, TaskState::Closed | TaskState::Cancelled))
+                siblings.iter().all(|t| matches!(t.state, TaskState::Closed | TaskState::Cancelled | TaskState::ArbiterHold { .. } | TaskState::Reverting))
             } else {
                 return;
             }
