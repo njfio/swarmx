@@ -1556,7 +1556,7 @@ impl Conductor {
             let actions: Vec<&str> = task.outputs.iter()
                 .map(|a| match a.action {
                     swx_core::artifact::ArtifactAction::Created => "created",
-                    swx_core::artifact::ArtifactAction::Modified => "modified",
+                    _ => "modified",
                 })
                 .collect();
             let trigger_result = self.gatekeeper.check_triggers_with_actions(&file_paths, &actions);
