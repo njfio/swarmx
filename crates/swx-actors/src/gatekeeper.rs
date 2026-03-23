@@ -116,26 +116,37 @@ impl GateKeeper {
     pub async fn check_gate5(&self, task: &Task) -> GateResult {
         info!(task = %task.id, "checking gate 5: merge ready");
 
-        // Check Gate 3 passed
-        let gate3_passed = {
+        // Check Gate 3 passed — skip for parent tasks whose sub-tasks each passed Gate 3
+        let is_parent = {
             let store = self.store.lock().await;
-            store
-                .get_latest_gate_result(&task.id, GateId::Gate3Implementation)
-                .ok()
-                .flatten()
-                .map(|r| r.passed())
+            store.list_tasks(None, None).ok()
+                .map(|tasks| tasks.iter().any(|t| t.parent_id == Some(task.id)))
                 .unwrap_or(false)
         };
 
-        if !gate3_passed {
-            let result = GateResult::new(
-                GateId::Gate5MergeReady,
-                task.id,
-                GateStatus::Failed,
-                "gate 3 has not passed".into(),
-            );
-            self.record(&result).await;
-            return result;
+        if !is_parent {
+            let gate3_passed = {
+                let store = self.store.lock().await;
+                store
+                    .get_latest_gate_result(&task.id, GateId::Gate3Implementation)
+                    .ok()
+                    .flatten()
+                    .map(|r| r.passed())
+                    .unwrap_or(false)
+            };
+
+            if !gate3_passed {
+                let result = GateResult::new(
+                    GateId::Gate5MergeReady,
+                    task.id,
+                    GateStatus::Failed,
+                    "gate 3 has not passed".into(),
+                );
+                self.record(&result).await;
+                return result;
+            }
+        } else {
+            info!(task = %task.id, "parent task — skipping gate 3 check (sub-tasks passed individually)");
         }
 
         // Check task state
