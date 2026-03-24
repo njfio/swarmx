@@ -931,6 +931,14 @@ impl Conductor {
                             info!(task = %task_id, parent = %parent_id, path = %parent_wt.display(), "sub-task reusing parent worktree");
                             worktree_path = Some(parent_wt.clone());
                             self.worktree_paths.insert(task_id, parent_wt.clone());
+                            // Copy parent's branch to sub-task so diff API works
+                            if let Some(parent_task) = self.load_task(&parent_id).await {
+                                if parent_task.branch.is_some() {
+                                    let mut sub = task;
+                                    sub.branch = parent_task.branch.clone();
+                                    self.update_task_in_store(&sub).await;
+                                }
+                            }
                         }
                     }
                 }

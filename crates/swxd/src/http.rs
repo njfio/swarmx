@@ -663,14 +663,30 @@ async fn get_task_diff(
     let branch = match &task.branch {
         Some(b) => b.clone(),
         None => {
-            // No branch assigned — return empty diff
-            return Ok(Json(DiffJson {
-                task_id: id,
-                branch: None,
-                diff: String::new(),
-                stat: String::new(),
-                files_changed: 0,
-            }));
+            // No branch on this task — try the parent's branch (sub-tasks share parent worktree)
+            if let Some(parent_id) = task.parent_id {
+                let store = state.store.lock().await;
+                if let Ok(parent) = store.get_task(&parent_id) {
+                    if let Some(b) = parent.branch {
+                        b
+                    } else {
+                        return Ok(Json(DiffJson {
+                            task_id: id, branch: None, diff: String::new(),
+                            stat: String::new(), files_changed: 0,
+                        }));
+                    }
+                } else {
+                    return Ok(Json(DiffJson {
+                        task_id: id, branch: None, diff: String::new(),
+                        stat: String::new(), files_changed: 0,
+                    }));
+                }
+            } else {
+                return Ok(Json(DiffJson {
+                    task_id: id, branch: None, diff: String::new(),
+                    stat: String::new(), files_changed: 0,
+                }));
+            }
         }
     };
 
@@ -685,7 +701,9 @@ async fn get_task_diff(
             .or_else(|| std::env::current_dir().ok())
             .ok_or_else(|| ApiError::internal("cannot determine project root".to_string()))?
     };
-    let worktree_dir = repo_root.join(".worktrees").join(task_id.to_string());
+    // Sub-tasks share the parent's worktree directory
+    let worktree_owner = task.parent_id.unwrap_or(task_id);
+    let worktree_dir = repo_root.join(".worktrees").join(worktree_owner.to_string());
 
     // Try committed diff first (branch vs merge-base)
     let mut diff = swx_git::ops::diff_branch(&repo_root, &branch)
