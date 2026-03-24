@@ -185,6 +185,22 @@ impl Store {
         })
     }
 
+    /// Get message-based activity counts for an agent (from messages table).
+    /// This captures work by planning/assurance/delivery agents that don't "own" tasks.
+    pub fn get_agent_message_activity(&self, agent_name: &str) -> StoreResult<(u64, u64)> {
+        // Count messages sent by this agent, and unique tasks touched
+        let agent_json = format!("\"{}\"", agent_name);
+        let mut stmt = self.conn.prepare(
+            "SELECT COUNT(*) as msg_count, COUNT(DISTINCT task_ref) as task_count
+             FROM messages WHERE from_agent = ?1"
+        )?;
+        let (msg_count, task_count): (u64, u64) = stmt.query_row(
+            rusqlite::params![agent_json],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((msg_count, task_count))
+    }
+
     /// List tasks in non-terminal states that need recovery after a crash.
     /// Terminal states: Closed, Cancelled, Verified, Merged.
     /// Returns tasks in: Created, Assigned, InProgress, InReview, Approved,

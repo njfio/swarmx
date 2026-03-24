@@ -1206,16 +1206,30 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>>
             let name = id.to_string();
             let name = name.strip_prefix('@').unwrap_or(&name).to_string();
             let metrics = store.get_agent_metrics(id).ok();
+
+            // For agents with no task ownership (planning, assurance, delivery, evolution),
+            // fall back to message-based activity counts so they show non-zero data.
+            let (total, completed) = match &metrics {
+                Some(m) if m.total_tasks > 0 => (m.total_tasks, m.tasks_completed),
+                _ => {
+                    // Count messages sent by this agent as a proxy for activity
+                    let (msg_count, task_count) = store
+                        .get_agent_message_activity(&name)
+                        .unwrap_or((0, 0));
+                    (task_count, msg_count) // tasks touched, messages as "completed actions"
+                }
+            };
+
             AgentJson {
                 agent_id: name,
                 pool: format!("{:?}", id.pool()).to_lowercase(),
-                tasks_completed: metrics.as_ref().map(|m| m.tasks_completed).unwrap_or(0),
+                tasks_completed: metrics.as_ref().map(|m| m.tasks_completed).unwrap_or(completed),
                 tasks_in_progress: metrics.as_ref().map(|m| m.tasks_in_progress).unwrap_or(0),
                 tasks_failed: metrics.as_ref().map(|m| m.tasks_failed).unwrap_or(0),
-                total_tasks: metrics.as_ref().map(|m| m.total_tasks).unwrap_or(0),
+                total_tasks: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.total_tasks).unwrap_or(total),
                 tokens_used: metrics.as_ref().map(|m| m.tokens_used).unwrap_or(0),
                 avg_tokens_per_task: metrics.as_ref().map(|m| m.avg_tokens_per_task).unwrap_or(0),
-                success_rate: metrics.as_ref().map(|m| m.success_rate).unwrap_or(0.0),
+                success_rate: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.success_rate).unwrap_or(0.0),
             }
         })
         .collect();
