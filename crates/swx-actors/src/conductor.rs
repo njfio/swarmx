@@ -317,13 +317,22 @@ impl Conductor {
         self.skill_registry_direct = Some(registry);
     }
 
-    /// Record a skill invocation on the shared registry.
+    /// Record a skill invocation on the shared registry and persist to SQLite.
     fn record_skill_invocation(&self, skill_id: &str, success: bool) {
         if let Some(ref rw) = self.skill_registry_direct {
             if let Ok(mut reg) = rw.write() {
                 reg.record_invocation(skill_id, success);
             }
         }
+        // Persist to SQLite store (fire-and-forget; log on error).
+        let store = self.store.clone();
+        let skill_id = skill_id.to_string();
+        tokio::spawn(async move {
+            let store = store.lock().await;
+            if let Err(e) = store.record_skill_invocation(&skill_id, success) {
+                tracing::warn!(skill_id = %skill_id, error = %e, "failed to persist skill invocation");
+            }
+        });
     }
 
     /// Return a cloned SkillRegistry wrapped in an Arc, if a memory store is configured.
@@ -1145,6 +1154,25 @@ impl Conductor {
                                 warn!(error = %e, "failed to fetch memory context, continuing without it");
                             }
                         }
+                    }
+                }
+
+                // Advisory skill injection: show available skills during initial dispatch
+                if let Some(ref memory) = memory {
+                    let registry = memory.skills();
+                    let agent_str = target.to_string();
+                    let skills = registry.for_agent(&agent_str);
+                    if !skills.is_empty() {
+                        let skill_list: Vec<String> = skills
+                            .iter()
+                            .take(5)
+                            .map(|s| format!("- {} — {}", s.name, s.description))
+                            .collect();
+                        let skills_text = format!(
+                            "\n## Available Skills\nYou can activate these skills using the activate_skill tool:\n{}\n",
+                            skill_list.join("\n")
+                        );
+                        builder = builder.semantic_memories(&skills_text);
                     }
                 }
 

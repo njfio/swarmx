@@ -37,6 +37,8 @@ export interface Skill {
   owner: string;
   version: number;
   invocation_count: number;
+  success_rate: number | null;
+  last_invoked_at: string | null;
 }
 
 export interface Evolution {

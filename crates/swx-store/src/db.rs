@@ -181,6 +181,14 @@ impl Store {
                 updated_at TEXT NOT NULL
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_root ON projects(root_path);
+
+            CREATE TABLE IF NOT EXISTS skill_invocations (
+                skill_id TEXT NOT NULL,
+                invocation_count INTEGER NOT NULL DEFAULT 0,
+                success_count INTEGER NOT NULL DEFAULT 0,
+                last_invoked_at TEXT,
+                PRIMARY KEY (skill_id)
+            );
             "
         )?;
         Ok(())
