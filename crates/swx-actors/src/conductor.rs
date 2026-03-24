@@ -67,6 +67,10 @@ enum DispatchOutcome {
     },
 }
 
+/// Number of consecutive Gate 3 failures before dispatching to `@debug` for
+/// root cause analysis instead of re-sending to the same agent.
+const GATE3_DEBUG_THRESHOLD: u8 = 2;
+
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
 pub struct Conductor {
     agents: HashMap<AgentId, Vec<ActorHandle>>,
@@ -146,6 +150,9 @@ pub struct Conductor {
     /// Direct skill registry reference (independent of MemoryStore).
     /// Wrapped in RwLock for record_invocation() mutation.
     skill_registry_direct: Option<Arc<std::sync::RwLock<swx_memory::skills::SkillRegistry>>>,
+    /// Tasks currently awaiting `@debug` diagnosis after hitting the Gate 3
+    /// circuit breaker.  Maps task_id → original agent that was failing.
+    gate3_debug_pending: HashMap<TaskId, AgentId>,
 }
 
 /// Resolve an agent hint to an AgentId, falling back to LLM classification.
@@ -233,6 +240,7 @@ impl Conductor {
             dispatch_rx,
             dispatch_tx,
             skill_registry_direct: None,
+            gate3_debug_pending: HashMap::new(),
         }
     }
 
@@ -1376,6 +1384,66 @@ impl Conductor {
             ).await;
         }
 
+        // Gate 3 Circuit Breaker: intercept @debug handoff
+        // When a task was dispatched to @debug for diagnosis, the handoff comes
+        // back here.  Instead of running Gate 3 again, we inspect the diagnosis
+        // and either escalate (UNFIXABLE/STRUCTURAL) or re-dispatch to the
+        // original agent with the diagnosis appended.
+        if msg.from == AgentId::Debug {
+            if let Some(original_agent) = self.gate3_debug_pending.remove(&task_id) {
+                let diagnosis = if let MessagePayload::Handoff(ref h) = msg.payload {
+                    h.summary.clone()
+                } else {
+                    String::new()
+                };
+
+                if diagnosis.contains("UNFIXABLE") || diagnosis.contains("STRUCTURAL") {
+                    let reason = format!(
+                        "@debug diagnosed gate 3 failure as unrecoverable: {}",
+                        truncate_output(&diagnosis, 300)
+                    );
+                    warn!(task = %task_id, %reason);
+                    self.update_task_in_store(&task).await;
+                    self.escalate_to_arbiter_hold(task_id, &reason).await;
+                    return;
+                }
+
+                // Diagnosis is actionable — append it and re-dispatch to original agent
+                info!(
+                    task = %task_id,
+                    original_agent = %original_agent,
+                    "re-dispatching to original agent with @debug diagnosis"
+                );
+                self.emit_state_change(
+                    task_id, Some(original_agent), "debug_diagnosis",
+                    Some(truncate_output(&diagnosis, 200)),
+                ).await;
+
+                // Reset token budget for the retry
+                self.gateway.set_task_budget(&task.id.to_string(), self.task_budget_default).await;
+
+                let enriched_desc = format!(
+                    "{}\n\n[DEBUG AGENT DIAGNOSIS]\n\
+                    The @debug agent analyzed your repeated Gate 3 failures and identified the root cause:\n\n\
+                    {}\n\n\
+                    Apply the above diagnosis to fix the remaining build/typecheck errors.",
+                    task.description, diagnosis
+                );
+                let assign_msg = Message::new(
+                    AgentId::Conductor,
+                    original_agent,
+                    MessageKind::TaskAssign,
+                    task.id,
+                    MessagePayload::TaskAssign {
+                        description: enriched_desc,
+                        worktree_path: self.worktree_paths.get(&task_id).cloned(),
+                    },
+                );
+                self.route_to_agent_nonblocking(&assign_msg);
+                return;
+            }
+        }
+
         // Gate 3: Implementation Complete
         let worktree = self.worktree_paths.get(&task_id).cloned();
         let worktree_path = worktree.unwrap_or_else(|| PathBuf::from("."));
@@ -1384,7 +1452,16 @@ impl Conductor {
 
         if !gate3_result.passed() {
             let gate3_output = gate3_result.output.clone();
-            info!(task = %task.id, reason = %gate3_output, "gate 3 failed, re-dispatching to agent");
+
+            // Increment consecutive gate 3 failure counter
+            task.gate3_failure_count = task.gate3_failure_count.saturating_add(1);
+            info!(
+                task = %task.id,
+                gate3_failures = task.gate3_failure_count,
+                threshold = GATE3_DEBUG_THRESHOLD,
+                reason = %gate3_output,
+                "gate 3 failed, re-dispatching to agent"
+            );
             self.emit_state_change(task.id, task.agent, "gate3_failed", Some(truncate_output(&gate3_output, 200))).await;
 
             // Reflection: failed attempt (Gate 3 failed)
@@ -1451,6 +1528,66 @@ impl Conductor {
                 self.update_task_in_store(&task).await;
                 self.escalate_to_arbiter_hold(task.id, &reason).await;
                 return;
+            }
+
+            // Gate 3 Circuit Breaker: after N consecutive failures, dispatch to
+            // @debug for root cause analysis instead of blindly retrying with the
+            // same agent.
+            if task.gate3_failure_count >= GATE3_DEBUG_THRESHOLD {
+                if let Some(agent) = task.agent {
+                    info!(
+                        task = %task.id,
+                        failures = task.gate3_failure_count,
+                        original_agent = %agent,
+                        "gate 3 circuit breaker triggered, dispatching to @debug"
+                    );
+                    self.emit_state_change(
+                        task.id, task.agent, "gate3_debug_escalation",
+                        Some(format!(
+                            "circuit breaker: {} consecutive gate 3 failures, escalating to @debug",
+                            task.gate3_failure_count
+                        )),
+                    ).await;
+
+                    // Save the original agent so we can re-dispatch after diagnosis
+                    self.gate3_debug_pending.insert(task.id, agent);
+                    self.update_task_in_store(&task).await;
+
+                    // Reset token budget for the debug agent
+                    self.gateway.set_task_budget(&task.id.to_string(), self.task_budget_default).await;
+
+                    let debug_desc = format!(
+                        "[GATE 3 CIRCUIT BREAKER — DEBUG DIAGNOSIS REQUESTED]\n\
+                        Task: {}\n\
+                        Original agent: @{}\n\
+                        Consecutive Gate 3 failures: {}\n\
+                        Worktree: {}\n\n\
+                        The following build/typecheck errors have persisted across {} attempts.\n\
+                        Diagnose the root cause. If the issue is a fundamental architecture or \
+                        design problem that cannot be fixed by the execution agent, include the \
+                        word UNFIXABLE or STRUCTURAL in your summary.\n\
+                        Otherwise, provide a clear diagnosis with the specific fix instructions.\n\n\
+                        Build output:\n{}",
+                        task.description,
+                        agent,
+                        task.gate3_failure_count,
+                        worktree_path.display(),
+                        task.gate3_failure_count,
+                        gate3_output
+                    );
+                    let debug_msg = Message::new(
+                        AgentId::Conductor,
+                        AgentId::Debug,
+                        MessageKind::TaskAssign,
+                        task.id,
+                        MessagePayload::TaskAssign {
+                            description: debug_desc,
+                            worktree_path: self.worktree_paths.get(&task.id).cloned(),
+                        },
+                    );
+                    self.route_to_agent_nonblocking(&debug_msg);
+                    return;
+                }
             }
 
             // Check amend attempt budget (persistent counter on Task struct)
@@ -1547,6 +1684,19 @@ impl Conductor {
             }
             return;
         }
+
+        // Gate 3 passed — reset consecutive failure counter
+        if task.gate3_failure_count > 0 {
+            info!(
+                task = %task.id,
+                previous_failures = task.gate3_failure_count,
+                "gate 3 passed, resetting gate3_failure_count"
+            );
+            task.gate3_failure_count = 0;
+            self.update_task_in_store(&task).await;
+        }
+        // Clean up any stale debug-pending entry (shouldn't exist here, but be safe)
+        self.gate3_debug_pending.remove(&task.id);
 
         // Gate 3 passed — invoke mandatory skill triggers before advancing
         {

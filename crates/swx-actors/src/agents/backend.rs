@@ -85,9 +85,9 @@ impl Actor for BackendAgent {
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
         let sr = self.skill_registry.clone();
         let (tools, skills_tracker) = if let Some(ref ctx) = self.query_ctx {
-            build_execution_tools_with_queries(sandbox, self.id(), task_id, ctx.conductor_tx.clone(), ctx.pending_queries.clone(), sr)
+            build_execution_tools_with_queries(sandbox, self.id(), task_id, ctx.conductor_tx.clone(), ctx.pending_queries.clone(), sr, None)
         } else {
-            build_execution_tools(sandbox, sr)
+            build_execution_tools(sandbox, sr, None)
         };
         let task_id_str = task_id.to_string();
         let result = self.runner.run(&self.id(), &task_id_str, &system_prompt(), &description, &tools, skills_tracker).await;

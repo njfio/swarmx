@@ -166,7 +166,7 @@ impl Actor for QaAgent {
         let full_response = if let Some(ref wt) = worktree_path {
             info!(task = %task_id, worktree = %wt.display(), "QaAgent using worktree");
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
-            let (tools, skills_tracker) = build_tester_tools(sandbox, self.skill_registry.clone());
+            let (tools, skills_tracker) = build_tester_tools(sandbox, self.skill_registry.clone(), None);
             let mut runner = AgentRunner::new(self.gateway.clone())
                 .with_max_iterations(20);
             if let Some(ref fanout) = self.stream_fanout {
