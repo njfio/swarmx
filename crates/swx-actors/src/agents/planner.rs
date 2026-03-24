@@ -46,6 +46,14 @@ Agent: frontend
 Files: src/components/UserForm.tsx
 Contracts: POST /api/users (consumer), User type
 Dependencies: 1
+
+## Replanning
+
+When you receive a task description starting with \"REPLAN:\", you are revising an existing plan.
+- Keep sub-tasks that are already completed
+- Fix the root cause identified in the failure description
+- Adjust remaining sub-tasks based on what was learned
+- You may add new prerequisite sub-tasks if needed
 ";
 
 pub struct PlannerAgent {
@@ -94,7 +102,7 @@ impl Actor for PlannerAgent {
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        let (tools, skills_tracker) = build_planning_tools(sandbox, self.skill_registry.clone());
+        let (tools, skills_tracker) = build_planning_tools(sandbox, self.skill_registry.clone(), None);
         let task_id_str = task_id.to_string();
         let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools, skills_tracker).await;
 

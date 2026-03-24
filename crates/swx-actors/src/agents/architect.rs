@@ -95,7 +95,7 @@ impl Actor for ArchitectAgent {
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        let (tools, skills_tracker) = build_planning_tools(sandbox, self.skill_registry.clone());
+        let (tools, skills_tracker) = build_planning_tools(sandbox, self.skill_registry.clone(), None);
         let task_id_str = task_id.to_string();
         let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools, skills_tracker).await;
 

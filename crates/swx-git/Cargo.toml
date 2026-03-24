@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 swx-core = { path = "../swx-core" }
+swx-store = { path = "../swx-store" }
 tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

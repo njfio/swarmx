@@ -113,6 +113,17 @@ pub struct Task {
     /// decide when to escalate instead of retrying.
     #[serde(default)]
     pub amend_count: u8,
+    /// Consecutive Gate 3 failure counter. When this reaches the circuit
+    /// breaker threshold (`GATE3_DEBUG_THRESHOLD` in the Conductor), the
+    /// task is dispatched to `@debug` for root cause analysis instead of
+    /// re-dispatching to the same agent.  Reset to 0 on Gate 3 pass.
+    #[serde(default)]
+    pub gate3_failure_count: u8,
+    /// Number of times this task has been sent back through the planning
+    /// pipeline after a sub-task failure indicated the plan itself was wrong.
+    /// Bounded by `MAX_REPLANS` in the Conductor to prevent infinite loops.
+    #[serde(default)]
+    pub replan_count: u8,
 }
 
 impl Task {
@@ -143,6 +154,8 @@ impl Task {
             token_budget: None,
             tokens_used: 0,
             amend_count: 0,
+            gate3_failure_count: 0,
+            replan_count: 0,
         }
     }
 

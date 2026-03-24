@@ -92,7 +92,7 @@ impl Actor for ReviewerAgent {
         let full_response = if let Some(ref wt) = worktree_path {
             info!(task = %task_id, worktree = %wt.display(), exists = wt.exists(), "ReviewerAgent using worktree");
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
-            let (tools, skills_tracker) = build_assurance_tools(sandbox, self.skill_registry.clone());
+            let (tools, skills_tracker) = build_assurance_tools(sandbox, self.skill_registry.clone(), None);
             let mut runner = AgentRunner::new(self.gateway.clone())
                 .with_max_iterations(10);
             if let Some(ref fanout) = self.stream_fanout {

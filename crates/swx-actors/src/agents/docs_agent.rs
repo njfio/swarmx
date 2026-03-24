@@ -93,7 +93,7 @@ IMPORTANT: Use list_files to check if source files exist. If the workspace is CO
 
         let full_response = if let Some(ref wt) = worktree_path {
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
-            let (tools, skills_tracker) = build_assurance_tools(sandbox, self.skill_registry.clone());
+            let (tools, skills_tracker) = build_assurance_tools(sandbox, self.skill_registry.clone(), None);
             let mut runner = AgentRunner::new(self.gateway.clone())
                 .with_max_iterations(10);
             if let Some(ref fanout) = self.stream_fanout {

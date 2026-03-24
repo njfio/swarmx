@@ -67,6 +67,29 @@ enum DispatchOutcome {
     },
 }
 
+/// Number of consecutive Gate 3 failures before dispatching to `@debug` for
+/// root cause analysis instead of re-sending to the same agent.
+const GATE3_DEBUG_THRESHOLD: u8 = 2;
+
+/// Maximum number of times a parent task can be replanned before escalating
+/// to ArbiterHold.
+const MAX_REPLANS: u8 = 2;
+
+/// Heuristic to decide whether a task description warrants the full
+/// spec -> architect -> planner planning pipeline.  Short, simple tasks
+/// skip planning and route directly to an execution agent.
+fn needs_planning(description: &str) -> bool {
+    // Only skip planning for very short, obviously single-action tasks.
+    // Must be < 80 chars AND contain a "skip" keyword to be considered trivial.
+    let lower = description.to_lowercase();
+    let trivial_keywords = ["fix ", "update ", "change ", "rename ", "bump ", "typo", "style fix"];
+    if description.len() < 80 && trivial_keywords.iter().any(|kw| lower.contains(kw)) {
+        return false;
+    }
+    // Everything else goes through planning
+    true
+}
+
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
 pub struct Conductor {
     agents: HashMap<AgentId, Vec<ActorHandle>>,
@@ -146,6 +169,9 @@ pub struct Conductor {
     /// Direct skill registry reference (independent of MemoryStore).
     /// Wrapped in RwLock for record_invocation() mutation.
     skill_registry_direct: Option<Arc<std::sync::RwLock<swx_memory::skills::SkillRegistry>>>,
+    /// Tasks currently awaiting `@debug` diagnosis after hitting the Gate 3
+    /// circuit breaker.  Maps task_id → original agent that was failing.
+    gate3_debug_pending: HashMap<TaskId, AgentId>,
 }
 
 /// Resolve an agent hint to an AgentId, falling back to LLM classification.
@@ -233,6 +259,7 @@ impl Conductor {
             dispatch_rx,
             dispatch_tx,
             skill_registry_direct: None,
+            gate3_debug_pending: HashMap::new(),
         }
     }
 
@@ -973,10 +1000,15 @@ impl Conductor {
 
         // Planning pipeline: if enabled and all planning agents registered, route to SpecAgent
         // (but NOT for sub-tasks — they go straight to execution)
+        // Simple tasks (short description, no complexity keywords) also skip planning.
         if is_sub_task && self.config.planning_enabled {
             info!(task = %task_id, "sub-task skipping planning pipeline, routing directly to execution agent");
         }
-        if self.config.planning_enabled && self.planning_agents_registered() && !is_sub_task {
+        let skip_planning_simple = !needs_planning(&description);
+        if skip_planning_simple && !is_sub_task && self.config.planning_enabled {
+            info!(task = %task_id, desc_len = description.len(), "simple task skipping planning pipeline (heuristic)");
+        }
+        if self.config.planning_enabled && self.planning_agents_registered() && !is_sub_task && !skip_planning_simple {
             info!(task = %task_id, "planning enabled, routing to SpecAgent");
 
             // Update task state in DB: assign to @spec and transition Created → Assigned → InProgress
@@ -1376,6 +1408,147 @@ impl Conductor {
             ).await;
         }
 
+        // Gate 3 Circuit Breaker: intercept @debug handoff
+        // When a task was dispatched to @debug for diagnosis, the handoff comes
+        // back here.  Instead of running Gate 3 again, we inspect the diagnosis
+        // and either escalate (UNFIXABLE/STRUCTURAL) or re-dispatch to the
+        // original agent with the diagnosis appended.
+        if msg.from == AgentId::Debug {
+            if let Some(original_agent) = self.gate3_debug_pending.remove(&task_id) {
+                let diagnosis = if let MessagePayload::Handoff(ref h) = msg.payload {
+                    h.summary.clone()
+                } else {
+                    String::new()
+                };
+
+                if diagnosis.contains("UNFIXABLE") || diagnosis.contains("STRUCTURAL") {
+                    let reason = format!(
+                        "@debug diagnosed gate 3 failure as unrecoverable: {}",
+                        truncate_output(&diagnosis, 300)
+                    );
+                    warn!(task = %task_id, %reason);
+                    self.update_task_in_store(&task).await;
+                    self.escalate_to_arbiter_hold(task_id, &reason).await;
+                    return;
+                }
+
+                // Mid-execution replanning: if the debug agent says the plan
+                // itself is wrong, re-dispatch the *parent* task back through
+                // the planner with context about what failed.
+                if diagnosis.contains("PLAN_WRONG") || diagnosis.contains("REPLAN") {
+                    if let Some(parent_id) = task.parent_id {
+                        if let Some(mut parent) = self.load_task(&parent_id).await {
+                            if parent.replan_count >= MAX_REPLANS {
+                                let reason = format!(
+                                    "replan limit ({}) reached for parent task after sub-task {} failure",
+                                    MAX_REPLANS, task_id
+                                );
+                                warn!(task = %parent_id, %reason);
+                                self.update_task_in_store(&parent).await;
+                                self.escalate_to_arbiter_hold(parent_id, &reason).await;
+                                return;
+                            }
+                            parent.replan_count += 1;
+                            self.update_task_in_store(&parent).await;
+                            info!(
+                                task = %parent_id,
+                                sub_task = %task_id,
+                                replan_count = parent.replan_count,
+                                "triggering replan: @debug diagnosed plan as wrong"
+                            );
+
+                            // Gather completed sibling sub-task titles for context
+                            let completed_siblings: Vec<String> = {
+                                let store = self.store.lock().await;
+                                if let Ok(all_tasks) = store.list_tasks(None, None) {
+                                    all_tasks.iter()
+                                        .filter(|t| t.parent_id == Some(parent_id)
+                                            && matches!(t.state, TaskState::Closed | TaskState::Verified))
+                                        .map(|t| format!("{}: {}", t.id, t.title))
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                }
+                            };
+                            let completed_list = if completed_siblings.is_empty() {
+                                "none".to_string()
+                            } else {
+                                completed_siblings.join(", ")
+                            };
+
+                            let replan_desc = format!(
+                                "REPLAN: Sub-task {} failed with: {}\n\
+                                 Completed sub-tasks: {}\n\
+                                 Revise the remaining plan.\n\n\
+                                 Original description:\n{}",
+                                task_id,
+                                truncate_output(&diagnosis, 500),
+                                completed_list,
+                                parent.description,
+                            );
+
+                            self.emit_state_change(
+                                parent_id, Some(AgentId::Planner), "replanning",
+                                Some(format!("sub-task {} failed, replanning (attempt {})", task_id, parent.replan_count)),
+                            ).await;
+
+                            // Reset token budget for the replanning pass
+                            self.gateway.set_task_budget(&parent_id.to_string(), self.task_budget_default).await;
+
+                            let replan_msg = Message::new(
+                                AgentId::Conductor,
+                                AgentId::Planner,
+                                MessageKind::TaskAssign,
+                                parent_id,
+                                MessagePayload::TaskAssign {
+                                    description: replan_desc,
+                                    worktree_path: self.worktree_paths.get(&parent_id).cloned(),
+                                },
+                            );
+                            self.route_to_agent_nonblocking(&replan_msg);
+                            return;
+                        }
+                    }
+                    // No parent — fall through to normal re-dispatch
+                    info!(task = %task_id, "REPLAN diagnosis but no parent task, falling through to normal re-dispatch");
+                }
+
+                // Diagnosis is actionable — append it and re-dispatch to original agent
+                info!(
+                    task = %task_id,
+                    original_agent = %original_agent,
+                    "re-dispatching to original agent with @debug diagnosis"
+                );
+                self.emit_state_change(
+                    task_id, Some(original_agent), "debug_diagnosis",
+                    Some(truncate_output(&diagnosis, 200)),
+                ).await;
+
+                // Reset token budget for the retry
+                self.gateway.set_task_budget(&task.id.to_string(), self.task_budget_default).await;
+
+                let enriched_desc = format!(
+                    "{}\n\n[DEBUG AGENT DIAGNOSIS]\n\
+                    The @debug agent analyzed your repeated Gate 3 failures and identified the root cause:\n\n\
+                    {}\n\n\
+                    Apply the above diagnosis to fix the remaining build/typecheck errors.",
+                    task.description, diagnosis
+                );
+                let assign_msg = Message::new(
+                    AgentId::Conductor,
+                    original_agent,
+                    MessageKind::TaskAssign,
+                    task.id,
+                    MessagePayload::TaskAssign {
+                        description: enriched_desc,
+                        worktree_path: self.worktree_paths.get(&task_id).cloned(),
+                    },
+                );
+                self.route_to_agent_nonblocking(&assign_msg);
+                return;
+            }
+        }
+
         // Gate 3: Implementation Complete
         let worktree = self.worktree_paths.get(&task_id).cloned();
         let worktree_path = worktree.unwrap_or_else(|| PathBuf::from("."));
@@ -1384,7 +1557,16 @@ impl Conductor {
 
         if !gate3_result.passed() {
             let gate3_output = gate3_result.output.clone();
-            info!(task = %task.id, reason = %gate3_output, "gate 3 failed, re-dispatching to agent");
+
+            // Increment consecutive gate 3 failure counter
+            task.gate3_failure_count = task.gate3_failure_count.saturating_add(1);
+            info!(
+                task = %task.id,
+                gate3_failures = task.gate3_failure_count,
+                threshold = GATE3_DEBUG_THRESHOLD,
+                reason = %gate3_output,
+                "gate 3 failed, re-dispatching to agent"
+            );
             self.emit_state_change(task.id, task.agent, "gate3_failed", Some(truncate_output(&gate3_output, 200))).await;
 
             // Reflection: failed attempt (Gate 3 failed)
@@ -1451,6 +1633,66 @@ impl Conductor {
                 self.update_task_in_store(&task).await;
                 self.escalate_to_arbiter_hold(task.id, &reason).await;
                 return;
+            }
+
+            // Gate 3 Circuit Breaker: after N consecutive failures, dispatch to
+            // @debug for root cause analysis instead of blindly retrying with the
+            // same agent.
+            if task.gate3_failure_count >= GATE3_DEBUG_THRESHOLD {
+                if let Some(agent) = task.agent {
+                    info!(
+                        task = %task.id,
+                        failures = task.gate3_failure_count,
+                        original_agent = %agent,
+                        "gate 3 circuit breaker triggered, dispatching to @debug"
+                    );
+                    self.emit_state_change(
+                        task.id, task.agent, "gate3_debug_escalation",
+                        Some(format!(
+                            "circuit breaker: {} consecutive gate 3 failures, escalating to @debug",
+                            task.gate3_failure_count
+                        )),
+                    ).await;
+
+                    // Save the original agent so we can re-dispatch after diagnosis
+                    self.gate3_debug_pending.insert(task.id, agent);
+                    self.update_task_in_store(&task).await;
+
+                    // Reset token budget for the debug agent
+                    self.gateway.set_task_budget(&task.id.to_string(), self.task_budget_default).await;
+
+                    let debug_desc = format!(
+                        "[GATE 3 CIRCUIT BREAKER — DEBUG DIAGNOSIS REQUESTED]\n\
+                        Task: {}\n\
+                        Original agent: @{}\n\
+                        Consecutive Gate 3 failures: {}\n\
+                        Worktree: {}\n\n\
+                        The following build/typecheck errors have persisted across {} attempts.\n\
+                        Diagnose the root cause. If the issue is a fundamental architecture or \
+                        design problem that cannot be fixed by the execution agent, include the \
+                        word UNFIXABLE or STRUCTURAL in your summary.\n\
+                        Otherwise, provide a clear diagnosis with the specific fix instructions.\n\n\
+                        Build output:\n{}",
+                        task.description,
+                        agent,
+                        task.gate3_failure_count,
+                        worktree_path.display(),
+                        task.gate3_failure_count,
+                        gate3_output
+                    );
+                    let debug_msg = Message::new(
+                        AgentId::Conductor,
+                        AgentId::Debug,
+                        MessageKind::TaskAssign,
+                        task.id,
+                        MessagePayload::TaskAssign {
+                            description: debug_desc,
+                            worktree_path: self.worktree_paths.get(&task.id).cloned(),
+                        },
+                    );
+                    self.route_to_agent_nonblocking(&debug_msg);
+                    return;
+                }
             }
 
             // Check amend attempt budget (persistent counter on Task struct)
@@ -1547,6 +1789,19 @@ impl Conductor {
             }
             return;
         }
+
+        // Gate 3 passed — reset consecutive failure counter
+        if task.gate3_failure_count > 0 {
+            info!(
+                task = %task.id,
+                previous_failures = task.gate3_failure_count,
+                "gate 3 passed, resetting gate3_failure_count"
+            );
+            task.gate3_failure_count = 0;
+            self.update_task_in_store(&task).await;
+        }
+        // Clean up any stale debug-pending entry (shouldn't exist here, but be safe)
+        self.gate3_debug_pending.remove(&task.id);
 
         // Gate 3 passed — invoke mandatory skill triggers before advancing
         {
@@ -1648,6 +1903,27 @@ impl Conductor {
                     .flatten()
                     .and_then(|a| artifact_materializer::extract_acceptance_criteria(&a.content))
             };
+            // Resolve worktree path with disk fallback (handles post-recovery cache miss)
+            let mut review_worktree = self.worktree_paths.get(&task.id).cloned();
+            if review_worktree.is_none() {
+                if let Some(parent_id) = task.parent_id {
+                    review_worktree = self.worktree_paths.get(&parent_id).cloned();
+                    if review_worktree.is_none() {
+                        let project_root = task.project_path.as_deref()
+                            .or(self.project_root.as_deref());
+                        if let Some(root) = project_root {
+                            let wt = root.join(".worktrees").join(parent_id.to_string());
+                            if wt.exists() {
+                                info!(task = %task.id, parent = %parent_id, path = %wt.display(),
+                                      "resolved worktree from disk for assurance review");
+                                self.worktree_paths.insert(task.id, wt.clone());
+                                self.worktree_paths.insert(parent_id, wt.clone());
+                                review_worktree = Some(wt);
+                            }
+                        }
+                    }
+                }
+            }
             for agent_id in &assurance_agents {
                 self.emit_state_change(task.id, Some(*agent_id), "reviewing", Some(format!("{} started review", agent_id))).await;
                 let review_msg = Message::new(
@@ -1659,7 +1935,7 @@ impl Conductor {
                         description: task.description.clone(),
                         handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
                         acceptance_criteria: acceptance_criteria.clone(),
-                        worktree_path: self.worktree_paths.get(&task.id).cloned(),
+                        worktree_path: review_worktree.clone(),
                     },
                 );
                 self.route_to_agent_nonblocking(&review_msg);
@@ -2416,8 +2692,7 @@ impl Conductor {
 
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
-        self.task_tools_used.remove(&task.id);
-        self.task_skills_invoked.remove(&task.id);
+        self.cleanup_task_maps(task.id);
 
         // Check if it's time to trigger skill evolution
         self.tasks_since_evolution += 1;
@@ -2563,9 +2838,8 @@ impl Conductor {
                 }
             }
         }
-        self.handoff_summaries.remove(task_id);
-        // Ensure concurrency permit is released on cleanup
-        self.active_permits.remove(task_id);
+        // Clean up all in-memory state for this task
+        self.cleanup_task_maps(*task_id);
     }
 
     /// Resolve the project root for a task.
@@ -2613,7 +2887,25 @@ impl Conductor {
                     Some("all dependencies completed, dispatching to agent".into())).await;
 
                 let agent = t.agent.unwrap_or(AgentId::Backend);
-                let worktree = self.worktree_paths.get(&t.id).cloned();
+                // Resolve worktree path: try cached path, then parent's cached path,
+                // then resolve from disk (handles daemon restart where blocked tasks
+                // didn't get their worktree paths cached during recovery).
+                let mut worktree = self.worktree_paths.get(&t.id).cloned()
+                    .or_else(|| self.worktree_paths.get(&parent_id).cloned());
+                if worktree.is_none() {
+                    let project_root = t.project_path.as_deref()
+                        .or(self.project_root.as_deref());
+                    if let Some(root) = project_root {
+                        let wt = root.join(".worktrees").join(parent_id.to_string());
+                        if wt.exists() {
+                            info!(task = %t.id, parent = %parent_id, path = %wt.display(),
+                                  "resolved worktree from disk for unblocked sub-task");
+                            self.worktree_paths.insert(t.id, wt.clone());
+                            self.worktree_paths.insert(parent_id, wt.clone());
+                            worktree = Some(wt);
+                        }
+                    }
+                }
                 self.route_classified_sub_task(t.id, &t.description, &worktree, agent).await;
             }
         }
@@ -3128,11 +3420,22 @@ impl Conductor {
         // Monitor applied evolutions for auto-rollback (failure path)
         self.monitor_evolutions(false).await;
 
-        // Cleanup
+        // Cleanup all in-memory state for this terminal task
+        self.cleanup_task_maps(task_id);
+    }
+
+    /// Clean up all in-memory state for a task that has reached a terminal state.
+    /// Prevents unbounded HashMap growth in long-running daemon.
+    /// Call this after any transition to Closed, Cancelled, or other terminal states.
+    fn cleanup_task_maps(&mut self, task_id: TaskId) {
         self.handoff_summaries.remove(&task_id);
         self.assurance_state.remove(&task_id);
         self.task_tools_used.remove(&task_id);
         self.task_skills_invoked.remove(&task_id);
+        self.task_affinity.remove(&task_id);
+        self.active_permits.remove(&task_id);
+        // Note: worktree_paths NOT removed here — shared worktrees may still be needed
+        // by sibling sub-tasks. Worktree cleanup happens separately via cleanup_stale_worktrees.
     }
 
     async fn load_task(&self, task_id: &TaskId) -> Option<Task> {

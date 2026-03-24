@@ -18,6 +18,7 @@ pub mod git;
 pub mod runner;
 pub mod query_peer;
 pub mod activate_skill;
+pub mod semantic_search;
 
 /// Directories that should always be skipped when listing or searching files.
 /// These are large generated/vendored dirs that blow up LLM context.
@@ -313,6 +314,7 @@ pub struct AgentRunResult {
 pub fn build_execution_tools(
     sandbox: Arc<sandbox::Sandbox>,
     skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
+    repo_index: Option<Arc<swx_index::RepoIndex>>,
 ) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
     let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut registry = ToolRegistry::new();
@@ -325,6 +327,7 @@ pub fn build_execution_tools(
     registry.register(Arc::new(git::GitStatusTool::new(sandbox.clone())));
     registry.register(Arc::new(git::GitDiffTool::new(sandbox.clone())));
     registry.register(Arc::new(git::GitCommitTool::new(sandbox)));
+    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
     if let Some(sr) = skill_registry {
         registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
     }
@@ -339,8 +342,9 @@ pub fn build_execution_tools_with_queries(
     conductor_tx: tokio::sync::mpsc::Sender<Message>,
     pending_queries: query_peer::PendingQueries,
     skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
+    repo_index: Option<Arc<swx_index::RepoIndex>>,
 ) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
-    let (mut registry, skills_tracker) = build_execution_tools(sandbox, skill_registry);
+    let (mut registry, skills_tracker) = build_execution_tools(sandbox, skill_registry, repo_index);
     registry.register(Arc::new(query_peer::QueryPeerTool::new(
         agent_id,
         task_id,
@@ -354,12 +358,14 @@ pub fn build_execution_tools_with_queries(
 pub fn build_planning_tools(
     sandbox: Arc<sandbox::Sandbox>,
     skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
+    repo_index: Option<Arc<swx_index::RepoIndex>>,
 ) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
     let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
+    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
     if let Some(sr) = skill_registry {
         registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
     }
@@ -371,12 +377,14 @@ pub fn build_planning_tools(
 pub fn build_assurance_tools(
     sandbox: Arc<sandbox::Sandbox>,
     skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
+    repo_index: Option<Arc<swx_index::RepoIndex>>,
 ) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
     let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
+    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
     if let Some(sr) = skill_registry {
         registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
     }
@@ -387,6 +395,7 @@ pub fn build_assurance_tools(
 pub fn build_tester_tools(
     sandbox: Arc<sandbox::Sandbox>,
     skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
+    repo_index: Option<Arc<swx_index::RepoIndex>>,
 ) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
     let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut registry = ToolRegistry::new();
@@ -394,6 +403,7 @@ pub fn build_tester_tools(
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(command::RunCommandTool::new(sandbox)));
+    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
     if let Some(sr) = skill_registry {
         registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
     }
@@ -478,9 +488,9 @@ mod tests {
     fn build_execution_tools_registers_all() {
         let dir = tempfile::tempdir().unwrap();
         let sandbox = Arc::new(sandbox::Sandbox::new(dir.path().to_path_buf()));
-        let (registry, _) = build_execution_tools(sandbox, None);
+        let (registry, _) = build_execution_tools(sandbox, None, None);
         let defs = registry.definitions();
-        assert_eq!(defs.len(), 9);
+        assert_eq!(defs.len(), 10);
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert!(names.contains(&"read_file"));
         assert!(names.contains(&"write_file"));
@@ -491,6 +501,7 @@ mod tests {
         assert!(names.contains(&"git_status"));
         assert!(names.contains(&"git_diff"));
         assert!(names.contains(&"git_commit"));
+        assert!(names.contains(&"semantic_search"));
     }
 
     #[test]
@@ -536,13 +547,14 @@ mod tests {
     fn build_planning_tools_registers_read_only() {
         let dir = tempfile::tempdir().unwrap();
         let sandbox = Arc::new(sandbox::Sandbox::new(dir.path().to_path_buf()));
-        let (registry, _) = build_planning_tools(sandbox, None);
+        let (registry, _) = build_planning_tools(sandbox, None, None);
         let defs = registry.definitions();
-        assert_eq!(defs.len(), 3);
+        assert_eq!(defs.len(), 4);
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert!(names.contains(&"read_file"));
         assert!(names.contains(&"list_files"));
         assert!(names.contains(&"search_files"));
+        assert!(names.contains(&"semantic_search"));
         assert!(!names.contains(&"write_file"));
         assert!(!names.contains(&"edit_file"));
         assert!(!names.contains(&"run_command"));
