@@ -256,6 +256,20 @@ struct AckJson {
 struct AgentJson {
     agent_id: String,
     pool: String,
+    #[serde(default)]
+    tasks_completed: u64,
+    #[serde(default)]
+    tasks_in_progress: u64,
+    #[serde(default)]
+    tasks_failed: u64,
+    #[serde(default)]
+    total_tasks: u64,
+    #[serde(default)]
+    tokens_used: u64,
+    #[serde(default)]
+    avg_tokens_per_task: u64,
+    #[serde(default)]
+    success_rate: f64,
 }
 
 #[derive(Serialize)]
@@ -1184,17 +1198,24 @@ async fn task_graph(
 }
 
 async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>> {
+    let store = state.store.lock().await;
     let agents = state
         .registered_agents
         .iter()
         .map(|id| {
-            // Strip '@' prefix so IDs are bare names ("backend", not "@backend").
-            // This keeps them consistent with the metrics endpoint path parameter.
             let name = id.to_string();
             let name = name.strip_prefix('@').unwrap_or(&name).to_string();
+            let metrics = store.get_agent_metrics(id).ok();
             AgentJson {
                 agent_id: name,
                 pool: format!("{:?}", id.pool()).to_lowercase(),
+                tasks_completed: metrics.as_ref().map(|m| m.tasks_completed).unwrap_or(0),
+                tasks_in_progress: metrics.as_ref().map(|m| m.tasks_in_progress).unwrap_or(0),
+                tasks_failed: metrics.as_ref().map(|m| m.tasks_failed).unwrap_or(0),
+                total_tasks: metrics.as_ref().map(|m| m.total_tasks).unwrap_or(0),
+                tokens_used: metrics.as_ref().map(|m| m.tokens_used).unwrap_or(0),
+                avg_tokens_per_task: metrics.as_ref().map(|m| m.avg_tokens_per_task).unwrap_or(0),
+                success_rate: metrics.as_ref().map(|m| m.success_rate).unwrap_or(0.0),
             }
         })
         .collect();
