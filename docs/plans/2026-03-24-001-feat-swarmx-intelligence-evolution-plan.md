@@ -1,7 +1,7 @@
 ---
 title: "feat: SwarmX Intelligence & Evolution Overhaul"
 type: feat
-status: active
+status: completed
 date: 2026-03-24
 deepened: 2026-03-24
 origin: docs/ideation/2026-03-24-swarmx-intelligence-ideation.md
