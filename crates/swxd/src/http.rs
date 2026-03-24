@@ -660,59 +660,65 @@ async fn get_task_diff(
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
-    let branch = match &task.branch {
-        Some(b) => b.clone(),
-        None => {
-            // No branch on this task — try the parent's branch (sub-tasks share parent worktree)
-            if let Some(parent_id) = task.parent_id {
-                let store = state.store.lock().await;
-                if let Ok(parent) = store.get_task(&parent_id) {
-                    if let Some(b) = parent.branch {
-                        b
-                    } else {
-                        return Ok(Json(DiffJson {
-                            task_id: id, branch: None, diff: String::new(),
-                            stat: String::new(), files_changed: 0,
-                        }));
-                    }
-                } else {
-                    return Ok(Json(DiffJson {
-                        task_id: id, branch: None, diff: String::new(),
-                        stat: String::new(), files_changed: 0,
-                    }));
-                }
-            } else {
-                return Ok(Json(DiffJson {
-                    task_id: id, branch: None, diff: String::new(),
-                    stat: String::new(), files_changed: 0,
-                }));
-            }
-        }
+    // Resolve branch: task's own branch, then parent's branch
+    let branch = task.branch.clone().or_else(|| {
+        // Try parent's branch for sub-tasks
+        task.parent_id.and_then(|pid| {
+            // We already dropped the lock above; re-acquire is fine here
+            None::<String> // Will be resolved below with async
+        })
+    });
+    // Async parent branch lookup
+    let branch = if branch.is_some() {
+        branch
+    } else if let Some(parent_id) = task.parent_id {
+        let store = state.store.lock().await;
+        store.get_task(&parent_id).ok().and_then(|p| p.branch)
+    } else {
+        None
     };
 
-    // Determine repository root: use per-task project root, then default, then CWD
+    // Determine repository root
     let repo_root = {
         let per_task = {
             let roots = state.task_project_roots.lock().await;
             roots.get(&task_id).cloned()
         };
         per_task
+            .or_else(|| task.project_path.clone())
             .or_else(|| state.default_project_root.clone())
             .or_else(|| std::env::current_dir().ok())
             .ok_or_else(|| ApiError::internal("cannot determine project root".to_string()))?
     };
+
     // Sub-tasks share the parent's worktree directory
     let worktree_owner = task.parent_id.unwrap_or(task_id);
     let worktree_dir = repo_root.join(".worktrees").join(worktree_owner.to_string());
 
-    // Try committed diff first (branch vs merge-base)
-    let mut diff = swx_git::ops::diff_branch(&repo_root, &branch)
-        .await
-        .unwrap_or_default();
+    let mut diff = String::new();
+    let mut stat = String::new();
 
-    let mut stat = swx_git::ops::diff_branch_stat(&repo_root, &branch)
-        .await
-        .unwrap_or_default();
+    // Strategy 1: If we have a branch name, diff branch vs merge-base
+    if let Some(ref branch_name) = branch {
+        diff = swx_git::ops::diff_branch(&repo_root, branch_name)
+            .await
+            .unwrap_or_default();
+        stat = swx_git::ops::diff_branch_stat(&repo_root, branch_name)
+            .await
+            .unwrap_or_default();
+    }
+
+    // Strategy 2: If branch diff is empty but worktree exists, diff worktree vs HEAD
+    if diff.is_empty() && worktree_dir.exists() {
+        // Try the worktree's own branch diff against master
+        if let Ok(wt_branch) = swx_git::ops::git(&worktree_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
+            let wt_branch = wt_branch.trim();
+            if !wt_branch.is_empty() && wt_branch != "master" && wt_branch != "main" {
+                diff = swx_git::ops::git(&worktree_dir, &["diff", "master...HEAD"]).await.unwrap_or_default();
+                stat = swx_git::ops::git(&worktree_dir, &["diff", "--stat", "master...HEAD"]).await.unwrap_or_default();
+            }
+        }
+    }
 
     // If no committed diff, check for uncommitted changes in the worktree
     if diff.is_empty() && worktree_dir.exists() {
@@ -756,7 +762,7 @@ async fn get_task_diff(
 
     Ok(Json(DiffJson {
         task_id: id,
-        branch: Some(branch),
+        branch,
         diff,
         stat,
         files_changed,
