@@ -333,7 +333,9 @@ struct SkillJson {
     description: String,
     owner: String,
     version: u32,
-    invocation_count: u32,
+    invocation_count: u64,
+    success_rate: Option<f64>,
+    last_invoked_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1262,17 +1264,69 @@ async fn memory_browse(
 }
 
 async fn list_skills(State(state): State<Arc<AppState>>) -> Json<Vec<SkillJson>> {
-    let registry = state.skill_registry.read().unwrap();
-    let skills: Vec<SkillJson> = registry
-        .all()
+    // Snapshot in-memory skill data first, then release the RwLock guard
+    // before any async awaits (the std::sync guard is !Send).
+    let in_memory_skills: Vec<(String, String, String, String, u32, u32, Option<f32>)> = {
+        let registry = state.skill_registry.read().unwrap();
+        registry
+            .all()
+            .into_iter()
+            .map(|s| (
+                s.id.clone(),
+                s.name.clone(),
+                s.description.clone(),
+                s.owner.clone(),
+                s.version,
+                s.invocation_count,
+                s.success_rate,
+            ))
+            .collect()
+    };
+
+    // Load persisted stats from SQLite. Build a lookup map by skill_id.
+    let persisted: HashMap<String, (u64, u64, Option<String>)> = {
+        let store = state.store.lock().await;
+        store.get_skill_stats()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, count, success, last)| (id, (count, success, last)))
+            .collect()
+    };
+
+    let skills: Vec<SkillJson> = in_memory_skills
         .into_iter()
-        .map(|s| SkillJson {
-            id: s.id.clone(),
-            name: s.name.clone(),
-            description: s.description.clone(),
-            owner: s.owner.clone(),
-            version: s.version,
-            invocation_count: s.invocation_count,
+        .map(|(id, name, description, owner, version, in_mem_count_u32, in_mem_rate)| {
+            // Merge: SQLite persisted counts + in-memory session counts.
+            let in_mem_count = in_mem_count_u32 as u64;
+            let (db_count, db_success, last_invoked) = persisted
+                .get(&id)
+                .cloned()
+                .unwrap_or((0, 0, None));
+            let total_count = db_count + in_mem_count;
+
+            // Compute merged success rate. In-memory success_rate is an exponential
+            // moving average over in_mem_count invocations; db stores absolute counts.
+            // total_success = db_success + (in_mem_rate * in_mem_count)
+            let success_rate = if total_count > 0 {
+                let in_mem_success = in_mem_rate
+                    .map(|r| (r * in_mem_count as f32).round() as u64)
+                    .unwrap_or(0);
+                let total_success = db_success + in_mem_success;
+                Some(total_success as f64 / total_count as f64)
+            } else {
+                None
+            };
+
+            SkillJson {
+                id,
+                name,
+                description,
+                owner,
+                version,
+                invocation_count: total_count,
+                success_rate,
+                last_invoked_at: last_invoked,
+            }
         })
         .collect();
     Json(skills)

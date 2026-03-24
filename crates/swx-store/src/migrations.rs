@@ -26,6 +26,7 @@ pub fn run_migrations(conn: &Connection) -> StoreResult<()> {
         (1, MIGRATION_1_EVOLUTIONS_PROJECT_ID),
         (2, MIGRATION_2_LIBRARY_TABLES),
         (3, MIGRATION_3_EVOLUTIONS_PROJECT_SPECIFIC),
+        (4, MIGRATION_4_SKILL_INVOCATIONS),
     ];
     for (version, sql) in migrations {
         if version > current {
@@ -88,6 +89,16 @@ const MIGRATION_3_EVOLUTIONS_PROJECT_SPECIFIC: &str = "
     ALTER TABLE evolutions ADD COLUMN project_specific INTEGER NOT NULL DEFAULT 0;
 ";
 
+const MIGRATION_4_SKILL_INVOCATIONS: &str = "
+    CREATE TABLE IF NOT EXISTS skill_invocations (
+        skill_id TEXT NOT NULL,
+        invocation_count INTEGER NOT NULL DEFAULT 0,
+        success_count INTEGER NOT NULL DEFAULT 0,
+        last_invoked_at TEXT,
+        PRIMARY KEY (skill_id)
+    );
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,7 +111,7 @@ mod tests {
         // We verify that get_schema_version returns a valid u32 (not an error).
         let store = Store::open_in_memory().unwrap();
         let version = get_schema_version(&store.conn).unwrap();
-        assert!(version >= 3, "expected at least 3 migrations applied, got {version}");
+        assert!(version >= 4, "expected at least 4 migrations applied, got {version}");
     }
 
     #[test]
