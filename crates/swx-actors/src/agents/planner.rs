@@ -46,6 +46,14 @@ Agent: frontend
 Files: src/components/UserForm.tsx
 Contracts: POST /api/users (consumer), User type
 Dependencies: 1
+
+## Replanning
+
+When you receive a task description starting with \"REPLAN:\", you are revising an existing plan.
+- Keep sub-tasks that are already completed
+- Fix the root cause identified in the failure description
+- Adjust remaining sub-tasks based on what was learned
+- You may add new prerequisite sub-tasks if needed
 ";
 
 pub struct PlannerAgent {

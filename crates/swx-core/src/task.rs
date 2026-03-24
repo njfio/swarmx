@@ -119,6 +119,11 @@ pub struct Task {
     /// re-dispatching to the same agent.  Reset to 0 on Gate 3 pass.
     #[serde(default)]
     pub gate3_failure_count: u8,
+    /// Number of times this task has been sent back through the planning
+    /// pipeline after a sub-task failure indicated the plan itself was wrong.
+    /// Bounded by `MAX_REPLANS` in the Conductor to prevent infinite loops.
+    #[serde(default)]
+    pub replan_count: u8,
 }
 
 impl Task {
@@ -150,6 +155,7 @@ impl Task {
             tokens_used: 0,
             amend_count: 0,
             gate3_failure_count: 0,
+            replan_count: 0,
         }
     }
 

@@ -71,6 +71,25 @@ enum DispatchOutcome {
 /// root cause analysis instead of re-sending to the same agent.
 const GATE3_DEBUG_THRESHOLD: u8 = 2;
 
+/// Maximum number of times a parent task can be replanned before escalating
+/// to ArbiterHold.
+const MAX_REPLANS: u8 = 2;
+
+/// Heuristic to decide whether a task description warrants the full
+/// spec -> architect -> planner planning pipeline.  Short, simple tasks
+/// skip planning and route directly to an execution agent.
+fn needs_planning(description: &str) -> bool {
+    // Only skip planning for very short, obviously single-action tasks.
+    // Must be < 80 chars AND contain a "skip" keyword to be considered trivial.
+    let lower = description.to_lowercase();
+    let trivial_keywords = ["fix ", "update ", "change ", "rename ", "bump ", "typo", "style fix"];
+    if description.len() < 80 && trivial_keywords.iter().any(|kw| lower.contains(kw)) {
+        return false;
+    }
+    // Everything else goes through planning
+    true
+}
+
 /// The Conductor orchestrates task routing, gate enforcement, and agent coordination.
 pub struct Conductor {
     agents: HashMap<AgentId, Vec<ActorHandle>>,
@@ -981,10 +1000,15 @@ impl Conductor {
 
         // Planning pipeline: if enabled and all planning agents registered, route to SpecAgent
         // (but NOT for sub-tasks — they go straight to execution)
+        // Simple tasks (short description, no complexity keywords) also skip planning.
         if is_sub_task && self.config.planning_enabled {
             info!(task = %task_id, "sub-task skipping planning pipeline, routing directly to execution agent");
         }
-        if self.config.planning_enabled && self.planning_agents_registered() && !is_sub_task {
+        let skip_planning_simple = !needs_planning(&description);
+        if skip_planning_simple && !is_sub_task && self.config.planning_enabled {
+            info!(task = %task_id, desc_len = description.len(), "simple task skipping planning pipeline (heuristic)");
+        }
+        if self.config.planning_enabled && self.planning_agents_registered() && !is_sub_task && !skip_planning_simple {
             info!(task = %task_id, "planning enabled, routing to SpecAgent");
 
             // Update task state in DB: assign to @spec and transition Created → Assigned → InProgress
@@ -1406,6 +1430,87 @@ impl Conductor {
                     self.update_task_in_store(&task).await;
                     self.escalate_to_arbiter_hold(task_id, &reason).await;
                     return;
+                }
+
+                // Mid-execution replanning: if the debug agent says the plan
+                // itself is wrong, re-dispatch the *parent* task back through
+                // the planner with context about what failed.
+                if diagnosis.contains("PLAN_WRONG") || diagnosis.contains("REPLAN") {
+                    if let Some(parent_id) = task.parent_id {
+                        if let Some(mut parent) = self.load_task(&parent_id).await {
+                            if parent.replan_count >= MAX_REPLANS {
+                                let reason = format!(
+                                    "replan limit ({}) reached for parent task after sub-task {} failure",
+                                    MAX_REPLANS, task_id
+                                );
+                                warn!(task = %parent_id, %reason);
+                                self.update_task_in_store(&parent).await;
+                                self.escalate_to_arbiter_hold(parent_id, &reason).await;
+                                return;
+                            }
+                            parent.replan_count += 1;
+                            self.update_task_in_store(&parent).await;
+                            info!(
+                                task = %parent_id,
+                                sub_task = %task_id,
+                                replan_count = parent.replan_count,
+                                "triggering replan: @debug diagnosed plan as wrong"
+                            );
+
+                            // Gather completed sibling sub-task titles for context
+                            let completed_siblings: Vec<String> = {
+                                let store = self.store.lock().await;
+                                if let Ok(all_tasks) = store.list_tasks(None, None) {
+                                    all_tasks.iter()
+                                        .filter(|t| t.parent_id == Some(parent_id)
+                                            && matches!(t.state, TaskState::Closed | TaskState::Verified))
+                                        .map(|t| format!("{}: {}", t.id, t.title))
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                }
+                            };
+                            let completed_list = if completed_siblings.is_empty() {
+                                "none".to_string()
+                            } else {
+                                completed_siblings.join(", ")
+                            };
+
+                            let replan_desc = format!(
+                                "REPLAN: Sub-task {} failed with: {}\n\
+                                 Completed sub-tasks: {}\n\
+                                 Revise the remaining plan.\n\n\
+                                 Original description:\n{}",
+                                task_id,
+                                truncate_output(&diagnosis, 500),
+                                completed_list,
+                                parent.description,
+                            );
+
+                            self.emit_state_change(
+                                parent_id, Some(AgentId::Planner), "replanning",
+                                Some(format!("sub-task {} failed, replanning (attempt {})", task_id, parent.replan_count)),
+                            ).await;
+
+                            // Reset token budget for the replanning pass
+                            self.gateway.set_task_budget(&parent_id.to_string(), self.task_budget_default).await;
+
+                            let replan_msg = Message::new(
+                                AgentId::Conductor,
+                                AgentId::Planner,
+                                MessageKind::TaskAssign,
+                                parent_id,
+                                MessagePayload::TaskAssign {
+                                    description: replan_desc,
+                                    worktree_path: self.worktree_paths.get(&parent_id).cloned(),
+                                },
+                            );
+                            self.route_to_agent_nonblocking(&replan_msg);
+                            return;
+                        }
+                    }
+                    // No parent — fall through to normal re-dispatch
+                    info!(task = %task_id, "REPLAN diagnosis but no parent task, falling through to normal re-dispatch");
                 }
 
                 // Diagnosis is actionable — append it and re-dispatch to original agent
