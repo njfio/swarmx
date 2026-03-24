@@ -24,7 +24,7 @@ tokio-stream = "0.1"
 toml = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 axum = { version = "0.8", features = ["json", "ws"] }
-tower-http = { version = "0.6", features = ["cors"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
 futures = "0.3"
 async-stream = "0.3"
 notify = "7"

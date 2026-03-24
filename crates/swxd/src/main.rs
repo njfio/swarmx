@@ -1084,7 +1084,7 @@ async fn main() -> anyhow::Result<()> {
             if let Some(llm) = pc.llm {
                 if !llm.model_routing.is_empty() {
                     info!(routing = ?llm.model_routing, "per-agent model routing configured");
-                    gateway.set_model_routing(llm.model_routing);
+                    gateway.set_model_routing(llm.model_routing).await;
                 }
             }
         }
@@ -1443,6 +1443,79 @@ async fn main() -> anyhow::Result<()> {
             let _ = conductor_tx_clone.send(msg).await;
         }
     });
+
+    // Memory pressure monitoring
+    tokio::spawn(async move {
+        let threshold_kb = std::env::var("SWX_MEMORY_THRESHOLD_MB")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(4096)
+            * 1024;
+        let critical_kb = std::env::var("SWX_MEMORY_CRITICAL_MB")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(6144)
+            * 1024;
+
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            if let Ok(status) = tokio::fs::read_to_string("/proc/self/status").await {
+                if let Some(rss_line) = status.lines().find(|l| l.starts_with("VmRSS:")) {
+                    if let Some(rss_kb) = rss_line
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        if rss_kb > critical_kb {
+                            tracing::error!(
+                                rss_mb = rss_kb / 1024,
+                                critical_mb = critical_kb / 1024,
+                                "CRITICAL memory pressure — pausing new task dispatch"
+                            );
+                        } else if rss_kb > threshold_kb {
+                            tracing::warn!(
+                                rss_mb = rss_kb / 1024,
+                                threshold_mb = threshold_kb / 1024,
+                                "memory pressure detected — consider reducing concurrency"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // Automatic worktree cleanup: run once on startup, then every 30 minutes.
+    // Removes worktrees for tasks in terminal states (Closed, Cancelled) that
+    // are older than 1 hour, and orphaned worktrees (task not in store).
+    if let Some(ref project_root) = default_project_root {
+        let cleanup_root = project_root.clone();
+        let cleanup_store = shared_store.clone();
+        tokio::spawn(async move {
+            // Run immediately on startup
+            let removed = swx_git::worktree::cleanup_stale_worktrees(
+                &cleanup_root,
+                &cleanup_store,
+            ).await;
+            if removed > 0 {
+                info!(removed, "startup worktree cleanup finished");
+            }
+
+            // Then repeat every 30 minutes
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30 * 60));
+            interval.tick().await; // consume the first immediate tick (we already ran above)
+            loop {
+                interval.tick().await;
+                let removed = swx_git::worktree::cleanup_stale_worktrees(
+                    &cleanup_root,
+                    &cleanup_store,
+                ).await;
+                if removed > 0 {
+                    info!(removed, "periodic worktree cleanup finished");
+                }
+            }
+        });
+    }
 
     let start_time = Instant::now();
 

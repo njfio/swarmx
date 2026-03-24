@@ -1648,6 +1648,27 @@ impl Conductor {
                     .flatten()
                     .and_then(|a| artifact_materializer::extract_acceptance_criteria(&a.content))
             };
+            // Resolve worktree path with disk fallback (handles post-recovery cache miss)
+            let mut review_worktree = self.worktree_paths.get(&task.id).cloned();
+            if review_worktree.is_none() {
+                if let Some(parent_id) = task.parent_id {
+                    review_worktree = self.worktree_paths.get(&parent_id).cloned();
+                    if review_worktree.is_none() {
+                        let project_root = task.project_path.as_deref()
+                            .or(self.project_root.as_deref());
+                        if let Some(root) = project_root {
+                            let wt = root.join(".worktrees").join(parent_id.to_string());
+                            if wt.exists() {
+                                info!(task = %task.id, parent = %parent_id, path = %wt.display(),
+                                      "resolved worktree from disk for assurance review");
+                                self.worktree_paths.insert(task.id, wt.clone());
+                                self.worktree_paths.insert(parent_id, wt.clone());
+                                review_worktree = Some(wt);
+                            }
+                        }
+                    }
+                }
+            }
             for agent_id in &assurance_agents {
                 self.emit_state_change(task.id, Some(*agent_id), "reviewing", Some(format!("{} started review", agent_id))).await;
                 let review_msg = Message::new(
@@ -1659,7 +1680,7 @@ impl Conductor {
                         description: task.description.clone(),
                         handoff_summary: self.handoff_summaries.get(&task.id).cloned().unwrap_or_default(),
                         acceptance_criteria: acceptance_criteria.clone(),
-                        worktree_path: self.worktree_paths.get(&task.id).cloned(),
+                        worktree_path: review_worktree.clone(),
                     },
                 );
                 self.route_to_agent_nonblocking(&review_msg);
@@ -2416,8 +2437,7 @@ impl Conductor {
 
         // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
-        self.task_tools_used.remove(&task.id);
-        self.task_skills_invoked.remove(&task.id);
+        self.cleanup_task_maps(task.id);
 
         // Check if it's time to trigger skill evolution
         self.tasks_since_evolution += 1;
@@ -2563,9 +2583,8 @@ impl Conductor {
                 }
             }
         }
-        self.handoff_summaries.remove(task_id);
-        // Ensure concurrency permit is released on cleanup
-        self.active_permits.remove(task_id);
+        // Clean up all in-memory state for this task
+        self.cleanup_task_maps(*task_id);
     }
 
     /// Resolve the project root for a task.
@@ -2613,7 +2632,25 @@ impl Conductor {
                     Some("all dependencies completed, dispatching to agent".into())).await;
 
                 let agent = t.agent.unwrap_or(AgentId::Backend);
-                let worktree = self.worktree_paths.get(&t.id).cloned();
+                // Resolve worktree path: try cached path, then parent's cached path,
+                // then resolve from disk (handles daemon restart where blocked tasks
+                // didn't get their worktree paths cached during recovery).
+                let mut worktree = self.worktree_paths.get(&t.id).cloned()
+                    .or_else(|| self.worktree_paths.get(&parent_id).cloned());
+                if worktree.is_none() {
+                    let project_root = t.project_path.as_deref()
+                        .or(self.project_root.as_deref());
+                    if let Some(root) = project_root {
+                        let wt = root.join(".worktrees").join(parent_id.to_string());
+                        if wt.exists() {
+                            info!(task = %t.id, parent = %parent_id, path = %wt.display(),
+                                  "resolved worktree from disk for unblocked sub-task");
+                            self.worktree_paths.insert(t.id, wt.clone());
+                            self.worktree_paths.insert(parent_id, wt.clone());
+                            worktree = Some(wt);
+                        }
+                    }
+                }
                 self.route_classified_sub_task(t.id, &t.description, &worktree, agent).await;
             }
         }
@@ -3128,11 +3165,22 @@ impl Conductor {
         // Monitor applied evolutions for auto-rollback (failure path)
         self.monitor_evolutions(false).await;
 
-        // Cleanup
+        // Cleanup all in-memory state for this terminal task
+        self.cleanup_task_maps(task_id);
+    }
+
+    /// Clean up all in-memory state for a task that has reached a terminal state.
+    /// Prevents unbounded HashMap growth in long-running daemon.
+    /// Call this after any transition to Closed, Cancelled, or other terminal states.
+    fn cleanup_task_maps(&mut self, task_id: TaskId) {
         self.handoff_summaries.remove(&task_id);
         self.assurance_state.remove(&task_id);
         self.task_tools_used.remove(&task_id);
         self.task_skills_invoked.remove(&task_id);
+        self.task_affinity.remove(&task_id);
+        self.active_permits.remove(&task_id);
+        // Note: worktree_paths NOT removed here — shared worktrees may still be needed
+        // by sibling sub-tasks. Worktree cleanup happens separately via cleanup_stale_worktrees.
     }
 
     async fn load_task(&self, task_id: &TaskId) -> Option<Task> {

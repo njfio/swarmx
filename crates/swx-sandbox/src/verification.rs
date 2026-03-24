@@ -258,7 +258,8 @@ mod tests {
         let config = load_config(dir.path()).unwrap();
         let result = run_verification(dir.path(), &config).await;
         assert_eq!(result.status, GateStatus::Failed);
-        assert!(result.output.contains("first"));
+        // Only the failing command's output is reported (not prior successes)
+        assert!(!result.output.contains("first"));
         assert!(result.output.contains("FAILED"));
         assert!(!result.output.contains("should_not_run"));
     }

@@ -108,7 +108,7 @@ mod tests {
         let initial = ConductorConfig::default();
         let live = LiveConfig::new(initial);
 
-        assert_eq!(live.conductor().max_amend_attempts, 3);
+        assert_eq!(live.conductor().max_amend_attempts, 5);
         assert!(live.conductor().planning_enabled);
 
         let updated = ConductorConfig {

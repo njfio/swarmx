@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +15,8 @@ use futures::stream::Stream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, Mutex};
 use tower_http::cors::CorsLayer;
+use tower_http::services::ServeDir;
+use axum::handler::HandlerWithoutStateExt;
 use swx_core::agent::AgentId;
 use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
@@ -46,7 +49,7 @@ pub struct AppState {
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
+    let api_router = Router::new()
         // Tasks
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route("/api/tasks/{id}", get(get_task))
@@ -97,10 +100,51 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/ws/logs", get(ws_logs))
         // Prometheus metrics (PRD §15.2)
         .route("/metrics", get(prometheus_metrics))
+        // Config (hot-reload)
+        .route("/api/config/models", get(get_model_routing).post(set_model_routing))
         // Health
         .route("/api/health", get(health))
         .layer(CorsLayer::permissive())
-        .with_state(state)
+        .with_state(state.clone());
+
+    // Serve the dashboard SPA from dashboard/dist/ as a fallback for non-API routes.
+    // Resolve the dist directory relative to the binary location.
+    let dashboard_dist = {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()));
+        // Try: binary_dir/../../dashboard/dist (dev layout: target/debug/../dashboard/dist)
+        // Then: binary_dir/../dashboard/dist
+        // Then: ./dashboard/dist (CWD fallback)
+        let candidates = [
+            exe_dir.as_ref().map(|d| d.join("../../dashboard/dist")),
+            exe_dir.as_ref().map(|d| d.join("../dashboard/dist")),
+            Some(PathBuf::from("dashboard/dist")),
+        ];
+        candidates.into_iter()
+            .flatten()
+            .find(|p| p.join("index.html").exists())
+            .unwrap_or_else(|| PathBuf::from("dashboard/dist"))
+    };
+
+    if dashboard_dist.join("index.html").exists() {
+        tracing::info!(path = %dashboard_dist.display(), "serving embedded dashboard");
+        // SPA fallback: serve index.html for any path that doesn't match a file
+        let index_path = dashboard_dist.join("index.html");
+        let spa_fallback = axum::routing::get(move || async move {
+            match tokio::fs::read(index_path).await {
+                Ok(content) => axum::response::Html(content).into_response(),
+                Err(_) => StatusCode::NOT_FOUND.into_response(),
+            }
+        });
+        // Resolve dist path for ServeDir (needs 'static or owned)
+        let dist_path = dashboard_dist.to_string_lossy().to_string();
+        let serve_dir = ServeDir::new(&dist_path);
+        api_router.fallback_service(serve_dir.fallback(spa_fallback.into_service()))
+    } else {
+        tracing::warn!(path = %dashboard_dist.display(), "dashboard/dist not found, dashboard not embedded");
+        api_router
+    }
 }
 
 // ── JSON response types ─────────────────────────────────────────────
@@ -404,6 +448,33 @@ impl ApiError {
 }
 
 // ── Handlers ────────────────────────────────────────────────────────
+
+// ── Config hot-reload ─────────────────────────────────────────────
+
+async fn get_model_routing(
+    State(state): State<Arc<AppState>>,
+) -> Json<HashMap<String, String>> {
+    Json(state.gateway.get_model_routing().await)
+}
+
+#[derive(Deserialize)]
+struct SetModelRequest {
+    agent: String,
+    model: String,
+}
+
+async fn set_model_routing(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<SetModelRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // Validate agent name is not empty
+    if body.agent.is_empty() || body.model.is_empty() {
+        return Err(ApiError::bad_request("agent and model must be non-empty"));
+    }
+    tracing::info!(agent = %body.agent, model = %body.model, "hot-reloading model routing");
+    state.gateway.set_agent_model(&body.agent, body.model.clone()).await;
+    Ok(Json(serde_json::json!({ "ok": true, "agent": body.agent, "model": body.model })))
+}
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<HealthJson> {
     Json(HealthJson {

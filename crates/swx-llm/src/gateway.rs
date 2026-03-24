@@ -14,7 +14,7 @@ use swx_core::agent::AgentId;
 /// Includes retry, circuit breaker, rate limiting, and response cache per PRD §11.2/11.3.
 pub struct LlmGateway {
     providers: HashMap<String, Arc<dyn LlmProvider>>,
-    model_routing: HashMap<String, String>, // agent_name -> model_id
+    model_routing: RwLock<HashMap<String, String>>, // agent_name -> model_id
     default_model: String,
     session_tokens: AtomicU64,
     session_budget: Option<u64>,
@@ -29,7 +29,7 @@ impl LlmGateway {
     pub fn new(default_model: String, session_budget: Option<u64>) -> Self {
         Self {
             providers: HashMap::new(),
-            model_routing: HashMap::new(),
+            model_routing: RwLock::new(HashMap::new()),
             default_model,
             session_tokens: AtomicU64::new(0),
             session_budget,
@@ -69,17 +69,29 @@ impl LlmGateway {
         self.providers.insert(name.to_string(), provider);
     }
 
-    pub fn set_model_routing(&mut self, routing: HashMap<String, String>) {
-        self.model_routing = routing;
+    pub async fn set_model_routing(&self, routing: HashMap<String, String>) {
+        *self.model_routing.write().await = routing;
     }
 
-    pub fn model_for_agent(&self, agent: &AgentId) -> String {
+    /// Update a single agent's model routing at runtime (hot-reload).
+    pub async fn set_agent_model(&self, agent_key: &str, model_id: String) {
+        self.model_routing.write().await.insert(agent_key.to_string(), model_id);
+    }
+
+    /// Get the current model routing table (for API exposure).
+    pub async fn get_model_routing(&self) -> HashMap<String, String> {
+        self.model_routing.read().await.clone()
+    }
+
+    pub async fn model_for_agent(&self, agent: &AgentId) -> String {
         let agent_key = serde_json::to_value(agent)
             .ok()
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_default();
 
         self.model_routing
+            .read()
+            .await
             .get(&agent_key)
             .cloned()
             .unwrap_or_else(|| self.default_model.clone())
@@ -118,7 +130,7 @@ impl LlmGateway {
             }
         }
 
-        let model = self.model_for_agent(agent);
+        let model = self.model_for_agent(agent).await;
         let model_config = ModelConfig {
             model: model.clone(),
             ..Default::default()
@@ -242,13 +254,32 @@ mod tests {
 
     #[tokio::test]
     async fn gateway_model_routing() {
-        let mut gw = LlmGateway::new("claude-opus-4-6".into(), None);
+        let gw = LlmGateway::new("claude-opus-4-6".into(), None);
         let mut routing = HashMap::new();
         routing.insert("tester".into(), "claude-sonnet-4-6".into());
-        gw.set_model_routing(routing);
+        gw.set_model_routing(routing).await;
 
-        assert_eq!(gw.model_for_agent(&AgentId::Tester), "claude-sonnet-4-6");
-        assert_eq!(gw.model_for_agent(&AgentId::Backend), "claude-opus-4-6");
+        assert_eq!(gw.model_for_agent(&AgentId::Tester).await, "claude-sonnet-4-6");
+        assert_eq!(gw.model_for_agent(&AgentId::Backend).await, "claude-opus-4-6");
+    }
+
+    #[tokio::test]
+    async fn gateway_hot_reload_model_routing() {
+        let gw = LlmGateway::new("default-model".into(), None);
+
+        // Initial: no routing, uses default
+        assert_eq!(gw.model_for_agent(&AgentId::Backend).await, "default-model");
+
+        // Hot-reload: set a specific model for backend
+        gw.set_agent_model("backend", "fast-model".into()).await;
+        assert_eq!(gw.model_for_agent(&AgentId::Backend).await, "fast-model");
+
+        // Other agents still use default
+        assert_eq!(gw.model_for_agent(&AgentId::Tester).await, "default-model");
+
+        // Verify get_model_routing reflects the change
+        let routing = gw.get_model_routing().await;
+        assert_eq!(routing.get("backend"), Some(&"fast-model".to_string()));
     }
 
     #[tokio::test]
