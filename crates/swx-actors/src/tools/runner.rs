@@ -702,6 +702,11 @@ impl AgentRunner {
                     tool_results.push(result);
                 }
 
+                // Check for write/edit tools before turn_tool_calls is moved
+                let had_writes = turn_tool_calls.iter().any(|tc| {
+                    tc.name == "write_file" || tc.name == "edit_file"
+                });
+
                 // Append assistant message with tool calls
                 messages.push(ChatMessage {
                     role: Role::Assistant,
@@ -722,6 +727,20 @@ impl AgentRunner {
                 // touches messages outside the freshness window.
                 compress_stale_tool_results(&mut messages);
                 dedup_file_reads(&mut messages);
+
+                // End-of-turn verification: if any write/edit tools were called this turn,
+                // run a quick build check and inject errors before the next LLM call.
+                if had_writes {
+                    if let Some(ref root) = self.sandbox_root {
+                        if let Some(error_output) = swx_sandbox::verification::run_quick_check(root).await {
+                            // Inject build error as system message so agent sees it
+                            messages.push(ChatMessage::new(
+                                Role::User,
+                                format!("BUILD CHECK FAILED after your edits:\n\n{}\n\nFix these errors before continuing.", error_output),
+                            ));
+                        }
+                    }
+                }
 
                 if iterations >= self.max_iterations {
                     warn!(

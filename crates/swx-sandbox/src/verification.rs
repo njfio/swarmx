@@ -133,6 +133,61 @@ fn auto_detect_verification(worktree: &Path) -> Option<VerificationConfig> {
     None
 }
 
+/// Quick inline verification check — runs the fastest available build check.
+/// Returns None if check passes or no checker available, Some(error_output) if check fails.
+pub async fn run_quick_check(worktree: &Path) -> Option<String> {
+    // Only run if there's a .swx directory (project is configured)
+    if !worktree.join(".swx").exists() {
+        return None;
+    }
+
+    // Try to load verification config
+    let config = load_config(worktree)?;
+
+    // Run only the first command (fastest check) with a 30s timeout
+    if let Some(first_cmd) = config.commands.first() {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(first_cmd)
+                .current_dir(worktree)
+                .output(),
+        )
+        .await;
+
+        match output {
+            Ok(Ok(out)) if !out.status.success() => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let combined = format!("{}{}", stdout, stderr);
+                // Truncate to avoid flooding the context
+                let truncated = if combined.len() > 2000 {
+                    format!(
+                        "{}...\n[truncated, {} chars total]",
+                        &combined[..2000],
+                        combined.len()
+                    )
+                } else {
+                    combined.to_string()
+                };
+                Some(truncated)
+            }
+            Ok(Ok(_)) => None, // success
+            Ok(Err(e)) => {
+                tracing::debug!(error = %e, "quick check command failed to execute");
+                None
+            }
+            Err(_) => {
+                tracing::debug!("quick check timed out after 30s");
+                None
+            }
+        }
+    } else {
+        None
+    }
+}
+
 /// Run verification commands in the given worktree directory.
 ///
 /// Commands are executed via `sh -c` for shell parsing support.

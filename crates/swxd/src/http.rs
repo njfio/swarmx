@@ -22,7 +22,7 @@ use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
 use swx_actors::streaming::StreamFanOut;
-use swx_llm::gateway::LlmGateway;
+use swx_llm::gateway::{LlmGateway, ModelTiers};
 use swx_store::db::Store;
 
 /// Strip the leading '@' from agent ID strings for consistent API output.
@@ -102,6 +102,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/metrics", get(prometheus_metrics))
         // Config (hot-reload)
         .route("/api/config/models", get(get_model_routing).post(set_model_routing))
+        .route("/api/config/tiers", get(get_model_tiers).post(set_model_tiers))
         // Health
         .route("/api/health", get(health))
         .layer(CorsLayer::permissive())
@@ -474,6 +475,39 @@ async fn set_model_routing(
     tracing::info!(agent = %body.agent, model = %body.model, "hot-reloading model routing");
     state.gateway.set_agent_model(&body.agent, body.model.clone()).await;
     Ok(Json(serde_json::json!({ "ok": true, "agent": body.agent, "model": body.model })))
+}
+
+async fn get_model_tiers(
+    State(state): State<Arc<AppState>>,
+) -> Json<serde_json::Value> {
+    match state.gateway.get_model_tiers().await {
+        Some(tiers) => Json(serde_json::json!({
+            "cheap": tiers.cheap,
+            "expensive": tiers.expensive,
+        })),
+        None => Json(serde_json::json!(null)),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetTiersRequest {
+    cheap: String,
+    expensive: String,
+}
+
+async fn set_model_tiers(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<SetTiersRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if body.cheap.is_empty() || body.expensive.is_empty() {
+        return Err(ApiError::bad_request("cheap and expensive must be non-empty"));
+    }
+    tracing::info!(cheap = %body.cheap, expensive = %body.expensive, "hot-reloading model tiers");
+    state.gateway.set_model_tiers(ModelTiers {
+        cheap: body.cheap.clone(),
+        expensive: body.expensive.clone(),
+    }).await;
+    Ok(Json(serde_json::json!({ "ok": true, "cheap": body.cheap, "expensive": body.expensive })))
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<HealthJson> {

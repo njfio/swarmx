@@ -1068,12 +1068,14 @@ async fn main() -> anyhow::Result<()> {
         gateway.add_provider("mock", Arc::new(mock));
         info!("using mock LLM provider (set OPENROUTER_API_KEY or ANTHROPIC_API_KEY for real API)");
     }
-    // Wire per-agent model routing from project config
+    // Wire per-agent model routing and tier config from project config
     if let Ok(contents) = std::fs::read_to_string(".swx/project.toml") {
         #[derive(serde::Deserialize)]
         struct LlmSection {
             #[serde(default)]
             model_routing: std::collections::HashMap<String, String>,
+            model_tiers_cheap: Option<String>,
+            model_tiers_expensive: Option<String>,
         }
         #[derive(serde::Deserialize)]
         struct PartialConfig {
@@ -1085,6 +1087,10 @@ async fn main() -> anyhow::Result<()> {
                 if !llm.model_routing.is_empty() {
                     info!(routing = ?llm.model_routing, "per-agent model routing configured");
                     gateway.set_model_routing(llm.model_routing).await;
+                }
+                if let (Some(cheap), Some(expensive)) = (llm.model_tiers_cheap, llm.model_tiers_expensive) {
+                    info!(cheap = %cheap, expensive = %expensive, "2-tier model routing configured");
+                    gateway.set_model_tiers(swx_llm::gateway::ModelTiers { cheap, expensive }).await;
                 }
             }
         }
