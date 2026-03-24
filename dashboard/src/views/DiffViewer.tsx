@@ -29,9 +29,9 @@ export function DiffViewer({ taskId }: { taskId?: string | null }) {
   );
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full min-h-0">
       {/* Task selector sidebar */}
-      <div className="w-64 border-r border-zinc-700 overflow-y-auto">
+      <div className="w-64 border-r border-zinc-700 overflow-y-auto min-h-0">
         <div className="p-3 border-b border-zinc-700">
           <h3 className="text-xs font-semibold text-zinc-400 uppercase">Tasks</h3>
         </div>
@@ -55,7 +55,7 @@ export function DiffViewer({ taskId }: { taskId?: string | null }) {
       </div>
 
       {/* Diff display */}
-      <div className="flex-1 overflow-hidden flex flex-col">
+      <div className="flex-1 overflow-hidden flex flex-col min-h-0 min-w-0">
         {!selectedTask && (
           <div className="flex-1 flex items-center justify-center text-zinc-500">
             Select a task to view its diff
@@ -86,7 +86,7 @@ export function DiffViewer({ taskId }: { taskId?: string | null }) {
             </div>
 
             {/* Diff content */}
-            <div className="flex-1 overflow-auto">
+            <div className="flex-1 overflow-auto min-h-0">
               {diff.diff ? (
                 <pre className="p-4 text-xs font-mono leading-5 whitespace-pre overflow-x-auto">
                   {diff.diff.split('\n').map((line, i) => {

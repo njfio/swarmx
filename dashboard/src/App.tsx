@@ -58,8 +58,8 @@ function App() {
           </div>
 
           {/* Content area */}
-          <div className="flex flex-1 overflow-hidden">
-            <div className="flex-1 overflow-y-auto">
+          <div className="flex flex-1 overflow-hidden min-h-0">
+            <div className={`flex-1 ${activeTab === 'diff' ? 'flex flex-col min-h-0' : 'overflow-y-auto'}`}>
               {activeTab === 'timeline' && <Timeline taskId={selectedTask} />}
               {activeTab === 'agents' && <AgentView taskId={selectedTask} />}
               {activeTab === 'graph' && <TaskGraphView taskId={selectedTask} />}

@@ -753,8 +753,45 @@ async fn get_task_diff(
         }
     }
 
+    // Scope diff to only files this task touched (from artifact outputs)
+    if !task.outputs.is_empty() && !diff.is_empty() {
+        let task_files: std::collections::HashSet<String> = task
+            .outputs
+            .iter()
+            .map(|a| a.path.to_string_lossy().to_string())
+            .collect();
+
+        // Parse diff into per-file sections and keep only matching ones
+        let mut scoped_parts = Vec::new();
+        for section in diff.split("\ndiff --git ") {
+            // Extract filename from "a/path b/path" line
+            let first_line = section.lines().next().unwrap_or("");
+            let matches = task_files.iter().any(|f| first_line.contains(f));
+            if matches {
+                scoped_parts.push(format!("diff --git {}", section));
+            }
+        }
+        // Also check the very first section (no leading newline in split)
+        if !scoped_parts.is_empty() {
+            diff = scoped_parts.join("\n");
+        } else if !task_files.is_empty() {
+            // Task has artifacts but none matched the diff — show file list instead
+            let file_list = task_files.into_iter().collect::<Vec<_>>().join("\n");
+            diff = format!("Files modified by this task:\n{}", file_list);
+        }
+
+        // Re-generate stat to match scoped diff
+        let scoped_file_count = diff
+            .lines()
+            .filter(|l| l.starts_with("diff --git"))
+            .count();
+        if scoped_file_count > 0 && stat != "(uncommitted changes in worktree)" {
+            stat = format!("{} files changed (scoped to task artifacts)", scoped_file_count);
+        }
+    }
+
     // Count files changed from diff output
-    let files_changed = if stat.contains("uncommitted") {
+    let files_changed = if stat.contains("uncommitted") || stat.contains("scoped to task") {
         diff.lines().filter(|l| l.starts_with("diff --git")).count()
     } else {
         stat.lines().filter(|line| line.contains('|')).count()
