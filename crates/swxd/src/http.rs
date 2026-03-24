@@ -760,6 +760,17 @@ async fn get_task_diff(
         stat.lines().filter(|line| line.contains('|')).count()
     };
 
+    // Truncate large diffs to prevent browser hangs (max 500KB)
+    const MAX_DIFF_BYTES: usize = 500_000;
+    if diff.len() > MAX_DIFF_BYTES {
+        // Find a safe cut point (don't split mid-line)
+        let cut = diff[..MAX_DIFF_BYTES].rfind('\n').unwrap_or(MAX_DIFF_BYTES);
+        diff = format!(
+            "{}\n\n... truncated ({} files, {} total bytes — showing first {}KB) ...",
+            &diff[..cut], files_changed, diff.len(), MAX_DIFF_BYTES / 1024
+        );
+    }
+
     Ok(Json(DiffJson {
         task_id: id,
         branch,
