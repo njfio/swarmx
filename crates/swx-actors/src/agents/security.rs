@@ -1,8 +1,7 @@
 use std::sync::Arc;
 use swx_memory::skills::SkillRegistry;
 use swx_core::agent::{AgentId, AgentState};
-use swx_core::artifact::CodeLocation;
-use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
+use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::provider::{ChatMessage, Role};
 use tracing::{info, warn};
@@ -43,19 +42,6 @@ impl SecurityAgent {
     }
 }
 
-fn parse_severity(text: &str) -> Severity {
-    let lower = text.to_lowercase();
-    if lower.contains("blocker") {
-        Severity::Blocker
-    } else if lower.contains("major") {
-        Severity::Major
-    } else if lower.contains("minor") {
-        Severity::Minor
-    } else {
-        Severity::Suggestion
-    }
-}
-
 #[async_trait::async_trait]
 impl Actor for SecurityAgent {
     fn id(&self) -> AgentId {
@@ -84,11 +70,28 @@ impl Actor for SecurityAgent {
             .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
             .unwrap_or_default();
 
-        let system_prompt = "You are a security review agent with access to read-only tools (read_file, list_files, search_files). SCOPE: You are reviewing ONE sub-task of a larger project. Only check for issues in the files THIS task created. If the code compiles (build passes) and the task-specific deliverables exist, lean toward APPROVED unless you find a concrete security/performance bug in the actual code.
+        let system_prompt = "You are a security review agent with access to read-only tools (read_file, list_files, search_files) and a completion tool (complete_review). SCOPE: You are reviewing ONE sub-task of a larger project. Only check for issues in the files THIS task created. If the code compiles and the task-specific deliverables exist, lean toward approved unless you find a concrete security bug in the actual code.
 
-Given a task description and implementation summary, check for security concerns.\n\nIMPORTANT: Use your tools to read the actual source code and search for security-sensitive patterns. Do NOT just review the summary.\n\nCheck for:\n1. Input validation and sanitization (SQL injection, XSS, command injection)\n2. Authentication and authorization issues\n3. Secrets or credentials in code\n4. Unsafe deserialization or file operations\n5. Missing error handling that could leak information\n\nWhen done, respond with either:\n- 'APPROVED: [brief assessment]' if no security concerns found\n- 'ISSUES: [severity: blocker|major|minor] [description]' if there are problems\n\nSCOPE: You are reviewing ONE sub-task, not the whole project. Only evaluate what the task description asks for.
+WORKFLOW:
+1. Use list_files to check if source files exist. If the workspace is COMPLETELY empty, call complete_review with verdict 'request_changes' and a blocker finding.
+2. Use read_file to READ the actual source code. Do NOT just review the summary.
+3. Use search_files to look for security-sensitive patterns.
+4. Cite specific file:line references in your findings.
 
-IMPORTANT: Use list_files to check if source files exist. If the workspace is COMPLETELY empty (zero files), respond with 'ISSUES: [severity: blocker] Workspace is completely empty.' But if files DO exist, proceed with your normal review of the actual code — a partial implementation is not an empty workspace.";
+Check for:
+1. Input validation and sanitization (SQL injection, XSS, command injection)
+2. Authentication and authorization issues
+3. Secrets or credentials in code
+4. Unsafe deserialization or file operations
+5. Missing error handling that could leak information
+
+SCOPE: You are reviewing ONE sub-task, not the whole project. Only evaluate what the task description asks for.
+
+When done, you MUST call the complete_review tool with your structured verdict:
+- verdict: 'approved' if no security concerns found
+- verdict: 'request_changes' if there are problems, with findings array
+
+IMPORTANT: Always finish by calling complete_review. Do not just respond with text.";
         let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
 
         let task_id_str = task_id.to_string();
@@ -114,46 +117,13 @@ IMPORTANT: Use list_files to check if source files exist. If the workspace is CO
 
         self.state = AgentState::Handoff;
 
-        let trimmed = full_response.trim();
-        let upper = trimmed.to_uppercase();
-        let response_msg = if upper.contains("ISSUES") || upper.contains("REJECTED") || upper.contains("FAIL") {
-            let severity = parse_severity(trimmed);
-            let issue_text = trimmed
-                .strip_prefix("ISSUES:")
-                .unwrap_or(trimmed)
-                .trim()
-                .to_string();
-            Message::new(
-                self.id(),
-                AgentId::Conductor,
-                MessageKind::Feedback,
-                task_id,
-                MessagePayload::Feedback(Feedback {
-                    severity,
-                    location: CodeLocation {
-                        file: "unknown".into(),
-                        line: None,
-                        column: None,
-                        function: None,
-                        symbol: None,
-                    },
-                    description: issue_text,
-                    evidence: handoff_summary.clone(),
-                    recommendation: "Address the identified security issues".into(),
-                }),
-            )
-        } else {
-            Message::new(
-                self.id(),
-                AgentId::Conductor,
-                MessageKind::Status,
-                task_id,
-                MessagePayload::Status {
-                    state: "review_approved".into(),
-                    detail: Some(trimmed.to_string()),
-                },
-            )
-        };
+        let response_msg = crate::agents::reviewer::parse_review_response(
+            &full_response,
+            self.id(),
+            task_id,
+            &handoff_summary,
+            "Address the identified security issues",
+        );
 
         self.state = AgentState::Idle;
         Ok(vec![response_msg])

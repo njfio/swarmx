@@ -900,6 +900,7 @@ impl SwarmX for SwxService {
 fn task_state_display(state: &TaskState) -> (String, Option<String>) {
     match state {
         TaskState::ArbiterHold { reason } => ("arbiter_hold".into(), Some(reason.clone())),
+        TaskState::BudgetExhausted { reason } => ("budget_exhausted".into(), Some(reason.clone())),
         TaskState::Blocked { reason } => ("blocked".into(), Some(reason.clone())),
         TaskState::Escalated { reason } => ("escalated".into(), Some(reason.clone())),
         TaskState::Amending { attempt } => (format!("amending({})", attempt), None),

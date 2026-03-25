@@ -83,7 +83,18 @@ impl Actor for ReviewerAgent {
             .map(|ac| format!("\n\nAcceptance Criteria (from spec -- verify each is met):\n{}", ac))
             .unwrap_or_default();
 
-        let system_prompt = "You are a code review agent with access to read-only tools (read_file, list_files, search_files). Given a task description, acceptance criteria, and the implementation summary, evaluate whether THIS SPECIFIC SUB-TASK is complete. You are reviewing ONE sub-task of a larger project -- only evaluate the scope described in the task description below, NOT the entire project. If the task says create shared types then check if shared types were created -- do not reject because the full game is not implemented yet.\n\nIMPORTANT: Use your tools to read the actual source code files mentioned in the implementation summary. Do NOT just review the summary text -- inspect the real code.\n\nFor each acceptance criterion, explicitly state whether it is MET or NOT MET.\n\nWhen you are done reviewing, respond with either:\n- 'APPROVED: [brief reason]' if all criteria are met and the code quality is good\n- 'ISSUES: [severity: blocker|major|minor] [description of the issue]' if there are problems\n\nIMPORTANT: Use list_files to check if source files exist. If the workspace is COMPLETELY empty (zero files), respond with 'ISSUES: [severity: blocker] Workspace is completely empty.' But if files DO exist, proceed with your normal review of the actual code -- a partial implementation is not an empty workspace.";
+        let system_prompt = "You are a code review agent with access to read-only tools (read_file, list_files, search_files) and a completion tool (complete_review). Given a task description, acceptance criteria, and the implementation summary, evaluate whether THIS SPECIFIC SUB-TASK is complete. You are reviewing ONE sub-task of a larger project -- only evaluate the scope described in the task description below, NOT the entire project. If the task says create shared types then check if shared types were created -- do not reject because the full game is not implemented yet.
+
+WORKFLOW:
+1. Use list_files to check if source files exist. If the workspace is COMPLETELY empty (zero files), call complete_review with verdict 'request_changes' and a blocker finding.
+2. Use read_file to READ the actual source code files mentioned in the implementation summary. Do NOT just review the summary text -- inspect the real code.
+3. Cite specific file:line references in your findings.
+4. For each acceptance criterion, check whether it is MET or NOT MET.
+5. When done, you MUST call the complete_review tool with your structured verdict:
+   - verdict: 'approved' if all criteria are met and the code quality is good
+   - verdict: 'request_changes' if there are problems, with findings array
+
+IMPORTANT: Always finish by calling complete_review. Do not just respond with text.";
         let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
 
         let task_id_str = task_id.to_string();
@@ -112,49 +123,163 @@ impl Actor for ReviewerAgent {
 
         self.state = AgentState::Handoff;
 
-        let trimmed = full_response.trim();
-        let upper = trimmed.to_uppercase();
-        let response_msg = if upper.contains("ISSUES") || upper.contains("REJECTED") || upper.contains("FAIL") {
-            let severity = parse_severity(trimmed);
-            let issue_text = trimmed
-                .strip_prefix("ISSUES:")
-                .unwrap_or(trimmed)
-                .trim()
-                .to_string();
-            Message::new(
-                self.id(),
-                AgentId::Conductor,
-                MessageKind::Feedback,
-                task_id,
-                MessagePayload::Feedback(Feedback {
-                    severity,
-                    location: CodeLocation {
-                        file: "unknown".into(),
-                        line: None,
-                        column: None,
-                        function: None,
-                        symbol: None,
-                    },
-                    description: issue_text,
-                    evidence: handoff_summary.clone(),
-                    recommendation: "Address the identified issues".into(),
-                }),
-            )
-        } else {
-            Message::new(
-                self.id(),
-                AgentId::Conductor,
-                MessageKind::Status,
-                task_id,
-                MessagePayload::Status {
-                    state: "review_approved".into(),
-                    detail: Some(trimmed.to_string()),
-                },
-            )
-        };
+        let response_msg = parse_review_response(
+            &full_response,
+            self.id(),
+            task_id,
+            &handoff_summary,
+            "Address the identified issues",
+        );
 
         self.state = AgentState::Idle;
         Ok(vec![response_msg])
+    }
+}
+
+/// Parse a review response from either the structured `complete_review` tool output
+/// (JSON with verdict/summary/findings) or legacy free-form text (APPROVED/ISSUES keywords).
+///
+/// This is shared by all assurance agents (reviewer, tester, security, perf, docs).
+pub(crate) fn parse_review_response(
+    full_response: &str,
+    agent_id: AgentId,
+    task_id: swx_core::id::TaskId,
+    handoff_summary: &str,
+    recommendation: &str,
+) -> Message {
+    let trimmed = full_response.trim();
+
+    // Try structured JSON from complete_review tool first
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(verdict) = json["verdict"].as_str() {
+            let summary = json["summary"].as_str().unwrap_or("").to_string();
+            let findings = json["findings"].as_array();
+
+            if verdict == "approved" {
+                return Message::new(
+                    agent_id,
+                    AgentId::Conductor,
+                    MessageKind::Status,
+                    task_id,
+                    MessagePayload::Status {
+                        state: "review_approved".into(),
+                        detail: Some(format!("APPROVED: {}", summary)),
+                    },
+                );
+            } else if verdict == "request_changes" {
+                // Extract the highest severity from findings
+                let severity = findings
+                    .and_then(|f| {
+                        f.iter()
+                            .filter_map(|item| item["severity"].as_str())
+                            .map(|s| match s {
+                                "blocker" => Severity::Blocker,
+                                "major" => Severity::Major,
+                                "minor" => Severity::Minor,
+                                _ => Severity::Suggestion,
+                            })
+                            .max_by_key(|s| match s {
+                                Severity::Blocker => 4,
+                                Severity::Major => 3,
+                                Severity::Minor => 2,
+                                Severity::Suggestion => 1,
+                            })
+                    })
+                    .unwrap_or(Severity::Major);
+
+                // Extract first finding's file:line for location
+                let (file, line) = findings
+                    .and_then(|f| f.first())
+                    .map(|f| {
+                        let file = f["file"].as_str().unwrap_or("unknown").to_string();
+                        let line = f["line"].as_u64().map(|l| l as u32);
+                        (file, line)
+                    })
+                    .unwrap_or_else(|| ("unknown".to_string(), None));
+
+                // Build description from all findings
+                let description = if let Some(findings) = findings {
+                    let parts: Vec<String> = findings.iter().map(|f| {
+                        let sev = f["severity"].as_str().unwrap_or("unknown");
+                        let desc = f["description"].as_str().unwrap_or("");
+                        let loc = f["file"].as_str()
+                            .map(|file| {
+                                if let Some(line) = f["line"].as_u64() {
+                                    format!(" ({}:{})", file, line)
+                                } else {
+                                    format!(" ({})", file)
+                                }
+                            })
+                            .unwrap_or_default();
+                        format!("[{}]{} {}", sev, loc, desc)
+                    }).collect();
+                    if parts.is_empty() { summary.clone() } else { parts.join("; ") }
+                } else {
+                    summary.clone()
+                };
+
+                return Message::new(
+                    agent_id,
+                    AgentId::Conductor,
+                    MessageKind::Feedback,
+                    task_id,
+                    MessagePayload::Feedback(Feedback {
+                        severity,
+                        location: CodeLocation {
+                            file: file.into(),
+                            line,
+                            column: None,
+                            function: None,
+                            symbol: None,
+                        },
+                        description,
+                        evidence: handoff_summary.to_string(),
+                        recommendation: recommendation.to_string(),
+                    }),
+                );
+            }
+        }
+    }
+
+    // Fallback: legacy text-based parsing
+    let upper = trimmed.to_uppercase();
+    if upper.contains("ISSUES") || upper.contains("REJECTED") || upper.contains("FAIL") {
+        let severity = parse_severity(trimmed);
+        let issue_text = trimmed
+            .strip_prefix("ISSUES:")
+            .unwrap_or(trimmed)
+            .trim()
+            .to_string();
+        Message::new(
+            agent_id,
+            AgentId::Conductor,
+            MessageKind::Feedback,
+            task_id,
+            MessagePayload::Feedback(Feedback {
+                severity,
+                location: CodeLocation {
+                    file: "unknown".into(),
+                    line: None,
+                    column: None,
+                    function: None,
+                    symbol: None,
+                },
+                description: issue_text,
+                evidence: handoff_summary.to_string(),
+                recommendation: recommendation.to_string(),
+            }),
+        )
+    } else {
+        Message::new(
+            agent_id,
+            AgentId::Conductor,
+            MessageKind::Status,
+            task_id,
+            MessagePayload::Status {
+                state: "review_approved".into(),
+                detail: Some(trimmed.to_string()),
+            },
+        )
     }
 }
 
@@ -301,5 +426,64 @@ mod tests {
         );
         let responses = agent.handle(msg).await.unwrap();
         assert!(matches!(responses[0].kind, MessageKind::Status));
+    }
+
+    #[test]
+    fn parse_structured_approved() {
+        let json = r#"{"verdict":"approved","summary":"All criteria met.","findings":[]}"#;
+        let msg = parse_review_response(json, AgentId::Reviewer, TaskId::new(), "summary", "fix");
+        assert!(matches!(msg.kind, MessageKind::Status));
+        if let MessagePayload::Status { state, detail } = &msg.payload {
+            assert_eq!(state, "review_approved");
+            assert!(detail.as_deref().unwrap_or("").contains("All criteria met"));
+        } else {
+            panic!("expected Status payload");
+        }
+    }
+
+    #[test]
+    fn parse_structured_request_changes() {
+        let json = r#"{"verdict":"request_changes","summary":"Missing error handling.","findings":[{"severity":"major","file":"src/auth.rs","line":42,"description":"No error handling for invalid tokens"}]}"#;
+        let msg = parse_review_response(json, AgentId::Reviewer, TaskId::new(), "summary", "fix");
+        assert!(matches!(msg.kind, MessageKind::Feedback));
+        if let MessagePayload::Feedback(fb) = &msg.payload {
+            assert_eq!(fb.severity, Severity::Major);
+            assert!(fb.description.contains("No error handling"));
+            assert_eq!(fb.location.file, std::path::PathBuf::from("src/auth.rs"));
+            assert_eq!(fb.location.line, Some(42));
+        } else {
+            panic!("expected Feedback payload");
+        }
+    }
+
+    #[test]
+    fn parse_structured_blocker_severity() {
+        let json = r#"{"verdict":"request_changes","summary":"Build fails.","findings":[{"severity":"blocker","description":"Code does not compile"},{"severity":"minor","description":"Missing doc comment"}]}"#;
+        let msg = parse_review_response(json, AgentId::Reviewer, TaskId::new(), "summary", "fix");
+        if let MessagePayload::Feedback(fb) = &msg.payload {
+            // Should use highest severity from findings
+            assert_eq!(fb.severity, Severity::Blocker);
+        } else {
+            panic!("expected Feedback payload");
+        }
+    }
+
+    #[test]
+    fn parse_legacy_text_approved() {
+        let text = "APPROVED: Implementation looks correct and complete.";
+        let msg = parse_review_response(text, AgentId::Reviewer, TaskId::new(), "summary", "fix");
+        assert!(matches!(msg.kind, MessageKind::Status));
+    }
+
+    #[test]
+    fn parse_legacy_text_issues() {
+        let text = "ISSUES: [severity: major] Missing error handling for invalid tokens";
+        let msg = parse_review_response(text, AgentId::Reviewer, TaskId::new(), "summary", "fix");
+        assert!(matches!(msg.kind, MessageKind::Feedback));
+        if let MessagePayload::Feedback(fb) = &msg.payload {
+            assert_eq!(fb.severity, Severity::Major);
+        } else {
+            panic!("expected Feedback payload");
+        }
     }
 }

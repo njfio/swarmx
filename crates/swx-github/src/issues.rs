@@ -58,6 +58,7 @@ pub fn state_to_labels(state: &TaskState) -> Vec<&'static str> {
         TaskState::Blocked { .. } => vec!["swarmx", "blocked"],
         TaskState::Escalated { .. } => vec!["swarmx", "escalated"],
         TaskState::ArbiterHold { .. } => vec!["swarmx", "hold"],
+        TaskState::BudgetExhausted { .. } => vec!["swarmx", "budget-exhausted"],
         TaskState::Amending { .. } => vec!["swarmx", "amending"],
         TaskState::Reverting => vec!["swarmx", "reverting"],
     }
