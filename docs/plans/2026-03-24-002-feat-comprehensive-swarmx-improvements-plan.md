@@ -1,7 +1,7 @@
 ---
 title: "feat: Comprehensive SwarmX Improvements — 10 Survivor Candidates"
 type: feat
-status: active
+status: completed
 date: 2026-03-24
 deepened: 2026-03-25
 origin: docs/ideation/2026-03-25-comprehensive-improvements-ideation.md
