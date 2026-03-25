@@ -2001,6 +2001,29 @@ impl Conductor {
 
         match msg.from {
             AgentId::Spec => {
+                // Gate 1: check spec content. First try the handoff summary,
+                // then check the file on disk (.swx/docs/spec.md) since the
+                // agent may have written it via write_file instead of text output.
+                let spec_content = if check_gate1(&summary).is_ok() {
+                    summary.clone()
+                } else if let Some(ref wt) = self.planning_state.get(&task_id).and_then(|ctx| ctx.worktree_path.clone()) {
+                    let spec_path = wt.join(".swx/docs/spec.md");
+                    if spec_path.exists() {
+                        match std::fs::read_to_string(&spec_path) {
+                            Ok(content) => {
+                                info!(task = %task_id, "spec found on disk at .swx/docs/spec.md");
+                                content
+                            }
+                            Err(_) => summary.clone(),
+                        }
+                    } else {
+                        summary.clone()
+                    }
+                } else {
+                    summary.clone()
+                };
+                let summary = spec_content;
+
                 if let Err(reason) = check_gate1(&summary) {
                     warn!(task = %task_id, %reason, "gate 1 failed");
                     self.emit_state_change(task_id, Some(AgentId::Spec), "gate1_failed", Some(reason.clone())).await;
