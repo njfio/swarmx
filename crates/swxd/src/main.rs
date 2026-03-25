@@ -1287,8 +1287,16 @@ async fn main() -> anyhow::Result<()> {
 
     // Wire MemoryStore into Conductor for context injection (Phase 9)
     {
-        let embedder: std::sync::Arc<dyn swx_index::embed::EmbeddingProvider> =
-            std::sync::Arc::new(swx_index::embed::MockProvider::new(128));
+        let embedder: std::sync::Arc<dyn swx_index::embed::EmbeddingProvider> = {
+            let openrouter_key = std::env::var("OPENROUTER_API_KEY").ok();
+            if let Some(key) = openrouter_key {
+                info!("using OpenRouter Perplexity embeddings (pplx-embed-v1-4b)");
+                std::sync::Arc::new(swx_index::embed::OpenRouterEmbeddingProvider::new(key))
+            } else {
+                warn!("no OPENROUTER_API_KEY — using mock embeddings (semantic search will be degraded)");
+                std::sync::Arc::new(swx_index::embed::MockProvider::new(128))
+            }
+        };
         match swx_memory::MemoryStore::new(
             shared_store.clone(),
             embedder,
@@ -1306,8 +1314,16 @@ async fn main() -> anyhow::Result<()> {
 
     // ConsolidationAgent: requires its own MemoryStore with embedding provider
     {
-        let embedder: std::sync::Arc<dyn swx_index::embed::EmbeddingProvider> =
-            std::sync::Arc::new(swx_index::embed::MockProvider::new(128));
+        let embedder: std::sync::Arc<dyn swx_index::embed::EmbeddingProvider> = {
+            let openrouter_key = std::env::var("OPENROUTER_API_KEY").ok();
+            if let Some(key) = openrouter_key {
+                info!("using OpenRouter Perplexity embeddings (pplx-embed-v1-4b)");
+                std::sync::Arc::new(swx_index::embed::OpenRouterEmbeddingProvider::new(key))
+            } else {
+                warn!("no OPENROUTER_API_KEY — using mock embeddings (semantic search will be degraded)");
+                std::sync::Arc::new(swx_index::embed::MockProvider::new(128))
+            }
+        };
         let export_path = std::path::PathBuf::from(".swx/patterns");
         match swx_memory::MemoryStore::new(
             shared_store.clone(),

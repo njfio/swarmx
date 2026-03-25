@@ -237,6 +237,144 @@ impl EmbeddingProvider for VoyageProvider {
     }
 }
 
+// ── OpenRouterEmbeddingProvider ─────────────────────────────
+
+const OPENROUTER_EMBED_URL: &str = "https://openrouter.ai/api/v1/embeddings";
+const OPENROUTER_EMBED_MODEL: &str = "perplexity/pplx-embed-v1-4b";
+const OPENROUTER_EMBED_DIMENSIONS: usize = 1024; // pplx-embed-v1-4b outputs 1024 dims
+const OPENROUTER_MAX_BATCH: usize = 128;
+
+/// OpenRouter embedding provider using Perplexity's pplx-embed-v1-4b model.
+pub struct OpenRouterEmbeddingProvider {
+    api_key: String,
+    client: reqwest::Client,
+    batch_delay: Duration,
+}
+
+impl OpenRouterEmbeddingProvider {
+    pub fn new(api_key: String) -> Self {
+        Self {
+            api_key,
+            client: reqwest::Client::new(),
+            batch_delay: Duration::from_millis(100),
+        }
+    }
+
+    pub fn with_batch_delay(mut self, delay: Duration) -> Self {
+        self.batch_delay = delay;
+        self
+    }
+
+    /// Embed a single batch (up to OPENROUTER_MAX_BATCH texts).
+    async fn embed_batch(
+        &self,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let body = serde_json::json!({
+            "model": OPENROUTER_EMBED_MODEL,
+            "input": texts,
+        });
+
+        let mut _last_err = None;
+        for attempt in 0..MAX_RETRIES {
+            if attempt > 0 {
+                let delay = Duration::from_secs(1 << attempt);
+                debug!("retrying OpenRouter API in {delay:?} (attempt {attempt})");
+                tokio::time::sleep(delay).await;
+            }
+
+            match self.client
+                .post(OPENROUTER_EMBED_URL)
+                .bearer_auth(&self.api_key)
+                .json(&body)
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    if resp.status().is_success() {
+                        let json: serde_json::Value = resp.json().await
+                            .map_err(|e| EmbedError::InvalidResponse(e.to_string()))?;
+
+                        return self.parse_response(&json, texts.len());
+                    }
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    _last_err = Some(format!("HTTP {status}: {text}"));
+                    warn!("OpenRouter API error (attempt {attempt}): HTTP {status}");
+                }
+                Err(e) => {
+                    _last_err = Some(e.to_string());
+                    warn!("OpenRouter API request failed (attempt {attempt}): {e}");
+                }
+            }
+        }
+
+        Err(EmbedError::ApiUnavailable(
+            _last_err.unwrap_or_else(|| "unknown error".into()),
+        ))
+    }
+
+    fn parse_response(
+        &self,
+        json: &serde_json::Value,
+        expected_count: usize,
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let data = json.get("data")
+            .and_then(|d| d.as_array())
+            .ok_or_else(|| EmbedError::InvalidResponse("missing 'data' array".to_string()))?;
+
+        if data.len() != expected_count {
+            return Err(EmbedError::InvalidResponse(
+                format!("expected {expected_count} embeddings, got {}", data.len())
+            ));
+        }
+
+        let mut result: Vec<(usize, Vec<f32>)> = Vec::with_capacity(expected_count);
+        for item in data {
+            let index = item.get("index")
+                .and_then(|i| i.as_u64())
+                .ok_or_else(|| EmbedError::InvalidResponse("missing 'index'".to_string()))? as usize;
+            let embedding = item.get("embedding")
+                .and_then(|e| e.as_array())
+                .ok_or_else(|| EmbedError::InvalidResponse("missing 'embedding'".to_string()))?
+                .iter()
+                .map(|v| v.as_f64().unwrap_or(0.0) as f32)
+                .collect();
+            result.push((index, embedding));
+        }
+
+        // Sort by index to match input order.
+        result.sort_by_key(|(i, _)| *i);
+        Ok(result.into_iter().map(|(_, v)| v).collect())
+    }
+}
+
+#[async_trait]
+impl EmbeddingProvider for OpenRouterEmbeddingProvider {
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let mut all_vectors = Vec::with_capacity(texts.len());
+
+        for (i, batch) in texts.chunks(OPENROUTER_MAX_BATCH).enumerate() {
+            if i > 0 {
+                tokio::time::sleep(self.batch_delay).await;
+            }
+            let batch_texts: Vec<String> = batch.to_vec();
+            let vectors = self.embed_batch(&batch_texts).await?;
+            all_vectors.extend(vectors);
+        }
+
+        Ok(all_vectors)
+    }
+
+    fn dimensions(&self) -> usize {
+        OPENROUTER_EMBED_DIMENSIONS
+    }
+
+    fn model_name(&self) -> &str {
+        OPENROUTER_EMBED_MODEL
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +426,12 @@ mod tests {
         let provider = VoyageProvider::new("test-key".to_string());
         assert_eq!(provider.dimensions(), 1024);
         assert_eq!(provider.model_name(), "voyage-code-3");
+    }
+
+    #[test]
+    fn test_openrouter_provider_construction() {
+        let provider = OpenRouterEmbeddingProvider::new("test-key".to_string());
+        assert_eq!(provider.dimensions(), 1024);
+        assert_eq!(provider.model_name(), "perplexity/pplx-embed-v1-4b");
     }
 }
