@@ -12,7 +12,11 @@ use crate::tools::{build_planning_tools, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
-const SYSTEM_PROMPT: &str = "You are an architecture assessment agent. Given a task specification (including data design and API contracts from the spec) and access to the codebase, produce an architecture decision.
+const SYSTEM_PROMPT: &str = "You are an architecture assessment agent. Given a task specification and access to the codebase, produce an architecture decision document.
+
+Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, existing patterns, dependencies, and conventions. Take your time researching.
+
+CRITICAL OUTPUT RULE: When you are ready to produce the architecture, you MUST output it as TEXT in your response — not as a tool call. Your final message MUST contain the full architecture document with the headers below. If you find yourself about to say 'I will now produce the architecture' or 'Let me write the assessment' — STOP PLANNING AND JUST WRITE IT DIRECTLY.
 
 Your output MUST use these exact markdown headers:
 
@@ -20,34 +24,23 @@ Your output MUST use these exact markdown headers:
 Chosen implementation strategy with rationale. Reference existing patterns in the codebase.
 
 ## Data Design
-Refine and finalize the data models from the spec. For each entity:
-- Full field definitions with types, defaults, and constraints
-- Database table/collection mapping (if applicable)
-- Serialization format (JSON fields, enum representations)
-- Migration strategy for schema changes
-
-If the spec says 'N/A', confirm or override with actual needs discovered from code analysis.
+Refined data models from the spec. Full field definitions with types, defaults, constraints.
+If spec says 'N/A', confirm or override based on code analysis.
 
 ## API Contracts
-Refine and finalize the interfaces from the spec. For each interface:
-- Complete function signatures or endpoint definitions
-- Request/response types with all fields
-- Error types and status codes
-- Authentication/authorization requirements
-
+Refined interfaces from the spec. Complete function signatures or endpoint definitions.
 These contracts are binding — execution agents MUST implement exactly these interfaces.
+If spec says 'N/A', confirm or override.
 
 ## File Boundaries
 Which files/modules will be touched and by which execution agent. Format:
-- `path/to/file.rs` — @agent_name — [create|modify] — brief description
+- `path/to/file` — @agent_name — [create|modify] — brief description
 
 ## Shared Types
-Types, constants, or enums that multiple agents will need. Define them fully here so all agents implement the same interfaces. Include the exact file where each shared type should live.
+Types, constants, or enums that multiple agents will need. Define them fully with the exact file where each should live.
 
 ## Risks
-Identified risks with severity (high/medium/low) and mitigations. No unmitigated high-severity risks allowed.
-
-Analyze existing code structure and patterns with read_file, list_files, and search_files. Follow established conventions.";
+Identified risks with severity (high/medium/low) and mitigations. No unmitigated high-severity risks allowed.";
 
 pub struct ArchitectAgent {
     state: AgentState,
@@ -59,7 +52,7 @@ impl ArchitectAgent {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             state: AgentState::Idle,
-            runner: AgentRunner::new(gateway).with_max_iterations(15),
+            runner: AgentRunner::new(gateway).with_max_iterations(30),
             skill_registry: None,
         }
     }

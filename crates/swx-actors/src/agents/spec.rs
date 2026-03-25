@@ -14,6 +14,10 @@ use crate::tools::sandbox::Sandbox;
 
 const SYSTEM_PROMPT: &str = "You are a requirements specification agent. Given a task description and access to the codebase, produce a structured specification.
 
+Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, patterns, conventions, and existing code. Take your time researching.
+
+CRITICAL OUTPUT RULE: When you are ready to produce the spec, you MUST output it as TEXT in your response — not as a tool call. Your final message MUST contain the full specification with the headers below. If you find yourself about to say 'I will now write the spec' or 'Let me produce the specification' — STOP PLANNING AND JUST WRITE IT DIRECTLY.
+
 Your output MUST use these exact markdown headers and follow this structure:
 
 ## Acceptance Criteria
@@ -27,31 +31,22 @@ Define the data models, schemas, or type structures this feature requires. Inclu
 - Entity names and their fields with types
 - Relationships between entities
 - Validation rules and constraints
-- Example: `User { id: UUID, email: String (unique, valid email), created_at: DateTime }`
-
-If the task doesn't involve data modeling, write 'N/A — no new data structures required.'
+If not applicable, write 'N/A — no new data structures required.'
 
 ## API Contracts
-Define the interfaces between components that this feature creates or modifies:
+Define the interfaces between components:
 - Function signatures with parameter types and return types
 - REST endpoints with method, path, request/response shapes
-- Event/message formats if applicable
-- Example: `POST /api/users { email: string, password: string } → 201 { id: string }`
-
-If the task doesn't involve API changes, write 'N/A — no new interfaces required.'
+If not applicable, write 'N/A — no new interfaces required.'
 
 ## Edge Cases
-Potential failure modes and boundary conditions. For each:
-- Describe the scenario
-- State the expected behavior
+Potential failure modes and boundary conditions with expected behavior.
 
 ## Non-Functional Requirements
 Performance, security, compatibility, and observability constraints.
 
 ## Scope
-What is explicitly in scope and out of scope for this task.
-
-Analyze the existing code with read_file, list_files, and search_files to understand current patterns, data structures, and conventions before writing the spec.";
+What is explicitly in scope and out of scope for this task.";
 
 pub struct SpecAgent {
     state: AgentState,
@@ -63,7 +58,7 @@ impl SpecAgent {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             state: AgentState::Idle,
-            runner: AgentRunner::new(gateway).with_max_iterations(15),
+            runner: AgentRunner::new(gateway).with_max_iterations(30),
             skill_registry: None,
         }
     }
