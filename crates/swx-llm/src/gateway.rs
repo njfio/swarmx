@@ -199,10 +199,14 @@ impl LlmGateway {
             return Ok(cached_stream);
         }
 
-        // Find provider (for now, always use first available)
-        let provider = self.providers.values().next()
-            .ok_or_else(|| anyhow::anyhow!("no LLM provider configured"))?
-            .clone();
+        // Route all models through OpenRouter (where the credits are).
+        // Fall back to other providers only if OpenRouter is not configured.
+        let provider = if self.providers.contains_key("openrouter") {
+            self.providers.get("openrouter").cloned()
+        } else {
+            self.providers.values().next().cloned()
+        }
+        .ok_or_else(|| anyhow::anyhow!("no LLM provider configured"))?;
 
         info!(agent = %agent, model = %model, task = %task_id, "LLM request");
 
