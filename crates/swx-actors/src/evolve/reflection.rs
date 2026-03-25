@@ -157,7 +157,7 @@ impl Actor for ReflectionAgent {
                             ..
                         } => {
                             self.gateway
-                                .record_usage(&task_id_str, &model_name, input_tokens, output_tokens)
+                                .record_usage_for_agent(&task_id_str, "reflection", &model_name, input_tokens, output_tokens)
                                 .await;
                         }
                         ChatEvent::Error(e) => {

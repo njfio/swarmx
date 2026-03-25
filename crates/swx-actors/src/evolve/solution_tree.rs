@@ -529,7 +529,7 @@ impl SolutionTreeAgent {
                         ChatEvent::TextDelta(text) => full_response.push_str(&text),
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
                             self.gateway
-                                .record_usage(&call_id, &model_name, input_tokens, output_tokens)
+                                .record_usage_for_agent(&call_id, "solution_tree", &model_name, input_tokens, output_tokens)
                                 .await;
                         }
                         ChatEvent::Error(e) => {

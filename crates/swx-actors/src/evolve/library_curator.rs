@@ -303,7 +303,7 @@ impl LibraryCurator {
                     ..
                 } => {
                     self.gateway
-                        .record_usage("library-curate", &model_name, input_tokens, output_tokens)
+                        .record_usage_for_agent("library-curate", "library_curator", &model_name, input_tokens, output_tokens)
                         .await;
                 }
                 ChatEvent::Error(e) => {
@@ -561,7 +561,7 @@ impl LibraryCurator {
                     match event {
                         ChatEvent::TextDelta(text) => full_response.push_str(&text),
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(task_id_str, &model_name, input_tokens, output_tokens).await;
+                            self.gateway.record_usage_for_agent(task_id_str, "library_curator", &model_name, input_tokens, output_tokens).await;
                         }
                         ChatEvent::Error(e) => tracing::error!(error = %e, "LLM error in conflict resolution"),
                         _ => {}
@@ -792,7 +792,7 @@ impl LibraryCurator {
                     match event {
                         ChatEvent::TextDelta(text) => full_response.push_str(&text),
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(task_id_str, &model_name, input_tokens, output_tokens).await;
+                            self.gateway.record_usage_for_agent(task_id_str, "library_curator", &model_name, input_tokens, output_tokens).await;
                         }
                         ChatEvent::Error(e) => tracing::error!(error = %e, "LLM error in principle distillation"),
                         _ => {}

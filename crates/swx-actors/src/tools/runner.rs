@@ -942,7 +942,9 @@ impl AgentRunner {
                                 stop_reason = sr;
                                 total_input += input_tokens;
                                 total_output += output_tokens;
-                                self.gateway.record_usage(task_id, &model_name, input_tokens, output_tokens).await;
+                                let agent_name = agent_id.to_string();
+                                let agent_name = agent_name.trim_start_matches('@');
+                                self.gateway.record_usage_for_agent(task_id, agent_name, &model_name, input_tokens, output_tokens).await;
                                 if let Some(ref fanout) = self.stream_fanout {
                                     fanout.send(StreamEvent::TurnComplete {
                                         agent_id: agent_id.to_string(),

@@ -59,7 +59,7 @@ impl TaskRouter {
                             full_response.push_str(&text);
                         }
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(task_id, &model_name, input_tokens, output_tokens).await;
+                            self.gateway.record_usage_for_agent(task_id, "conductor", &model_name, input_tokens, output_tokens).await;
                         }
                         _ => {}
                     }

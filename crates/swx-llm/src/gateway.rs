@@ -53,6 +53,7 @@ pub struct LlmGateway {
     session_cost_microcents: AtomicU64,
     session_budget: Option<u64>,
     task_budgets: RwLock<HashMap<String, (u64, u64)>>, // task_id -> (budget, used)
+    agent_tokens: RwLock<HashMap<String, u64>>,          // agent_name -> total tokens used
     retry_config: RetryConfig,
     circuit_breaker: Arc<CircuitBreaker>,
     rate_limiter: Arc<RateLimiter>,
@@ -70,6 +71,7 @@ impl LlmGateway {
             session_cost_microcents: AtomicU64::new(0),
             session_budget,
             task_budgets: RwLock::new(HashMap::new()),
+            agent_tokens: RwLock::new(HashMap::new()),
             retry_config: RetryConfig::default(),
             // Circuit breaker: open after 10 consecutive failures, recover after 10s.
             // Threshold is higher because multiple agents share one gateway —
@@ -256,6 +258,10 @@ impl LlmGateway {
     }
 
     pub async fn record_usage(&self, task_id: &str, model: &str, input_tokens: u64, output_tokens: u64) {
+        self.record_usage_for_agent(task_id, "", model, input_tokens, output_tokens).await;
+    }
+
+    pub async fn record_usage_for_agent(&self, task_id: &str, agent_name: &str, model: &str, input_tokens: u64, output_tokens: u64) {
         let total = input_tokens + output_tokens;
         self.session_tokens.fetch_add(total, Ordering::Relaxed);
 
@@ -268,6 +274,17 @@ impl LlmGateway {
         if let Some((_budget, used)) = budgets.get_mut(task_id) {
             *used += total;
         }
+
+        // Per-agent token tracking
+        if !agent_name.is_empty() {
+            let mut agent_map = self.agent_tokens.write().await;
+            *agent_map.entry(agent_name.to_string()).or_insert(0) += total;
+        }
+    }
+
+    /// Get per-agent token usage map.
+    pub async fn agent_token_usage(&self) -> HashMap<String, u64> {
+        self.agent_tokens.read().await.clone()
     }
 
     pub fn session_tokens_used(&self) -> u64 {

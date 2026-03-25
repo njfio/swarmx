@@ -1215,6 +1215,9 @@ async fn task_graph(
 
 async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>> {
     let store = state.store.lock().await;
+    // Get per-agent token usage from the gateway (tracks ALL LLM calls, not just task-owning agents)
+    let agent_tokens = state.gateway.agent_token_usage().await;
+
     let agents = state
         .registered_agents
         .iter()
@@ -1228,13 +1231,18 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>>
             let (total, completed) = match &metrics {
                 Some(m) if m.total_tasks > 0 => (m.total_tasks, m.tasks_completed),
                 _ => {
-                    // Count messages sent by this agent as a proxy for activity
                     let (msg_count, task_count) = store
                         .get_agent_message_activity(&name)
                         .unwrap_or((0, 0));
-                    (task_count, msg_count) // tasks touched, messages as "completed actions"
+                    (task_count, msg_count)
                 }
             };
+
+            // Tokens: prefer gateway per-agent tracking (covers ALL agents),
+            // fall back to task-based metrics (only covers task-owning execution agents)
+            let gateway_tokens = agent_tokens.get(&name).copied().unwrap_or(0);
+            let task_tokens = metrics.as_ref().map(|m| m.tokens_used).unwrap_or(0);
+            let tokens = if gateway_tokens > 0 { gateway_tokens } else { task_tokens };
 
             AgentJson {
                 agent_id: name,
@@ -1243,7 +1251,7 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>>
                 tasks_in_progress: metrics.as_ref().map(|m| m.tasks_in_progress).unwrap_or(0),
                 tasks_failed: metrics.as_ref().map(|m| m.tasks_failed).unwrap_or(0),
                 total_tasks: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.total_tasks).unwrap_or(total),
-                tokens_used: metrics.as_ref().map(|m| m.tokens_used).unwrap_or(0),
+                tokens_used: tokens,
                 avg_tokens_per_task: metrics.as_ref().map(|m| m.avg_tokens_per_task).unwrap_or(0),
                 success_rate: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.success_rate).unwrap_or(0.0),
             }
