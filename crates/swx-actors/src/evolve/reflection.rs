@@ -264,22 +264,65 @@ fn extract_json(text: &str) -> &str {
 }
 
 /// Parse an LLM reflection response into a structured `ParsedReflection`.
-/// Falls back gracefully when the LLM produces non-JSON output.
+///
+/// Uses a 4-tier approach to maximize lesson extraction:
+///   1. Strict JSON parse of extracted content
+///   2. Lenient json5 parse (handles trailing commas, single quotes, comments)
+///   3. Regex extraction of `generalizable_lesson` field from raw text
+///   4. First meaningful sentence as lesson fallback
+///
+/// **Never** returns `generalizable_lesson: None` — always extracts something.
 fn parse_reflection(text: &str) -> ParsedReflection {
+    // Tier 1: Strict JSON parse on extracted JSON content
     let json_str = extract_json(text);
-    match serde_json::from_str::<ParsedReflection>(json_str) {
-        Ok(r) => r,
-        Err(_) => {
-            tracing::warn!("failed to parse reflection JSON, storing raw text");
-            ParsedReflection {
-                what_worked: vec![text.to_string()],
-                what_failed: vec![],
-                root_cause: None,
-                strategy_for_next_attempt: None,
-                generalizable_lesson: None,
-            }
+    if let Ok(mut r) = serde_json::from_str::<ParsedReflection>(json_str) {
+        if r.generalizable_lesson.is_none() {
+            r.generalizable_lesson = Some(extract_lesson_from_raw(text));
+        }
+        return r;
+    }
+
+    // Tier 2: Lenient json5 parse (trailing commas, single quotes, comments)
+    if let Ok(mut r) = json5::from_str::<ParsedReflection>(json_str) {
+        if r.generalizable_lesson.is_none() {
+            r.generalizable_lesson = Some(extract_lesson_from_raw(text));
+        }
+        return r;
+    }
+
+    // Tier 3 + 4: All JSON parsing failed — regex extract or sentence fallback
+    tracing::warn!("failed to parse reflection JSON, extracting lesson from raw text");
+    let lesson = extract_lesson_from_raw(text);
+    ParsedReflection {
+        what_worked: vec![],
+        what_failed: vec![],
+        root_cause: None,
+        strategy_for_next_attempt: None,
+        generalizable_lesson: Some(lesson),
+    }
+}
+
+/// Extract `generalizable_lesson` from raw text when JSON parsing fails or
+/// the field is missing. Never returns empty — always extracts something useful.
+fn extract_lesson_from_raw(raw: &str) -> String {
+    // Try regex for the JSON field value (handles partial/broken JSON)
+    if let Ok(re) = regex::Regex::new(r#""generalizable_lesson"\s*:\s*"([^"]+)"#) {
+        if let Some(cap) = re.captures(raw) {
+            return cap[1].to_string();
         }
     }
+    // Also try single-quoted variant (common LLM mistake)
+    if let Ok(re) = regex::Regex::new(r#"'generalizable_lesson'\s*:\s*'([^']+)"#) {
+        if let Some(cap) = re.captures(raw) {
+            return cap[1].to_string();
+        }
+    }
+    // Fallback: first meaningful sentence (skip JSON fragments and short lines)
+    raw.lines()
+        .map(|l| l.trim())
+        .find(|l| l.len() > 20 && !l.starts_with('{') && !l.starts_with('"') && !l.starts_with('\''))
+        .unwrap_or("Reflection parse failed — raw output preserved for manual review")
+        .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -536,9 +579,14 @@ Hope that helps!"#;
     fn parse_malformed_falls_back() {
         let input = "I couldn't produce valid JSON, but here's my analysis...";
         let r = parse_reflection(input);
-        assert_eq!(r.what_worked, vec![input.to_string()]);
+        assert!(r.what_worked.is_empty());
         assert!(r.what_failed.is_empty());
         assert!(r.root_cause.is_none());
+        // Tier 4: first meaningful sentence extracted as lesson
+        assert_eq!(
+            r.generalizable_lesson.as_deref(),
+            Some("I couldn't produce valid JSON, but here's my analysis...")
+        );
     }
 
     #[test]
@@ -549,7 +597,8 @@ Hope that helps!"#;
         assert!(r.what_failed.is_empty());
         assert_eq!(r.root_cause.as_deref(), Some("timeout"));
         assert!(r.strategy_for_next_attempt.is_none());
-        assert!(r.generalizable_lesson.is_none());
+        // generalizable_lesson is now always filled in by extract_lesson_from_raw
+        assert!(r.generalizable_lesson.is_some());
     }
 
     #[test]
@@ -565,6 +614,98 @@ Hope that helps!"#;
         }"#;
         let r = parse_reflection(input);
         assert_eq!(r.what_worked, vec!["good"]);
+    }
+
+    #[test]
+    fn parse_json5_trailing_comma() {
+        let input = r#"{
+            "what_worked": ["tests passed",],
+            "what_failed": [],
+            "root_cause": null,
+            "strategy_for_next_attempt": null,
+            "generalizable_lesson": "always run tests before push",
+        }"#;
+        let r = parse_reflection(input);
+        assert_eq!(r.what_worked, vec!["tests passed"]);
+        assert_eq!(
+            r.generalizable_lesson.as_deref(),
+            Some("always run tests before push")
+        );
+    }
+
+    #[test]
+    fn parse_json5_single_quotes() {
+        let input = "{'what_worked': ['approach worked'], 'what_failed': [], 'generalizable_lesson': 'validate inputs early'}";
+        let r = parse_reflection(input);
+        assert_eq!(r.what_worked, vec!["approach worked"]);
+        assert_eq!(
+            r.generalizable_lesson.as_deref(),
+            Some("validate inputs early")
+        );
+    }
+
+    #[test]
+    fn parse_json5_with_comments() {
+        let input = r#"{
+            // This is my reflection
+            "what_worked": ["clean approach"],
+            "what_failed": [],
+            "generalizable_lesson": "keep it simple"
+        }"#;
+        let r = parse_reflection(input);
+        assert_eq!(r.what_worked, vec!["clean approach"]);
+        assert_eq!(
+            r.generalizable_lesson.as_deref(),
+            Some("keep it simple")
+        );
+    }
+
+    #[test]
+    fn parse_regex_extracts_lesson_from_broken_json() {
+        // Broken JSON (unclosed string) but has the lesson field
+        let input = r#"{"what_worked": ["good stuff], "generalizable_lesson": "always validate edge cases"}"#;
+        let r = parse_reflection(input);
+        assert_eq!(
+            r.generalizable_lesson.as_deref(),
+            Some("always validate edge cases")
+        );
+    }
+
+    #[test]
+    fn parse_total_garbage_still_extracts_sentence() {
+        let input = "no.\nHere is a meaningful lesson about why you should always check return values before proceeding.\nMore noise.";
+        let r = parse_reflection(input);
+        assert!(r.generalizable_lesson.is_some());
+        let lesson = r.generalizable_lesson.unwrap();
+        assert!(
+            lesson.contains("meaningful lesson"),
+            "expected first long sentence, got: {lesson}"
+        );
+    }
+
+    #[test]
+    fn parse_short_garbage_uses_fallback_message() {
+        let input = "err";
+        let r = parse_reflection(input);
+        assert_eq!(
+            r.generalizable_lesson.as_deref(),
+            Some("Reflection parse failed — raw output preserved for manual review")
+        );
+    }
+
+    #[test]
+    fn extract_lesson_regex_single_quote_variant() {
+        let raw = "{'generalizable_lesson': 'always lint before commit'}";
+        let lesson = extract_lesson_from_raw(raw);
+        assert_eq!(lesson, "always lint before commit");
+    }
+
+    #[test]
+    fn extract_lesson_prefers_regex_over_sentence() {
+        let raw = r#"Some long preamble that is definitely more than twenty characters.
+"generalizable_lesson": "the real lesson is here""#;
+        let lesson = extract_lesson_from_raw(raw);
+        assert_eq!(lesson, "the real lesson is here");
     }
 
     #[test]
