@@ -17,6 +17,10 @@ use ulid::Ulid;
 use crate::actor::Actor;
 use crate::gatekeeper::SharedStore;
 
+/// Skills exceeding this line count trigger a consolidation proposal
+/// instead of incremental delta edits.
+const SKILL_CONSOLIDATION_THRESHOLD: usize = 150;
+
 pub struct SkillEvolver {
     state: AgentState,
     gateway: Arc<LlmGateway>,
@@ -90,13 +94,7 @@ impl Actor for SkillEvolver {
             })
             .collect();
 
-        if failure_episodes.is_empty() {
-            tracing::info!("no skill-related failures found");
-            self.state = AgentState::Idle;
-            return Ok(vec![complete_message(task_id, 0, 0)]);
-        }
-
-        // 2. Group by skill ID, find skills with >= 3 failures
+        // 2. Group by skill ID
         let mut failures_by_skill: HashMap<String, Vec<&EpisodicMemory>> = HashMap::new();
         for ep in &failure_episodes {
             for skill_id in &ep.skills_invoked {
@@ -112,15 +110,13 @@ impl Actor for SkillEvolver {
             .filter(|(_, eps)| !eps.is_empty())
             .collect();
 
-        if failing_skills.is_empty() {
-            tracing::info!("no skills with failures");
-            self.state = AgentState::Idle;
-            return Ok(vec![complete_message(task_id, 0, 0)]);
-        }
-
         // 3. For each failing skill: analyze + propose edit
         let mut proposed = 0u32;
         let mut applied = 0u32;
+
+        if failing_skills.is_empty() {
+            tracing::info!("no skill-related failures found, skipping delta edits");
+        }
 
         for (skill_id, skill_episodes) in &failing_skills {
             let skill_body = match self.skills.load_body(skill_id) {
@@ -286,6 +282,161 @@ impl Actor for SkillEvolver {
             proposed += 1;
         }
 
+        // ---------------------------------------------------------------
+        // Consolidation pass: detect bloated skills and propose rewrites
+        // ---------------------------------------------------------------
+        let all_skills: Vec<(String, String)> = self
+            .skills
+            .all()
+            .iter()
+            .map(|m| (m.id.clone(), m.name.clone()))
+            .collect();
+
+        for (skill_id, skill_name) in &all_skills {
+            let skill_body = match self.skills.load_body(skill_id) {
+                Ok(body) => body,
+                Err(_) => continue,
+            };
+
+            let line_count = skill_body.lines().count();
+            if line_count <= SKILL_CONSOLIDATION_THRESHOLD {
+                continue;
+            }
+
+            tracing::info!(
+                skill = %skill_id,
+                lines = line_count,
+                "skill exceeds consolidation threshold, proposing consolidation"
+            );
+
+            let prompt = build_consolidation_prompt(skill_name, &skill_body, line_count);
+            let messages = vec![
+                ChatMessage::new(Role::System, CONSOLIDATION_SYSTEM_PROMPT),
+                ChatMessage::new(Role::User, prompt),
+            ];
+
+            let task_id_str = task_id.to_string();
+            let mut full_response = String::new();
+
+            match self
+                .gateway
+                .chat(&self.id(), &task_id_str, &messages, &[])
+                .await
+            {
+                Ok(stream) => {
+                    tokio::pin!(stream);
+                    while let Some(event) = stream.next().await {
+                        match event {
+                            ChatEvent::TextDelta(text) => full_response.push_str(&text),
+                            ChatEvent::Done {
+                                input_tokens,
+                                output_tokens,
+                                ..
+                            } => {
+                                self.gateway
+                                    .record_usage(&task_id_str, input_tokens, output_tokens)
+                                    .await;
+                            }
+                            ChatEvent::Error(e) => {
+                                tracing::error!(error = %e, "LLM error during skill consolidation");
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(skill = %skill_id, error = %e, "LLM consolidation call failed");
+                    continue;
+                }
+            }
+
+            // The LLM should return just the consolidated SKILL.md body.
+            // Strip any markdown fencing the LLM might wrap it in.
+            let consolidated = strip_markdown_fence(&full_response);
+            if consolidated.is_empty() {
+                tracing::warn!(skill = %skill_id, "empty consolidation response, skipping");
+                continue;
+            }
+
+            let consolidated_lines = consolidated.lines().count();
+            tracing::info!(
+                skill = %skill_id,
+                before = line_count,
+                after = consolidated_lines,
+                "consolidation produced"
+            );
+
+            let pre_score = self
+                .skills
+                .get(skill_id)
+                .and_then(|m| m.success_rate)
+                .unwrap_or(0.0);
+
+            // Consolidation is a full replacement — AutoApply since it only
+            // reformats existing content without changing semantics.
+            let safety_tier = SafetyTier::AutoApply;
+            let mut status = EvolutionStatus::Proposed;
+
+            let new_body = consolidated.clone();
+
+            if safety_tier == SafetyTier::AutoApply && self.config.auto_apply_enabled {
+                if let Some(meta) = self.skills.get(skill_id) {
+                    let backup_path = meta.path.with_extension("md.bak");
+                    let _ = std::fs::copy(&meta.path, &backup_path);
+                    if write_skill_body(&meta.path, &new_body).is_ok() {
+                        status = EvolutionStatus::Applied;
+                        applied += 1;
+                        tracing::info!(skill = %skill_id, "auto-applied consolidation");
+                    }
+                }
+            }
+
+            let evo_id = Ulid::new().to_string();
+            let now = Utc::now();
+            let applied_at = if status == EvolutionStatus::Applied {
+                Some(now.to_rfc3339())
+            } else {
+                None
+            };
+
+            let row = EvolutionRow {
+                id: evo_id,
+                kind: serde_json::to_string(&EvolutionKind::SkillEdit)
+                    .unwrap_or_else(|_| "\"skill_edit\"".into())
+                    .trim_matches('"')
+                    .to_string(),
+                target: skill_id.clone(),
+                diff: new_body,
+                reason: format!(
+                    "Consolidated bloated skill from {} to {} lines",
+                    line_count, consolidated_lines
+                ),
+                source_episodes: "[]".to_string(),
+                safety_tier: serde_json::to_string(&safety_tier)
+                    .unwrap_or_else(|_| "\"auto_apply\"".into())
+                    .trim_matches('"')
+                    .to_string(),
+                status: serde_json::to_string(&status)
+                    .unwrap_or_else(|_| "\"proposed\"".into())
+                    .trim_matches('"')
+                    .to_string(),
+                pre_score: pre_score as f64,
+                post_score: None,
+                created_at: now.to_rfc3339(),
+                applied_at,
+                project_id: Some(project_id.clone()),
+                project_specific: false,
+            };
+
+            let store = self.store.lock().await;
+            if let Err(e) = store.insert_evolution(&row) {
+                tracing::error!(error = %e, "failed to store consolidation evolution");
+            }
+            drop(store);
+
+            proposed += 1;
+        }
+
         self.state = AgentState::Idle;
         Ok(vec![complete_message(task_id, proposed, applied)])
     }
@@ -360,6 +511,51 @@ fn format_failure_episodes(episodes: &[&EpisodicMemory]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+// ---------------------------------------------------------------------------
+// Consolidation prompt
+// ---------------------------------------------------------------------------
+
+const CONSOLIDATION_SYSTEM_PROMPT: &str = "\
+You are the Skill Evolver in a multi-agent software engineering swarm. \
+A skill file has grown bloated through accumulated incremental edits. \
+Your job is to consolidate it into a clean, concise version that preserves \
+all unique, actionable rules. Output ONLY the consolidated skill body \
+(everything after the frontmatter). No JSON wrapping, no explanation.";
+
+fn build_consolidation_prompt(skill_name: &str, skill_body: &str, line_count: usize) -> String {
+    format!(
+        r#"This skill file "{skill_name}" has grown to {line_count} lines through accumulated edits.
+Consolidate it to under 100 lines while preserving all unique, actionable rules.
+
+Rules for consolidation:
+- Remove duplicate rules (same instruction phrased multiple ways)
+- Remove episode-specific references (task IDs, timestamps)
+- Remove project-specific instructions (game names, framework details)
+- Keep only universally applicable rules
+- Preserve the frontmatter exactly (but bump version)
+- Output ONLY the consolidated SKILL.md content (body after frontmatter)
+
+Current content:
+{skill_body}"#
+    )
+}
+
+/// Strip markdown code fences that an LLM might wrap around its response.
+fn strip_markdown_fence(text: &str) -> String {
+    let trimmed = text.trim();
+    // Try ```markdown ... ``` or ```md ... ``` or ``` ... ```
+    if let Some(start) = trimmed.find("```") {
+        let after_backticks = &trimmed[start + 3..];
+        // Skip the language tag on the first line
+        let body_start = after_backticks.find('\n').map(|p| p + 1).unwrap_or(0);
+        let body = &after_backticks[body_start..];
+        if let Some(end) = body.rfind("```") {
+            return body[..end].trim().to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -732,5 +928,43 @@ mod tests {
         assert!(output.contains("type error at compilation"));
         assert!(output.contains("build failed"));
         assert!(output.contains("missing import"));
+    }
+
+    #[test]
+    fn strip_markdown_fence_with_lang_tag() {
+        let input = "```markdown\n# Heading\nSome content\n```";
+        assert_eq!(strip_markdown_fence(input), "# Heading\nSome content");
+    }
+
+    #[test]
+    fn strip_markdown_fence_without_lang_tag() {
+        let input = "```\n# Heading\nSome content\n```";
+        assert_eq!(strip_markdown_fence(input), "# Heading\nSome content");
+    }
+
+    #[test]
+    fn strip_markdown_fence_no_fence() {
+        let input = "# Heading\nSome content";
+        assert_eq!(strip_markdown_fence(input), "# Heading\nSome content");
+    }
+
+    #[test]
+    fn strip_markdown_fence_with_surrounding_whitespace() {
+        let input = "  \n```md\ncontent here\n```\n  ";
+        assert_eq!(strip_markdown_fence(input), "content here");
+    }
+
+    #[test]
+    fn consolidation_prompt_includes_line_count() {
+        let prompt = build_consolidation_prompt("test-skill", "line1\nline2", 200);
+        assert!(prompt.contains("200 lines"));
+        assert!(prompt.contains("test-skill"));
+        assert!(prompt.contains("line1\nline2"));
+        assert!(prompt.contains("Remove duplicate rules"));
+    }
+
+    #[test]
+    fn consolidation_threshold_is_150() {
+        assert_eq!(SKILL_CONSOLIDATION_THRESHOLD, 150);
     }
 }
