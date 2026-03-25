@@ -1303,6 +1303,38 @@ impl AgentRunner {
             break;
         }
 
+        // Final output guardrail: if last_text is empty or looks like thinking
+        // (not structured output), make one more LLM call WITHOUT tools to force
+        // the agent to produce its deliverable as text. This prevents planning agents
+        // from spending all iterations reading files and never writing the spec.
+        let looks_like_output = last_text.contains("## ") || last_text.contains("# ")
+            || last_text.len() > 500;
+        if !looks_like_output && iterations > 2 {
+            info!("agent ended without structured output — forcing final text-only turn");
+            messages.push(ChatMessage::new(
+                Role::User,
+                "You have used all your tool iterations. NOW OUTPUT YOUR DELIVERABLE. Write the full document with the required markdown headers (## Acceptance Criteria, ## Approach, etc.) directly in your response. Do not call any tools. Write the complete output NOW.".to_string(),
+            ));
+            // Call LLM with NO tools to force pure text output
+            match self.gateway.chat(agent_id, task_id, &messages, &[]).await {
+                Ok(stream) => {
+                    let mut final_text = String::new();
+                    tokio::pin!(stream);
+                    while let Some(event) = stream.next().await {
+                        if let ChatEvent::TextDelta(text) = event {
+                            final_text.push_str(&text);
+                        }
+                    }
+                    if !final_text.is_empty() {
+                        last_text = final_text;
+                    }
+                }
+                Err(e) => {
+                    warn!(error = %e, "final text-only turn failed");
+                }
+            }
+        }
+
         if let Some(ref fanout) = self.stream_fanout {
             fanout.send(StreamEvent::RunComplete {
                 agent_id: agent_id.to_string(),
