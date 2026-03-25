@@ -1664,10 +1664,22 @@ impl Conductor {
                 false
             };
             if budget_exhausted {
-                let reason = format!("token budget exhausted, cannot retry: {}", gate3_output);
+                let reason = format!("token budget exhausted, checkpoint saved: {}", gate3_output);
                 warn!(task = %task.id, %reason);
+                if let Err(e) = task.transition(TaskState::BudgetExhausted {
+                    reason: reason.clone(),
+                }) {
+                    error!(task = %task.id, error = %e, "failed to transition task to BudgetExhausted");
+                    // Fall back to ArbiterHold if transition fails (e.g. unexpected source state)
+                    self.update_task_in_store(&task).await;
+                    self.escalate_to_arbiter_hold(task.id, &reason).await;
+                    return;
+                }
                 self.update_task_in_store(&task).await;
-                self.escalate_to_arbiter_hold(task.id, &reason).await;
+                self.emit_state_change(
+                    task.id, task.agent.clone(), "budget_exhausted",
+                    Some(reason),
+                ).await;
                 return;
             }
 
@@ -5129,7 +5141,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn budget_exhaustion_escalates_immediately() {
+    async fn budget_exhaustion_transitions_to_budget_exhausted() {
         use std::time::Duration;
 
         let (conductor_handle, conductor_tx, _event_rx, store) =
@@ -5140,7 +5152,7 @@ mod tests {
 
         // Send a handoff with budget-exhaustion summary and NO artifacts.
         // Gate 3 will fail (no artifacts), and the budget-exhaustion bail
-        // should escalate directly to ArbiterHold without entering the amend cycle.
+        // should transition directly to BudgetExhausted without entering the amend cycle.
         let handoff_msg = Message::new(
             AgentId::Backend,
             AgentId::Conductor,
@@ -5160,14 +5172,14 @@ mod tests {
         );
         conductor_tx.send(handoff_msg).await.unwrap();
 
-        // Poll for ArbiterHold — should reach it WITHOUT passing through Amending
+        // Poll for BudgetExhausted — should reach it WITHOUT passing through Amending
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut reached_hold = false;
+        let mut reached_budget_exhausted = false;
         while std::time::Instant::now() < deadline {
             let s = store.lock().await;
             if let Ok(t) = s.get_task(&task_id) {
-                if matches!(t.state, TaskState::ArbiterHold { .. }) {
-                    reached_hold = true;
+                if matches!(t.state, TaskState::BudgetExhausted { .. }) {
+                    reached_budget_exhausted = true;
                     break;
                 }
             }
@@ -5175,7 +5187,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        assert!(reached_hold, "expected budget-exhausted task to reach ArbiterHold immediately");
+        assert!(reached_budget_exhausted, "expected budget-exhausted task to reach BudgetExhausted state immediately");
 
         drop(conductor_tx);
         let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;

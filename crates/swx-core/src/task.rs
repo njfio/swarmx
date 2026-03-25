@@ -32,6 +32,7 @@ pub enum TaskState {
     Blocked { reason: String },
     Escalated { reason: String },
     ArbiterHold { reason: String },
+    BudgetExhausted { reason: String },
     Cancelled,
     Amending { attempt: u8 },
     Reverting,
@@ -49,6 +50,7 @@ impl TaskState {
                 Blocked { reason: String::new() },
                 Escalated { reason: String::new() },
                 ArbiterHold { reason: String::new() },
+                BudgetExhausted { reason: String::new() },
                 Cancelled,
             ],
             InReview => vec![
@@ -63,6 +65,7 @@ impl TaskState {
             Blocked { .. } => vec![Assigned, InProgress, Cancelled],
             Escalated { .. } => vec![Assigned, Cancelled],
             ArbiterHold { .. } => vec![Assigned, InProgress, Amending { attempt: 0 }, Cancelled],
+            BudgetExhausted { .. } => vec![Assigned, InProgress, Cancelled],
             Reverting => vec![Amending { attempt: 0 }, Cancelled],
             Closed | Cancelled => vec![],
         }
@@ -256,5 +259,44 @@ mod tests {
     fn approved_to_amending() {
         let state = TaskState::Approved;
         assert!(state.can_transition_to(&TaskState::Amending { attempt: 1 }));
+    }
+
+    #[test]
+    fn in_progress_to_budget_exhausted() {
+        let state = TaskState::InProgress;
+        assert!(state.can_transition_to(&TaskState::BudgetExhausted {
+            reason: "budget hit".into()
+        }));
+    }
+
+    #[test]
+    fn budget_exhausted_to_assigned() {
+        let state = TaskState::BudgetExhausted { reason: "budget hit".into() };
+        assert!(state.can_transition_to(&TaskState::Assigned));
+    }
+
+    #[test]
+    fn budget_exhausted_to_in_progress() {
+        let state = TaskState::BudgetExhausted { reason: "budget hit".into() };
+        assert!(state.can_transition_to(&TaskState::InProgress));
+    }
+
+    #[test]
+    fn budget_exhausted_to_cancelled() {
+        let state = TaskState::BudgetExhausted { reason: "budget hit".into() };
+        assert!(state.can_transition_to(&TaskState::Cancelled));
+    }
+
+    #[test]
+    fn budget_exhausted_is_not_terminal() {
+        assert!(!TaskState::BudgetExhausted { reason: "test".into() }.is_terminal());
+    }
+
+    #[test]
+    fn budget_exhausted_serde_roundtrip() {
+        let state = TaskState::BudgetExhausted { reason: "token budget exhausted (500000/500000)".into() };
+        let json = serde_json::to_string(&state).unwrap();
+        let parsed: TaskState = serde_json::from_str(&json).unwrap();
+        assert_eq!(state, parsed);
     }
 }

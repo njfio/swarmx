@@ -19,6 +19,7 @@ pub mod runner;
 pub mod query_peer;
 pub mod activate_skill;
 pub mod semantic_search;
+pub mod complete_review;
 
 /// Directories that should always be skipped when listing or searching files.
 /// These are large generated/vendored dirs that blow up LLM context.
@@ -121,7 +122,7 @@ pub fn compress_tool_result(tool_name: &str, mut result: ToolResult) -> ToolResu
         }
         // These tools produce bounded/small output — no compression
         "read_file" | "write_file" | "edit_file" | "git_status"
-        | "git_commit" | "activate_skill" => "passthrough",
+        | "git_commit" | "activate_skill" | "complete_review" => "passthrough",
         // Generic fallback for query_peer, unknown tools
         _ => {
             result.content = truncate_generic(result.content);
@@ -373,7 +374,11 @@ pub fn build_planning_tools(
 }
 
 /// Create a ToolRegistry with read-only tools for assurance agents (Reviewer, Security, Perf, Docs).
-/// Same as planning tools: read_file, list_files, search_files, plus optional activate_skill.
+/// Includes: read_file, list_files, search_files, semantic_search, complete_review,
+/// plus optional activate_skill.
+///
+/// The `complete_review` tool is a termination signal — when called, the AgentRunner
+/// stops the loop and returns the structured verdict as the final summary.
 pub fn build_assurance_tools(
     sandbox: Arc<sandbox::Sandbox>,
     skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
@@ -385,6 +390,7 @@ pub fn build_assurance_tools(
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
     registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
+    registry.register(Arc::new(complete_review::CompleteReviewTool::new()));
     if let Some(sr) = skill_registry {
         registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
     }
@@ -392,6 +398,7 @@ pub fn build_assurance_tools(
 }
 
 /// Create a ToolRegistry with read-only tools plus run_command for the TesterAgent.
+/// Also includes `complete_review` for structured verdict delivery.
 pub fn build_tester_tools(
     sandbox: Arc<sandbox::Sandbox>,
     skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
@@ -404,6 +411,7 @@ pub fn build_tester_tools(
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(command::RunCommandTool::new(sandbox)));
     registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
+    registry.register(Arc::new(complete_review::CompleteReviewTool::new()));
     if let Some(sr) = skill_registry {
         registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
     }
@@ -561,6 +569,49 @@ mod tests {
         assert!(!names.contains(&"git_status"));
         assert!(!names.contains(&"git_diff"));
         assert!(!names.contains(&"git_commit"));
+    }
+
+    #[test]
+    fn build_assurance_tools_registers_read_only_plus_complete_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Arc::new(sandbox::Sandbox::new(dir.path().to_path_buf()));
+        let (registry, _) = build_assurance_tools(sandbox, None, None);
+        let defs = registry.definitions();
+        // read_file, list_files, search_files, semantic_search, complete_review = 5
+        assert_eq!(defs.len(), 5);
+        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"read_file"));
+        assert!(names.contains(&"list_files"));
+        assert!(names.contains(&"search_files"));
+        assert!(names.contains(&"semantic_search"));
+        assert!(names.contains(&"complete_review"));
+        // Must NOT contain write tools
+        assert!(!names.contains(&"write_file"));
+        assert!(!names.contains(&"edit_file"));
+        assert!(!names.contains(&"run_command"));
+        assert!(!names.contains(&"git_status"));
+        assert!(!names.contains(&"git_diff"));
+        assert!(!names.contains(&"git_commit"));
+    }
+
+    #[test]
+    fn build_tester_tools_registers_run_command_plus_complete_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = Arc::new(sandbox::Sandbox::new(dir.path().to_path_buf()));
+        let (registry, _) = build_tester_tools(sandbox, None, None);
+        let defs = registry.definitions();
+        // read_file, list_files, search_files, run_command, semantic_search, complete_review = 6
+        assert_eq!(defs.len(), 6);
+        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"read_file"));
+        assert!(names.contains(&"list_files"));
+        assert!(names.contains(&"search_files"));
+        assert!(names.contains(&"run_command"));
+        assert!(names.contains(&"semantic_search"));
+        assert!(names.contains(&"complete_review"));
+        // Must NOT contain write tools
+        assert!(!names.contains(&"write_file"));
+        assert!(!names.contains(&"edit_file"));
     }
 
     #[test]

@@ -44,6 +44,51 @@ const STALE_READ_FILE_MAX: usize = 800;
 const TOOL_RESULT_FRESHNESS_WINDOW: usize = 8;
 /// Maximum number of files to keep in the per-task file content cache.
 const FILE_CACHE_MAX_ENTRIES: usize = 50;
+/// Budget ratio threshold at which to warn the agent about approaching budget limit.
+const BUDGET_WARN_THRESHOLD: f64 = 0.80;
+/// Budget ratio threshold at which to save checkpoint and stop execution.
+const BUDGET_CHECKPOINT_THRESHOLD: f64 = 0.95;
+
+/// Checkpoint saved when an agent's token budget is nearly exhausted.
+/// Written to `~/.swx/checkpoints/{task_id}.json` so work can be resumed later.
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct AgentCheckpoint {
+    pub task_id: String,
+    pub agent_id: String,
+    pub iteration: u32,
+    pub conversation_summary: String,
+    pub files_written: Vec<String>,
+    pub timestamp: String,
+}
+
+/// Persist a checkpoint to `~/.swx/checkpoints/{task_id}.json`.
+fn save_checkpoint(checkpoint: &AgentCheckpoint) {
+    let home = match std::env::var("HOME") {
+        Ok(h) => PathBuf::from(h),
+        Err(_) => {
+            warn!("HOME not set, cannot save checkpoint");
+            return;
+        }
+    };
+    let dir = home.join(".swx").join("checkpoints");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        warn!(error = %e, "failed to create checkpoint directory");
+        return;
+    }
+    let path = dir.join(format!("{}.json", checkpoint.task_id));
+    match serde_json::to_string_pretty(checkpoint) {
+        Ok(json) => {
+            if let Err(e) = std::fs::write(&path, json) {
+                warn!(error = %e, path = %path.display(), "failed to write checkpoint");
+            } else {
+                info!(path = %path.display(), "checkpoint saved");
+            }
+        }
+        Err(e) => {
+            warn!(error = %e, "failed to serialize checkpoint");
+        }
+    }
+}
 
 /// Cached file metadata and content for deduplication of repeated reads.
 struct CachedFile {
@@ -736,9 +781,74 @@ impl AgentRunner {
         let mut build_checks = 0u32;
         let mut tools_used_set = std::collections::HashSet::new();
         let model_name = self.gateway.model_for_agent(agent_id).await;
+        let mut warned_budget = false;
 
         loop {
             iterations += 1;
+
+            // Budget checkpoint: check how much of the task budget has been consumed.
+            // At 80%, warn the agent. At 95%, save a checkpoint and stop gracefully.
+            if let Some((budget, used)) = self.gateway.get_task_budget_usage(task_id).await {
+                if budget > 0 {
+                    let budget_ratio = used as f64 / budget as f64;
+                    if budget_ratio > BUDGET_CHECKPOINT_THRESHOLD {
+                        let checkpoint = AgentCheckpoint {
+                            task_id: task_id.to_string(),
+                            agent_id: agent_id.to_string(),
+                            iteration: iterations,
+                            conversation_summary: if last_text.is_empty() {
+                                "(no output yet)".to_string()
+                            } else {
+                                last_text.clone()
+                            },
+                            files_written: artifacts.iter().map(|a: &Artifact| a.path.display().to_string()).collect(),
+                            timestamp: chrono::Utc::now().to_rfc3339(),
+                        };
+                        save_checkpoint(&checkpoint);
+                        info!(
+                            task = %task_id,
+                            budget_pct = (budget_ratio * 100.0) as u32,
+                            "checkpoint saved at {}% budget — stopping execution",
+                            (budget_ratio * 100.0) as u32,
+                        );
+                        // Return with a summary indicating budget exhaustion so the
+                        // conductor can transition to BudgetExhausted instead of ArbiterHold.
+                        let summary = if last_text.is_empty() {
+                            format!("Agent stopped: task token budget exhausted ({}/{})", used, budget)
+                        } else {
+                            last_text.clone()
+                        };
+                        let skills_invoked: Vec<String> = skills_tracker.lock()
+                            .map(|mut t| std::mem::take(&mut *t))
+                            .unwrap_or_default();
+                        return AgentRunResult {
+                            summary,
+                            artifacts,
+                            iterations,
+                            total_input_tokens: total_input,
+                            total_output_tokens: total_output,
+                            tools_used: tools_used_set.into_iter().collect(),
+                            skills_invoked,
+                        };
+                    } else if budget_ratio > BUDGET_WARN_THRESHOLD && !warned_budget {
+                        warned_budget = true;
+                        warn!(
+                            task = %task_id,
+                            budget_pct = (budget_ratio * 100.0) as u32,
+                            "token budget at {}%",
+                            (budget_ratio * 100.0) as u32,
+                        );
+                        messages.push(ChatMessage::new(
+                            Role::User,
+                            format!(
+                                "WARNING: You have used {}% of your token budget ({}/{}). \
+                                Prioritize completing the most critical remaining work.",
+                                (budget_ratio * 100.0) as u32, used, budget,
+                            ),
+                        ));
+                    }
+                }
+            }
 
             // Summarize middle context if conversation is long, then trim
             if iterations > 1 {
@@ -1044,6 +1154,17 @@ impl AgentRunner {
                     tool_results.push(result);
                 }
 
+                // Termination tool: if complete_review was called and succeeded,
+                // capture its output as the final summary and stop the loop.
+                // This follows the AutoGen FunctionCallTermination pattern.
+                let termination_result = turn_tool_calls.iter()
+                    .zip(tool_results.iter())
+                    .find(|(tc, tr)| {
+                        tc.name == super::complete_review::COMPLETE_REVIEW_TOOL_NAME
+                            && !tr.is_error
+                    })
+                    .map(|(_, tr)| tr.content.clone());
+
                 // Check for write/edit tools before turn_tool_calls is moved
                 let had_writes = turn_tool_calls.iter().any(|tc| {
                     tc.name == "write_file" || tc.name == "edit_file"
@@ -1063,6 +1184,16 @@ impl AgentRunner {
                     tool_calls: vec![],
                     tool_results,
                 });
+
+                // Termination tool: complete_review was called successfully — stop the loop.
+                if let Some(review_output) = termination_result {
+                    info!(
+                        iterations,
+                        "complete_review tool called — terminating agent loop"
+                    );
+                    last_text = review_output;
+                    break;
+                }
 
                 // Compress stale tool results and deduplicate file reads to reduce
                 // context size. This runs after every tool-use iteration but only
@@ -2080,5 +2211,45 @@ mod tests {
         assert_eq!(result.iterations, 3);
         // The cache should have been used on the second read
         assert_eq!(runner.file_cache.len(), 1);
+    }
+
+    #[test]
+    fn checkpoint_serde_roundtrip() {
+        let checkpoint = AgentCheckpoint {
+            task_id: "task-123".into(),
+            agent_id: "backend".into(),
+            iteration: 5,
+            conversation_summary: "Implemented the feature, needs tests.".into(),
+            files_written: vec!["src/main.rs".into(), "src/lib.rs".into()],
+            timestamp: "2026-03-25T00:00:00Z".into(),
+        };
+        let json = serde_json::to_string_pretty(&checkpoint).unwrap();
+        let parsed: AgentCheckpoint = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.task_id, "task-123");
+        assert_eq!(parsed.agent_id, "backend");
+        assert_eq!(parsed.iteration, 5);
+        assert_eq!(parsed.files_written.len(), 2);
+    }
+
+    #[test]
+    fn save_checkpoint_creates_file() {
+        let dir = tempdir().unwrap();
+        // Override HOME for this test
+        std::env::set_var("HOME", dir.path());
+        let checkpoint = AgentCheckpoint {
+            task_id: "test-save-123".into(),
+            agent_id: "backend".into(),
+            iteration: 3,
+            conversation_summary: "partial work".into(),
+            files_written: vec!["src/foo.rs".into()],
+            timestamp: "2026-03-25T12:00:00Z".into(),
+        };
+        save_checkpoint(&checkpoint);
+        let path = dir.path().join(".swx/checkpoints/test-save-123.json");
+        assert!(path.exists(), "checkpoint file should exist at {:?}", path);
+        let content = std::fs::read_to_string(&path).unwrap();
+        let loaded: AgentCheckpoint = serde_json::from_str(&content).unwrap();
+        assert_eq!(loaded.task_id, "test-save-123");
+        assert_eq!(loaded.files_written, vec!["src/foo.rs"]);
     }
 }

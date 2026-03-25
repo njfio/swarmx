@@ -1,8 +1,7 @@
 use std::sync::Arc;
 use swx_memory::skills::SkillRegistry;
 use swx_core::agent::{AgentId, AgentState};
-use swx_core::artifact::CodeLocation;
-use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
+use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::provider::{ChatMessage, Role};
 use tracing::{info, warn};
@@ -43,19 +42,6 @@ impl DocsAgent {
     }
 }
 
-fn parse_severity(text: &str) -> Severity {
-    let lower = text.to_lowercase();
-    if lower.contains("blocker") {
-        Severity::Blocker
-    } else if lower.contains("major") {
-        Severity::Major
-    } else if lower.contains("minor") {
-        Severity::Minor
-    } else {
-        Severity::Suggestion
-    }
-}
-
 #[async_trait::async_trait]
 impl Actor for DocsAgent {
     fn id(&self) -> AgentId {
@@ -84,9 +70,26 @@ impl Actor for DocsAgent {
             .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
             .unwrap_or_default();
 
-        let system_prompt = "You are a documentation review agent with access to read-only tools (read_file, list_files, search_files). Given a task description and implementation summary, check documentation completeness.\n\nIMPORTANT: Use your tools to read the actual source code and verify doc comments exist. Do NOT just review the summary.\n\nCheck for:\n1. Are public APIs documented with doc comments?\n2. Are complex algorithms or non-obvious logic explained?\n3. Are configuration options documented?\n4. Do new features have corresponding user-facing documentation?\n\nWhen done, respond with either:\n- 'APPROVED: [brief assessment]' if documentation is adequate\n- 'ISSUES: [severity: blocker|major|minor] [description]' if there are gaps\n\nSCOPE: You are reviewing ONE sub-task, not the whole project. Only evaluate what the task description asks for.
+        let system_prompt = "You are a documentation review agent with access to read-only tools (read_file, list_files, search_files) and a completion tool (complete_review). Given a task description and implementation summary, check documentation completeness.
 
-IMPORTANT: Use list_files to check if source files exist. If the workspace is COMPLETELY empty (zero files), respond with 'ISSUES: [severity: blocker] Workspace is completely empty.' But if files DO exist, proceed with your normal review of the actual code — a partial implementation is not an empty workspace.";
+WORKFLOW:
+1. Use list_files to check if source files exist. If the workspace is COMPLETELY empty, call complete_review with verdict 'request_changes' and a blocker finding.
+2. Use read_file to READ the actual source code and verify doc comments exist. Do NOT just review the summary.
+3. Cite specific file:line references in your findings.
+
+Check for:
+1. Are public APIs documented with doc comments?
+2. Are complex algorithms or non-obvious logic explained?
+3. Are configuration options documented?
+4. Do new features have corresponding user-facing documentation?
+
+SCOPE: You are reviewing ONE sub-task, not the whole project. Only evaluate what the task description asks for.
+
+When done, you MUST call the complete_review tool with your structured verdict:
+- verdict: 'approved' if documentation is adequate
+- verdict: 'request_changes' if there are gaps, with findings array
+
+IMPORTANT: Always finish by calling complete_review. Do not just respond with text.";
         let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
 
         let task_id_str = task_id.to_string();
@@ -112,46 +115,13 @@ IMPORTANT: Use list_files to check if source files exist. If the workspace is CO
 
         self.state = AgentState::Handoff;
 
-        let trimmed = full_response.trim();
-        let upper = trimmed.to_uppercase();
-        let response_msg = if upper.contains("ISSUES") || upper.contains("REJECTED") || upper.contains("FAIL") {
-            let severity = parse_severity(trimmed);
-            let issue_text = trimmed
-                .strip_prefix("ISSUES:")
-                .unwrap_or(trimmed)
-                .trim()
-                .to_string();
-            Message::new(
-                self.id(),
-                AgentId::Conductor,
-                MessageKind::Feedback,
-                task_id,
-                MessagePayload::Feedback(Feedback {
-                    severity,
-                    location: CodeLocation {
-                        file: "unknown".into(),
-                        line: None,
-                        column: None,
-                        function: None,
-                        symbol: None,
-                    },
-                    description: issue_text,
-                    evidence: handoff_summary.clone(),
-                    recommendation: "Address the identified documentation gaps".into(),
-                }),
-            )
-        } else {
-            Message::new(
-                self.id(),
-                AgentId::Conductor,
-                MessageKind::Status,
-                task_id,
-                MessagePayload::Status {
-                    state: "review_approved".into(),
-                    detail: Some(trimmed.to_string()),
-                },
-            )
-        };
+        let response_msg = crate::agents::reviewer::parse_review_response(
+            &full_response,
+            self.id(),
+            task_id,
+            &handoff_summary,
+            "Address the identified documentation gaps",
+        );
 
         self.state = AgentState::Idle;
         Ok(vec![response_msg])

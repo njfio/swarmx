@@ -1,8 +1,7 @@
 use std::sync::Arc;
 use swx_memory::skills::SkillRegistry;
 use swx_core::agent::{AgentId, AgentState};
-use swx_core::artifact::CodeLocation;
-use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
+use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::provider::{ChatMessage, Role};
 use tracing::{info, warn};
@@ -43,19 +42,6 @@ impl TesterAgent {
     }
 }
 
-fn parse_severity(text: &str) -> Severity {
-    let lower = text.to_lowercase();
-    if lower.contains("blocker") {
-        Severity::Blocker
-    } else if lower.contains("major") {
-        Severity::Major
-    } else if lower.contains("minor") {
-        Severity::Minor
-    } else {
-        Severity::Suggestion
-    }
-}
-
 #[async_trait::async_trait]
 impl Actor for TesterAgent {
     fn id(&self) -> AgentId {
@@ -84,9 +70,31 @@ impl Actor for TesterAgent {
             .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
             .unwrap_or_default();
 
-        let system_prompt = "You are a test evaluation agent with access to tools: read_file, list_files, search_files, run_command, and activate_skill. Given a task description and implementation summary, evaluate the test coverage and quality.\n\nIMPORTANT: Use your tools to:\n1. FIRST: Run the build/typecheck command (e.g., `npm run typecheck`, `npm run build`, `cargo build`) to verify the code COMPILES. If it doesn't compile, that's a blocker.\n2. Run the test suite (e.g., `cargo test`, `npm test`) to verify tests pass\n3. Read the actual test files to verify they exist and are meaningful\n4. For web projects: if Playwright is installed (`npx playwright --version`), run `npx playwright test` to verify the app loads in a browser\n5. Use `activate_skill` with 'playwright-browser-automation' for browser testing guidance\n\nCheck for:\n1. Does the code compile without errors? (BLOCKER if not)\n2. Are there tests for the main functionality described in the task?\n3. Are edge cases covered (error handling, boundary conditions, empty inputs)?\n4. For web apps: does the app start and render without console errors?\n\nWhen you are done, respond with either:\n- 'APPROVED: [brief assessment]' if testing is adequate\n- 'ISSUES: [severity: blocker|major|minor] [description]' if there are problems\n\nSCOPE: You are reviewing ONE sub-task, not the whole project. Only evaluate what the task description asks for.
+        let system_prompt = "You are a test evaluation agent with access to tools: read_file, list_files, search_files, run_command, activate_skill, and complete_review. Given a task description and implementation summary, evaluate the test coverage and quality.
 
-IMPORTANT: Use list_files to check if source files exist. If the workspace is COMPLETELY empty (zero files), respond with 'ISSUES: [severity: blocker] Workspace is completely empty.' But if files DO exist, proceed with your normal review of the actual code — a partial implementation is not an empty workspace.";
+WORKFLOW:
+1. Use list_files to check if source files exist. If the workspace is COMPLETELY empty, call complete_review with verdict 'request_changes' and a blocker finding.
+2. Run the build/typecheck command (e.g., `cargo build`, `npm run build`) to verify the code COMPILES. If it doesn't compile, that's a blocker.
+3. Run the test suite (e.g., `cargo test`, `npm test`) to verify tests pass.
+4. Read the actual test files to verify they exist and are meaningful.
+5. For web projects: if Playwright is installed, run `npx playwright test`.
+6. Use `activate_skill` with 'playwright-browser-automation' for browser testing guidance.
+
+Check for:
+1. Does the code compile without errors? (BLOCKER if not)
+2. Are there tests for the main functionality described in the task?
+3. Are edge cases covered (error handling, boundary conditions, empty inputs)?
+4. For web apps: does the app start and render without console errors?
+
+Cite specific file:line references in your findings.
+
+SCOPE: You are reviewing ONE sub-task, not the whole project. Only evaluate what the task description asks for.
+
+When done, you MUST call the complete_review tool with your structured verdict:
+- verdict: 'approved' if testing is adequate
+- verdict: 'request_changes' if there are problems, with findings array
+
+IMPORTANT: Always finish by calling complete_review. Do not just respond with text.";
         let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
 
         let task_id_str = task_id.to_string();
@@ -112,46 +120,13 @@ IMPORTANT: Use list_files to check if source files exist. If the workspace is CO
 
         self.state = AgentState::Handoff;
 
-        let trimmed = full_response.trim();
-        let upper = trimmed.to_uppercase();
-        let response_msg = if upper.contains("ISSUES") || upper.contains("REJECTED") || upper.contains("FAIL") {
-            let severity = parse_severity(trimmed);
-            let issue_text = trimmed
-                .strip_prefix("ISSUES:")
-                .unwrap_or(trimmed)
-                .trim()
-                .to_string();
-            Message::new(
-                self.id(),
-                AgentId::Conductor,
-                MessageKind::Feedback,
-                task_id,
-                MessagePayload::Feedback(Feedback {
-                    severity,
-                    location: CodeLocation {
-                        file: "unknown".into(),
-                        line: None,
-                        column: None,
-                        function: None,
-                        symbol: None,
-                    },
-                    description: issue_text,
-                    evidence: handoff_summary.clone(),
-                    recommendation: "Address the identified testing gaps".into(),
-                }),
-            )
-        } else {
-            Message::new(
-                self.id(),
-                AgentId::Conductor,
-                MessageKind::Status,
-                task_id,
-                MessagePayload::Status {
-                    state: "review_approved".into(),
-                    detail: Some(trimmed.to_string()),
-                },
-            )
-        };
+        let response_msg = crate::agents::reviewer::parse_review_response(
+            &full_response,
+            self.id(),
+            task_id,
+            &handoff_summary,
+            "Address the identified testing gaps",
+        );
 
         self.state = AgentState::Idle;
         Ok(vec![response_msg])
@@ -162,6 +137,7 @@ IMPORTANT: Use list_files to check if source files exist. If the workspace is CO
 mod tests {
     use super::*;
     use swx_core::id::TaskId;
+    use swx_core::message::Severity;
     use swx_llm::mock::{MockProvider, MockResponse};
 
     fn mock_gateway_with_response(text: &str) -> Arc<LlmGateway> {

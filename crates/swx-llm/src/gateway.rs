@@ -284,6 +284,12 @@ impl LlmGateway {
         self.session_cost_microcents() as f64 / MICROCENTS_PER_DOLLAR as f64
     }
 
+    /// Return (budget, used) for a task, or None if no budget is set.
+    pub async fn get_task_budget_usage(&self, task_id: &str) -> Option<(u64, u64)> {
+        let budgets = self.task_budgets.read().await;
+        budgets.get(task_id).copied()
+    }
+
     /// Reset session token counter (e.g. after extending the budget).
     pub fn reset_session_tokens(&self) {
         self.session_tokens.store(0, Ordering::Relaxed);

@@ -182,6 +182,7 @@ fn state_label(state: &TaskState) -> String {
         TaskState::Blocked { .. } => "blocked".into(),
         TaskState::Escalated { .. } => "escalated".into(),
         TaskState::ArbiterHold { .. } => "arbiter_hold".into(),
+        TaskState::BudgetExhausted { .. } => "budget_exhausted".into(),
         TaskState::Cancelled => "cancelled".into(),
         TaskState::Amending { attempt } => format!("amending_{}", attempt),
         TaskState::Reverting => "reverting".into(),
@@ -191,6 +192,7 @@ fn state_label(state: &TaskState) -> String {
 fn state_reason(state: &TaskState) -> Option<String> {
     match state {
         TaskState::ArbiterHold { reason } => Some(reason.clone()),
+        TaskState::BudgetExhausted { reason } => Some(reason.clone()),
         TaskState::Blocked { reason } => Some(reason.clone()),
         TaskState::Escalated { reason } => Some(reason.clone()),
         _ => None,

@@ -80,6 +80,7 @@ pub fn recover_tasks(store: &Arc<Mutex<Store>>) -> (RecoveryReport, Vec<Message>
         // Tasks in hold/blocked states: log but don't re-dispatch
         match &task.state {
             TaskState::ArbiterHold { .. }
+            | TaskState::BudgetExhausted { .. }
             | TaskState::Blocked { .. }
             | TaskState::Escalated { .. } => {
                 info!(
