@@ -409,7 +409,7 @@ impl Conductor {
     /// Load evolved scaffold prompts for an agent from `.swx/scaffolds/`.
     /// Checks for both `@agent_name` and `base_prompt` files.
     /// Also injects active library principles (cached, refreshed when invalidated).
-    fn load_scaffold_context(&mut self, agent: AgentId) -> String {
+    fn load_scaffold_context(&mut self, agent: &AgentId) -> String {
         let mut parts = Vec::new();
 
         // Load active principles from library (cached, refreshed when invalidated)
@@ -472,8 +472,8 @@ impl Conductor {
     }
 
     pub fn register_agent(&mut self, handle: ActorHandle) {
-        let id = handle.id;
-        let pool = self.agents.entry(id).or_insert_with(Vec::new);
+        let id = handle.id.clone();
+        let pool = self.agents.entry(id.clone()).or_insert_with(Vec::new);
         let instance = pool.len();
         pool.push(handle);
         if instance > 0 {
@@ -525,7 +525,7 @@ impl Conductor {
             .filter(|id| matches!(id.pool(),
                 swx_core::agent::AgentPool::Execution | swx_core::agent::AgentPool::Specialist
             ))
-            .copied()
+            .cloned()
             .collect()
     }
 
@@ -777,14 +777,14 @@ impl Conductor {
                 }
 
                 // Inject evolved scaffold context for the target agent
-                let scaffold_ctx = self.load_scaffold_context(target);
+                let scaffold_ctx = self.load_scaffold_context(&target);
                 let description = if scaffold_ctx.is_empty() {
                     description
                 } else {
                     format!("{}{}", description, scaffold_ctx)
                 };
 
-                self.emit_state_change(task_id, Some(target), "in_progress",
+                self.emit_state_change(task_id, Some(target.clone()), "in_progress",
                     Some(format!("routed to {}", target))).await;
 
                 let routed_msg = Message::new(
@@ -826,20 +826,20 @@ impl Conductor {
                 0
             } else {
                 // Sticky routing: reuse previous instance for this task
-                if let Some(&(agent, idx)) = self.task_affinity.get(&msg.task_ref) {
-                    if agent == msg.to && idx < pool_len {
-                        idx
+                if let Some((agent, idx)) = self.task_affinity.get(&msg.task_ref) {
+                    if *agent == msg.to && *idx < pool_len {
+                        *idx
                     } else {
                         // Agent type changed — pick new instance
-                        pick_pool_instance(&mut self.agent_rr, msg.to, handles)
+                        pick_pool_instance(&mut self.agent_rr, msg.to.clone(), handles)
                     }
                 } else {
-                    pick_pool_instance(&mut self.agent_rr, msg.to, handles)
+                    pick_pool_instance(&mut self.agent_rr, msg.to.clone(), handles)
                 }
             };
 
             // Record affinity
-            self.task_affinity.insert(msg.task_ref, (msg.to, selected));
+            self.task_affinity.insert(msg.task_ref, (msg.to.clone(), selected));
 
             match handles[selected].try_send(msg.clone()) {
                 Ok(()) => {}
@@ -1119,7 +1119,7 @@ impl Conductor {
             {
                 let s = store.lock().await;
                 if let Ok(mut task) = s.get_task(&task_id) {
-                    task.agent = Some(target);
+                    task.agent = Some(target.clone());
                     if matches!(task.state, TaskState::Created) {
                         let _ = task.transition(TaskState::Assigned);
                         let _ = task.transition(TaskState::InProgress);
@@ -1247,13 +1247,13 @@ impl Conductor {
             return;
         }
 
-        let target = msg.to;
+        let target = msg.to.clone();
         let target_name = format!("{}", target).to_lowercase();
         let task_id = msg.task_ref;
 
         // Build answer from stored context: look for sibling sub-tasks assigned to the
         // target agent and collect their handoff summaries and descriptions.
-        let answer = self.synthesize_query_answer(task_id, target).await;
+        let answer = self.synthesize_query_answer(task_id, &target).await;
 
         // Resolve the pending oneshot if available (the querying agent's QueryPeerTool
         // registered a oneshot keyed by (task_id, target_agent_name))
@@ -1266,15 +1266,15 @@ impl Conductor {
             }
         }
 
-        self.emit_state_change(task_id, Some(msg.from), "query_sent",
+        self.emit_state_change(task_id, Some(msg.from.clone()), "query_sent",
             Some(format!("@{} queried @{}", msg.from, msg.to))).await;
-        self.emit_state_change(task_id, Some(target), "query_answered",
+        self.emit_state_change(task_id, Some(target.clone()), "query_answered",
             Some(format!("conductor answered on behalf of @{}", target))).await;
     }
 
     /// Synthesize an answer for a query targeting a specific agent by looking up
     /// sibling sub-task handoff summaries, task descriptions, and any stored messages.
-    async fn synthesize_query_answer(&self, querying_task_id: TaskId, target: AgentId) -> String {
+    async fn synthesize_query_answer(&self, querying_task_id: TaskId, target: &AgentId) -> String {
         // Find the parent of the querying task to locate sibling sub-tasks
         let parent_id = self.load_task(&querying_task_id).await
             .and_then(|t| t.parent_id);
@@ -1287,7 +1287,7 @@ impl Conductor {
             if let Ok(all_tasks) = store.list_tasks(None, None) {
                 for sibling in &all_tasks {
                     if sibling.parent_id != Some(pid) { continue; }
-                    if sibling.agent != Some(target) { continue; }
+                    if sibling.agent.as_ref() != Some(target) { continue; }
 
                     // Add the task description
                     context_parts.push(format!("## Task assigned to @{}\n{}", target, sibling.title));
@@ -1316,7 +1316,7 @@ impl Conductor {
     async fn handle_query_response(&mut self, msg: &Message) {
         let (_question, answer, responder) = match &msg.payload {
             MessagePayload::QueryResponse { question, answer, responder } => {
-                (question.clone(), answer.clone(), *responder)
+                (question.clone(), answer.clone(), responder.clone())
             }
             _ => return,
         };
@@ -1348,7 +1348,7 @@ impl Conductor {
             }
         }
 
-        self.emit_state_change(msg.task_ref, Some(responder), "query_answered",
+        self.emit_state_change(msg.task_ref, Some(responder.clone()), "query_answered",
             Some(format!("@{} answered query for @{}", responder, msg.to))).await;
     }
 
@@ -1357,7 +1357,7 @@ impl Conductor {
         // Release concurrency permit — this agent execution slot is now free
         self.active_permits.remove(&task_id);
         info!(from = %msg.from, task = %task_id, "handoff received");
-        self.emit_state_change(task_id, Some(msg.from), "handoff", Some(format!("{} completed work", msg.from))).await;
+        self.emit_state_change(task_id, Some(msg.from.clone()), "handoff", Some(format!("{} completed work", msg.from))).await;
 
         // Planning pipeline: if handoff is from a planning agent, handle in planning flow
         if msg.from.pool() == AgentPool::Planning {
@@ -1400,7 +1400,7 @@ impl Conductor {
         // so diffs are visible and the branch consolidation merge works correctly.
         if !task.outputs.is_empty() {
             if let Some(wt) = self.worktree_paths.get(&task_id) {
-                let agent_name = task.agent.map(|a| a.to_string()).unwrap_or_else(|| "agent".into());
+                let agent_name = task.agent.as_ref().map(|a| a.to_string()).unwrap_or_else(|| "agent".into());
                 let task_title = &task.description;
                 let short_title: String = task_title.chars().take(50).collect();
                 let commit_msg = format!("feat({}): {}", agent_name, short_title);
@@ -1439,7 +1439,7 @@ impl Conductor {
             }
             self.update_task_in_store(&task).await;
             self.emit_state_change(
-                task_id, Some(msg.from), "auto_resumed",
+                task_id, Some(msg.from.clone()), "auto_resumed",
                 Some("agent handoff received while in ArbiterHold, auto-resuming".into())
             ).await;
         }
@@ -1556,7 +1556,7 @@ impl Conductor {
                     "re-dispatching to original agent with @debug diagnosis"
                 );
                 self.emit_state_change(
-                    task_id, Some(original_agent), "debug_diagnosis",
+                    task_id, Some(original_agent.clone()), "debug_diagnosis",
                     Some(truncate_output(&diagnosis, 200)),
                 ).await;
 
@@ -1603,7 +1603,7 @@ impl Conductor {
                 reason = %gate3_output,
                 "gate 3 failed, re-dispatching to agent"
             );
-            self.emit_state_change(task.id, task.agent, "gate3_failed", Some(truncate_output(&gate3_output, 200))).await;
+            self.emit_state_change(task.id, task.agent.clone(), "gate3_failed", Some(truncate_output(&gate3_output, 200))).await;
 
             // Reflection: failed attempt (Gate 3 failed)
             self.send_reflection_request(&task, "fail:gate3_failed:gate3", true).await;
@@ -1675,7 +1675,7 @@ impl Conductor {
             // @debug for root cause analysis instead of blindly retrying with the
             // same agent.
             if task.gate3_failure_count >= GATE3_DEBUG_THRESHOLD {
-                if let Some(agent) = task.agent {
+                if let Some(ref agent) = task.agent {
                     info!(
                         task = %task.id,
                         failures = task.gate3_failure_count,
@@ -1683,7 +1683,7 @@ impl Conductor {
                         "gate 3 circuit breaker triggered, dispatching to @debug"
                     );
                     self.emit_state_change(
-                        task.id, task.agent, "gate3_debug_escalation",
+                        task.id, task.agent.clone(), "gate3_debug_escalation",
                         Some(format!(
                             "circuit breaker: {} consecutive gate 3 failures, escalating to @debug",
                             task.gate3_failure_count
@@ -1691,7 +1691,7 @@ impl Conductor {
                     ).await;
 
                     // Save the original agent so we can re-dispatch after diagnosis
-                    self.gate3_debug_pending.insert(task.id, agent);
+                    self.gate3_debug_pending.insert(task.id, agent.clone());
                     self.update_task_in_store(&task).await;
 
                     // Reset token budget for the debug agent
@@ -1760,13 +1760,13 @@ impl Conductor {
                 return;
             }
             self.update_task_in_store(&task).await;
-            self.emit_state_change(task.id, task.agent, "amending", Some(format!("gate3 attempt {}/{}: {}", new_attempt, max, gate3_output))).await;
+            self.emit_state_change(task.id, task.agent.clone(), "amending", Some(format!("gate3 attempt {}/{}: {}", new_attempt, max, gate3_output))).await;
 
             // Reset token budget for this amend attempt
             self.gateway.set_task_budget(&task.id.to_string(), self.task_budget_default).await;
 
             // Re-dispatch to agent with feedback about what went wrong
-            if let Some(agent) = task.agent {
+            if let Some(ref agent) = task.agent {
                 use crate::context_builder::ContextBuilder;
 
                 let token_budget = 150_000;
@@ -1804,7 +1804,7 @@ impl Conductor {
                 }
 
                 let built = builder.build();
-                let scaffold_ctx = self.load_scaffold_context(agent);
+                let scaffold_ctx = self.load_scaffold_context(&agent);
                 let enriched_desc = if scaffold_ctx.is_empty() {
                     built.user_message
                 } else {
@@ -1812,7 +1812,7 @@ impl Conductor {
                 };
                 let assign_msg = Message::new(
                     AgentId::Conductor,
-                    agent,
+                    agent.clone(),
                     MessageKind::TaskAssign,
                     task.id,
                     MessagePayload::TaskAssign {
@@ -1890,7 +1890,7 @@ impl Conductor {
                                 .collect();
                             format!("skill {} failed: scripts {:?}", skill_id, failed_scripts)
                         };
-                        self.emit_state_change(task.id, task.agent, "skill_invoked", Some(output_summary)).await;
+                        self.emit_state_change(task.id, task.agent.clone(), "skill_invoked", Some(output_summary)).await;
                     }
                 } else {
                     warn!(task = %task.id, "skill triggers detected but no skill registry configured");
@@ -1905,7 +1905,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(&task).await;
-        self.emit_state_change(task.id, task.agent, "in_review", Some("gate 3 passed, dispatching to assurance pool".into())).await;
+        self.emit_state_change(task.id, task.agent.clone(), "in_review", Some("gate 3 passed, dispatching to assurance pool".into())).await;
 
         // Store handoff summary for reviewer
         if let MessagePayload::Handoff(ref h) = msg.payload {
@@ -1915,7 +1915,7 @@ impl Conductor {
         // Fan-out ReviewRequest to all registered assurance agents
         let assurance_agents: HashSet<AgentId> = self.agents.keys()
             .filter(|id| id.pool() == AgentPool::Assurance)
-            .copied()
+            .cloned()
             .collect();
 
         if assurance_agents.is_empty() {
@@ -1961,10 +1961,10 @@ impl Conductor {
                 }
             }
             for agent_id in &assurance_agents {
-                self.emit_state_change(task.id, Some(*agent_id), "reviewing", Some(format!("{} started review", agent_id))).await;
+                self.emit_state_change(task.id, Some(agent_id.clone()), "reviewing", Some(format!("{} started review", agent_id))).await;
                 let review_msg = Message::new(
                     AgentId::Conductor,
-                    *agent_id,
+                    agent_id.clone(),
                     MessageKind::ReviewRequest,
                     task.id,
                     MessagePayload::ReviewRequest {
@@ -2122,7 +2122,7 @@ impl Conductor {
                         let reason = format!("Planner LLM failure: {}", summary);
                         let _ = task.transition(TaskState::ArbiterHold { reason: reason.clone() });
                         self.update_task_in_store(&task).await;
-                        self.emit_state_change(task.id, task.agent, "arbiter_hold", Some(reason)).await;
+                        self.emit_state_change(task.id, task.agent.clone(), "arbiter_hold", Some(reason)).await;
                     }
                     return;
                 }
@@ -2253,12 +2253,12 @@ impl Conductor {
                             let _ = t.transition(TaskState::Blocked {
                                 reason: "waiting for dependencies".to_string(),
                             });
-                            t.agent = Some(target);
+                            t.agent = Some(target.clone());
                             self.update_task_in_store(&t).await;
                             if let Some(ref wt) = worktree_path {
                                 self.worktree_paths.insert(sub_task_id, wt.clone());
                             }
-                            self.task_affinity.insert(sub_task_id, (target, 0));
+                            self.task_affinity.insert(sub_task_id, (target.clone(), 0));
                             info!(task = %sub_task_id, agent = %target, "sub-task blocked on dependencies");
                         }
                     } else {
@@ -2292,24 +2292,20 @@ impl Conductor {
         agent_hint: &Option<String>,
     ) {
         let target = if let Some(hint) = agent_hint {
-            let normalized = hint.trim_start_matches('@');
-            match normalized {
-                "frontend" => AgentId::Frontend,
-                "backend" => AgentId::Backend,
-                "api" => AgentId::Api,
-                "data" => AgentId::Data,
-                "infra" => AgentId::Infra,
-                "integrator" => AgentId::Integrator,
-                "refactor" => AgentId::Refactor,
-                "debug" => AgentId::Debug,
-                "migrate" => AgentId::Migrate,
-                "a11y" => AgentId::A11y,
-                "i18n" => AgentId::I18n,
-                _ => {
+            // Try parsing the hint as a known agent ID (supports custom:name too)
+            if let Ok(parsed) = hint.parse::<AgentId>() {
+                if self.agents.contains_key(&parsed) {
+                    parsed
+                } else {
                     let available = self.routable_agents();
                     if available.is_empty() { AgentId::Backend } else {
                         self.router.classify(description, &available, &task_id.to_string()).await
                     }
+                }
+            } else {
+                let available = self.routable_agents();
+                if available.is_empty() { AgentId::Backend } else {
+                    self.router.classify(description, &available, &task_id.to_string()).await
                 }
             }
         } else {
@@ -2325,19 +2321,19 @@ impl Conductor {
         }
         // Update task: assign agent and transition Created → Assigned → InProgress
         if let Some(mut task) = self.load_task(&task_id).await {
-            task.agent = Some(target);
+            task.agent = Some(target.clone());
             if matches!(task.state, TaskState::Created) {
                 let _ = task.transition(TaskState::Assigned);
                 let _ = task.transition(TaskState::InProgress);
             }
             self.update_task_in_store(&task).await;
-            self.emit_state_change(task_id, Some(target), "in_progress",
+            self.emit_state_change(task_id, Some(target.clone()), "in_progress",
                 Some(format!("sub-task assigned to @{}", target))).await;
         }
         // Set per-task token budget for sub-task
         self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
         // Inject evolved scaffold context for the target agent
-        let scaffold_ctx = self.load_scaffold_context(target);
+        let scaffold_ctx = self.load_scaffold_context(&target);
         let enriched_desc = if scaffold_ctx.is_empty() {
             description.to_string()
         } else {
@@ -2370,19 +2366,19 @@ impl Conductor {
         }
         // Update task: assign agent and transition Created → Assigned → InProgress
         if let Some(mut task) = self.load_task(&task_id).await {
-            task.agent = Some(target);
+            task.agent = Some(target.clone());
             if matches!(task.state, TaskState::Created) {
                 let _ = task.transition(TaskState::Assigned);
                 let _ = task.transition(TaskState::InProgress);
             }
             self.update_task_in_store(&task).await;
-            self.emit_state_change(task_id, Some(target), "in_progress",
+            self.emit_state_change(task_id, Some(target.clone()), "in_progress",
                 Some(format!("sub-task assigned to @{}", target))).await;
         }
         // Set per-task token budget for sub-task
         self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
         // Inject evolved scaffold context for the target agent
-        let scaffold_ctx = self.load_scaffold_context(target);
+        let scaffold_ctx = self.load_scaffold_context(&target);
         let enriched_desc = if scaffold_ctx.is_empty() {
             description.to_string()
         } else {
@@ -2402,7 +2398,7 @@ impl Conductor {
     /// Handle Status messages — dispatch based on sender and state.
     async fn handle_status(&mut self, msg: &Message) {
         if let MessagePayload::Status { ref state, ref detail } = msg.payload {
-            match (msg.from, state.as_str()) {
+            match (msg.from.clone(), state.as_str()) {
                 // Resolver arms — exact match, must come before assurance guard
                 (AgentId::Resolver, "amend") => {
                     info!(task = %msg.task_ref, "resolver decided: amend");
@@ -2447,18 +2443,18 @@ impl Conductor {
 
         // Emit event for dashboard visibility
         let detail = Some(format!("{} sent feedback: {}", msg.from, truncate_output(&feedback.description, 200)));
-        self.emit_state_change(task_id, Some(msg.from), "feedback", detail).await;
+        self.emit_state_change(task_id, Some(msg.from.clone()), "feedback", detail).await;
 
         // Accumulate feedback in AssuranceState and remove sender from pending
         let all_done = if let Some(state) = self.assurance_state.get_mut(&task_id) {
-            state.collected_feedback.push((msg.from, feedback));
+            state.collected_feedback.push((msg.from.clone(), feedback));
             state.pending.remove(&msg.from);
             state.pending.is_empty()
         } else {
             // No assurance state (feedback outside review cycle) — route directly
             info!(from = %msg.from, task = %task_id, "feedback received outside review cycle, routing directly to resolver");
             let resolver_msg = Message::new(
-                msg.from, AgentId::Resolver,
+                msg.from.clone(), AgentId::Resolver,
                 MessageKind::Feedback, task_id,
                 msg.payload.clone(),
             );
@@ -2474,7 +2470,7 @@ impl Conductor {
     /// Handle approval from an assurance agent. When all pending agents have responded,
     /// finalize the review round (advance Gate 5 or bundle feedback to resolver).
     async fn handle_assurance_approved(&mut self, task_id: TaskId, agent_id: AgentId) {
-        self.emit_state_change(task_id, Some(agent_id), "review_approved",
+        self.emit_state_change(task_id, Some(agent_id.clone()), "review_approved",
             Some(format!("{} approved", agent_id))).await;
 
         let all_done = if let Some(state) = self.assurance_state.get_mut(&task_id) {
@@ -2553,7 +2549,7 @@ impl Conductor {
 
     /// Handle review parse error from an assurance agent.
     async fn handle_assurance_error(&mut self, task_id: TaskId, agent_id: AgentId) {
-        self.emit_state_change(task_id, Some(agent_id), "review_error", Some(format!("{} review parse error", agent_id))).await;
+        self.emit_state_change(task_id, Some(agent_id.clone()), "review_error", Some(format!("{} review parse error", agent_id))).await;
 
         if let Some(state) = self.assurance_state.get_mut(&task_id) {
             state.pending.remove(&agent_id);
@@ -2567,7 +2563,7 @@ impl Conductor {
 
         if !gate5_result.passed() {
             warn!(task = %task.id, output = %gate5_result.output, "gate 5 failed");
-            self.emit_state_change(task.id, task.agent, "gate5_failed",
+            self.emit_state_change(task.id, task.agent.clone(), "gate5_failed",
                 Some(format!("gate 5: {}", gate5_result.output))).await;
             // Gate 5 failures are structural (prerequisite not met), not quality issues.
             // Escalate so the user can see what's wrong rather than silently stalling.
@@ -2581,7 +2577,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(task).await;
-        self.emit_state_change(task.id, task.agent, "approved", Some("gate 5 passed, all assurance agents approved".into())).await;
+        self.emit_state_change(task.id, task.agent.clone(), "approved", Some("gate 5 passed, all assurance agents approved".into())).await;
 
         // Sub-tasks share the parent's worktree branch — skip individual merge.
         // Only the parent task should be merged once all sub-tasks complete.
@@ -2592,7 +2588,7 @@ impl Conductor {
                 return;
             }
             self.update_task_in_store(task).await;
-            self.emit_state_change(task.id, task.agent, "merged", Some("sub-task merged (commits on parent branch)".into())).await;
+            self.emit_state_change(task.id, task.agent.clone(), "merged", Some("sub-task merged (commits on parent branch)".into())).await;
             self.post_merge_actions(task).await;
 
             // Check if any blocked siblings can now be unblocked
@@ -2640,7 +2636,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(task).await;
-        self.emit_state_change(task.id, task.agent, "merged", None).await;
+        self.emit_state_change(task.id, task.agent.clone(), "merged", None).await;
         self.post_merge_actions(task).await;
     }
 
@@ -2919,10 +2915,10 @@ impl Conductor {
                     continue;
                 }
                 self.update_task_in_store(&t).await;
-                self.emit_state_change(t.id, t.agent, "unblocked",
+                self.emit_state_change(t.id, t.agent.clone(), "unblocked",
                     Some("all dependencies completed, dispatching to agent".into())).await;
 
-                let agent = t.agent.unwrap_or(AgentId::Backend);
+                let agent = t.agent.clone().unwrap_or(AgentId::Backend);
                 // Resolve worktree path: try cached path, then parent's cached path,
                 // then resolve from disk (handles daemon restart where blocked tasks
                 // didn't get their worktree paths cached during recovery).
@@ -3102,7 +3098,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(&parent).await;
-        self.emit_state_change(parent_id, parent.agent, "approved",
+        self.emit_state_change(parent_id, parent.agent.clone(), "approved",
             Some("all sub-tasks completed, parent ready for merge".into())).await;
 
         // Route to @merger
@@ -3126,7 +3122,7 @@ impl Conductor {
                 return;
             }
             self.update_task_in_store(&parent).await;
-            self.emit_state_change(parent_id, parent.agent, "merged", None).await;
+            self.emit_state_change(parent_id, parent.agent.clone(), "merged", None).await;
             self.post_merge_actions(&parent).await;
         }
     }
@@ -3244,7 +3240,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(&task).await;
-        self.emit_state_change(task_id, task.agent, "amending", Some(format!("attempt {}/{}: {}", new_attempt, max, feedback_detail))).await;
+        self.emit_state_change(task_id, task.agent.clone(), "amending", Some(format!("attempt {}/{}: {}", new_attempt, max, feedback_detail))).await;
 
         // Reflection: failed attempt (reviewer feedback triggered amend)
         self.send_reflection_request(&task, "fail:reviewer_feedback:review", true).await;
@@ -3299,7 +3295,7 @@ impl Conductor {
         self.gateway.set_task_budget(&task_id.to_string(), self.task_budget_default).await;
 
         // Re-send TaskAssign to original agent with feedback context + memory
-        if let Some(agent) = task.agent {
+        if let Some(ref agent) = task.agent {
             use crate::context_builder::ContextBuilder;
 
             let token_budget = 150_000;
@@ -3342,7 +3338,7 @@ impl Conductor {
 
             let assign_msg = Message::new(
                 AgentId::Conductor,
-                agent,
+                agent.clone(),
                 MessageKind::TaskAssign,
                 task_id,
                 MessagePayload::TaskAssign {
@@ -3394,7 +3390,7 @@ impl Conductor {
             return;
         }
         self.update_task_in_store(&task).await;
-        self.emit_state_change(task_id, task.agent, "arbiter_hold", Some(reason.to_string())).await;
+        self.emit_state_change(task_id, task.agent.clone(), "arbiter_hold", Some(reason.to_string())).await;
 
         // Unblock any dependents — treat ArbiterHold as terminal for dependency purposes
         // so the rest of the swarm can continue working
@@ -3532,7 +3528,7 @@ impl Conductor {
                 // Load task and reassign
                 if let Some(mut task) = self.load_task(&task_id).await {
                     let old_agent = task.agent;
-                    task.agent = Some(target);
+                    task.agent = Some(target.clone());
 
                     // Transition to InProgress if not already
                     if task.state != TaskState::InProgress {
@@ -3681,7 +3677,7 @@ impl Conductor {
             task.id,
             MessagePayload::ReflectionRequest {
                 task_description: task.description.clone(),
-                agent_id: task.agent.map(|a| a.to_string()).unwrap_or_default(),
+                agent_id: task.agent.as_ref().map(|a| a.to_string()).unwrap_or_default(),
                 outcome: outcome.to_string(),
                 project_id: task.project.to_string(),
                 tools_used,
@@ -4246,10 +4242,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::actor::Actor for StubAgent {
-        fn id(&self) -> AgentId { self.id }
+        fn id(&self) -> AgentId { self.id.clone() }
         async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
             Ok(vec![Message::new(
-                self.id,
+                self.id.clone(),
                 AgentId::Conductor,
                 MessageKind::Handoff,
                 msg.task_ref,

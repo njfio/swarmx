@@ -23,7 +23,7 @@ impl Store {
         let data = serde_json::to_string(task)?;
         let state_json = serde_json::to_string(&task.state)?;
         let priority_json = serde_json::to_string(&task.priority)?;
-        let agent_json = task.agent.map(|a| serde_json::to_string(&a).unwrap());
+        let agent_json = task.agent.as_ref().map(|a| serde_json::to_string(a).unwrap());
 
         self.conn.execute(
             "INSERT INTO tasks (id, epic_id, title, description, agent, state, priority,
@@ -68,7 +68,7 @@ impl Store {
     pub fn update_task(&self, task: &Task) -> StoreResult<()> {
         let data = serde_json::to_string(task)?;
         let state_json = serde_json::to_string(&task.state)?;
-        let agent_json = task.agent.map(|a| serde_json::to_string(&a).unwrap());
+        let agent_json = task.agent.as_ref().map(|a| serde_json::to_string(a).unwrap());
 
         let rows = self.conn.execute(
             "UPDATE tasks SET agent = ?1, state = ?2, tokens_used = ?3,
@@ -174,7 +174,7 @@ impl Store {
         };
 
         Ok(AgentMetrics {
-            agent_id: *agent_id,
+            agent_id: agent_id.clone(),
             tasks_completed,
             tasks_in_progress,
             tasks_failed,

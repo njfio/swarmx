@@ -112,12 +112,12 @@ struct StubPlanningAgent {
 #[async_trait::async_trait]
 impl Actor for StubPlanningAgent {
     fn id(&self) -> AgentId {
-        self.id
+        self.id.clone()
     }
 
     async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
         Ok(vec![Message::new(
-            self.id,
+            self.id.clone(),
             AgentId::Conductor,
             MessageKind::Handoff,
             msg.task_ref,

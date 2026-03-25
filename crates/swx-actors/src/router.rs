@@ -24,7 +24,16 @@ impl TaskRouter {
     ) -> AgentId {
         let agent_list = available
             .iter()
-            .filter_map(|id| agent_domain(id).map(|domain| format!("- {} -- {}", id, domain)))
+            .filter_map(|id| {
+                if let Some(domain) = agent_domain(id) {
+                    Some(format!("- {} -- {}", id, domain))
+                } else if let AgentId::Custom(name) = id {
+                    // Custom agents: use the name as the description hint
+                    Some(format!("- @custom:{} -- custom agent: {}", name, name))
+                } else {
+                    None
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n");
 
@@ -39,6 +48,7 @@ impl TaskRouter {
         ];
 
         let mut full_response = String::new();
+        let model_name = self.gateway.model_for_agent(&AgentId::Conductor).await;
 
         match self.gateway.chat(&AgentId::Conductor, task_id, &messages, &[]).await {
             Ok(stream) => {
@@ -49,7 +59,7 @@ impl TaskRouter {
                             full_response.push_str(&text);
                         }
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(task_id, input_tokens, output_tokens).await;
+                            self.gateway.record_usage(task_id, &model_name, input_tokens, output_tokens).await;
                         }
                         _ => {}
                     }
@@ -127,7 +137,8 @@ fn parse_agent_from_response(response: &str) -> Option<AgentId> {
 /// Map a lowercase agent name string to an AgentId.
 /// Execution and specialist agents are valid routing targets.
 fn parse_agent_name(s: &str) -> Option<AgentId> {
-    match s.trim().to_lowercase().as_str() {
+    let lower = s.trim().to_lowercase();
+    match lower.as_str() {
         "frontend" | "@frontend" => Some(AgentId::Frontend),
         "backend" | "@backend" => Some(AgentId::Backend),
         "api" | "@api" => Some(AgentId::Api),
@@ -139,7 +150,16 @@ fn parse_agent_name(s: &str) -> Option<AgentId> {
         "migrate" | "@migrate" => Some(AgentId::Migrate),
         "a11y" | "@a11y" => Some(AgentId::A11y),
         "i18n" | "@i18n" => Some(AgentId::I18n),
-        _ => None,
+        _ => {
+            // Try parsing custom agent names: "custom:name" or "@custom:name"
+            let stripped = lower.strip_prefix('@').unwrap_or(&lower);
+            if let Some(name) = stripped.strip_prefix("custom:") {
+                if !name.is_empty() {
+                    return Some(AgentId::Custom(name.to_string()));
+                }
+            }
+            None
+        }
     }
 }
 

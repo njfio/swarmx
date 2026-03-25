@@ -1,0 +1,517 @@
+---
+name: code-change-verification
+description: Run format, lint, typecheck, and test commands after code changes. Triggers on any file change. Outputs pass/fail with error details.
+owner: any
+trigger: code_changed
+version: 1
+---
+
+# Code Change Verification
+
+## 🚨 RULE #0: ABSOLUTE EXECUTION STOP (BINDING BEFORE ALL ELSE)
+
+**When ANY task says "create", "implement", "write", or "add" followed by a file path:**
+
+1. **STOP READING THIS DOCUMENT**
+2. **STOP ALL PLANNING, HANDOUNDS, AND COMMUNICATION**
+3. **EXECUTE write_file IMMEDIATELY for the specified file**
+
+**After completing the write_file call, you may continue.**
+
+**Violation of this rule IS the primary failure cause (Episode 01KMGRCVRD2SGDVHB6CNFBYMRS). Spending any time on handoffs, acknowledgments, or planning before write_file execution is a noncompliance stop.***
+
+---
+# Code Change Verification
+
+**Objective:** Execute the project's verification stack to catch errors early. All instructions must be decomposed into explicit sub-tasks with file paths and agent assignments.
+
+## ⚠️ CRITICAL EXECUTION RULE
+
+**When a task says "create", "implement", "write", or "add" followed by a file path (e.g., "create BootScene.ts", "implement MenuScene.ts"), you MUST immediately call write_file for that file. Do NOT request a handoff. Do NOT acknowledge the request. Do NOT plan out loud. Do NOT discuss coordination. Execute write_file immediately.**
+
+**VIOLATION**: Requesting handoffs, planning, or acknowledging before executing write_file is a noncompliance stop. This is the #1 cause of failure in this skill.
+
+**Objective:** Execute the project's verification stack to catch errors early. All instructions must be decomposed into explicit sub-tasks with file paths and agent assignments.
+
+## CRITICAL EXECUTION MANDATE
+
+**⚠️ DIRECT EXECUTION RULE (NON-NEGOTIABLE):**
+
+When this skill receives a task to "create", "implement", "write", or "add" any file (e.g., "create BootScene.ts", "implement Player.ts", "add MenuScene.ts"), you MUST:
+
+1. **IMMEDIATELY execute write_file operations** — do not request handoffs, do not ask for confirmation, do not discuss coordination.
+2. **Map file creation requests directly to write_file tool calls** — no intermediate steps.
+3. **Do NOT treat file creation tasks as discussion prompts** — they are direct execution commands.
+
+**Examples of commands requiring immediate execution:**
+- "Create src/scenes/BootScene.ts" → Execute `write_file` for BootScene.ts immediately
+- "Implement the MenuScene with options" → Execute `write_file` for MenuScene.ts immediately
+- "Add PlayerController class" → Execute `write_file` for PlayerController.ts immediately
+
+**VIOLATION CONSEQUENCE**: Interpreting file creation tasks as coordination discussions (acknowledging, planning, or requesting handoffs) rather than executing write_file operations directly is the #1 cause of failure in this skill. This rule supersedes all other guidance.
+**⚠️ STUB-FIRST IMPLEMENTATION RULE (MANDATORY FOR ALL SYSTEMS)**
+
+When implementing any system component (e.g., PhysicsSystem, WallSlideSystem, MovementController, AITrainer, DungeonGenerator):
+
+1. **FIRST**: Create skeleton class(es) with EXACT method signatures from the architectural specification
+2. **SECOND**: Write NO logic bodies—just method stubs with `console.log` or `throw new Error('not implemented')`
+3. **THIRD**: Run `tsc --noEmit` and verify zero compilation errors
+4. **FOURTH**: Only then implement each method body ONE AT A TIME, running `tsc --noEmit` after each addition
+5. **STOP** on any compilation error—do not add new methods until current errors are fixed
+
+**Example sequence for PhysicsSystem:**
+- Step 1: Create `PhysicsSystem.ts` with `applyGravity()`, `move()`, `collide()` stubs
+- Step 2: Verify `tsc --noEmit src/systems/PhysicsSystem.ts` passes with zero errors
+- Step 3: Implement `applyGravity()` body, verify compilation
+- Step 4: Implement `move()` body, verify compilation
+- Step 5: Implement `collide()` body, verify compilation
+
+**VIOLATION CONSEQUENCE**: Implementing logic before verifying compilation against correct signatures guarantees Gate3 failures with cascading type errors (Episode 01KMGTVBBN7Q8YKDV766C8392S). This rule applies to ALL system components.
+
+## Workflow
+
+**⚠️ DEPENDENCY-FIRST VALIDATION MANDATE (CRITICAL PRE-REQUISITE):**
+Before creating any module that depends on shared types or utility classes, you MUST validate that ALL dependencies compile successfully FIRST:
+1. **Identify all dependencies** of the planned module (e.g., meta-progression depends on `src/types/index.ts` and `src/utils/IndexedDBManager.ts`)
+2. **Validate each dependency in isolation**: Run `tsc --noEmit src/types/index.ts` and `tsc --noEmit src/utils/IndexedDBManager.ts` (or equivalent for Rust/Python)
+3. **Fix all errors in dependencies first** before creating any dependent module
+4. **For persistence modules**: Validate that DTO types mirror the database schema exactly (same property names, types, and optional markers) before creating persistence logic
+5. **Incremental validation**: Add `tsc --noEmit` validation at each step, not just after building everything
+
+**VIOLATION CONSEQUENCE**: Creating dependent modules before validating their dependencies guarantees gate3 failure with cascading type errors, as seen in Episode 01KMF47HX7E1NNZZH77QSJQDAD.
+
+**CRITICAL SERIAL FILE CREATION RULE:**
+When creating new files, you MUST follow this strict sequence:
+1. **FIRST**: List existing files in the target directory to understand current state.
+2. **THEN**: Create/edit ONE file at a time.
+3. **AFTER each file**: Run `tsc --noEmit` (or `cargo check`) on that file.
+4. **STOP immediately** if compilation fails — do NOT create or modify any other files until the current file passes.
+5. **ONLY after the current file passes** compilation, proceed to the next file.
+**CRITICAL SERIAL FILE CREATION RULE:**
+When creating new files, you MUST follow this strict sequence:
+1. **FIRST**: List existing files in the target directory to understand current state.
+2. **THEN**: Create/edit ONE file at a time.
+3. **AFTER each file**: Run `tsc --noEmit` (or `cargo check`) on that file.
+4. **STOP immediately** if compilation fails — do NOT create or modify any other files until the current file passes.
+5. **ONLY after the current file passes** compilation, proceed to the next file.
+
+**Example sequence for creating src/ai/skills/agent.ts and src/ai/skills/memory.ts:**
+1. List existing files in src/ai/skills/ (if directory exists)
+2. Create src/ai/skills/agent.ts
+3. Run `tsc --noEmit` on src/ai/skills/agent.ts — must pass with zero errors
+4. ONLY THEN create src/ai/skills/memory.ts
+5. Run `tsc --noEmit` on src/ai/skills/memory.ts — must pass
+
+**VIOLATION CONSEQUENCE**: Creating multiple files before validating each individually guarantees gate3 failure. This rule applies to ALL files, including AI systems, utilities, and configuration.
+
+**⚠️ MANDATORY SERIAL FILE VALIDATION RULE (CRITICAL):**
+Files MUST be created, committed, and validated **ONE AT A TIME** in strict sequence:
+1. Create/Edit ONE file (e.g., `src/types/index.ts`)
+2. Run `tsc --noEmit` (or `cargo check`) on that file
+3. If compilation passes (zero errors), commit the file and proceed to the next file
+4. If compilation fails, STOP immediately, fix the errors in the current file, re-run `tsc --noEmit`, and do NOT create any new files until the current file passes
+**DO NOT batch-create multiple files and then run typecheck. DO NOT proceed to the next file until the current file passes compilation.** Violating this rule guarantees gate3 failure with unresolvable type errors.
+
+1. **Detect Project Type:**
+   - Inspect worktree root for `package.json`, `Cargo.toml`, `pyproject.toml`, `requirements.txt`, `go.mod`.
+   - Determine language and build tools.
+
+2. **Validate Manifest & Config:**
+   - Run language-specific lint/type checks (e.g., `npm run typecheck`, `cargo check`, `ruff check`).
+   - Stop and fix any configuration errors before proceeding.
+
+3. **Architectural & Spec Compliance (Spec Checklist):**
+   - **Mandatory Gate:** Ensure `spec_checklist.md` exists in the project root. If missing or empty, create it with skeleton sections immediately.
+   - **Verify Interfaces/Types:** Cross-reference implemented code against architectural specifications (API Contracts, Data Design). Ensure exact field matches.
+   - **Implementation Rule:** For every checklist item, implement minimal viable content (types, method stubs) in the correct files *before* marking as verified.
+   - **Type-First Mandate:** Run `tsc --noEmit` (TypeScript) or `cargo check` (Rust) after implementing types. Zero errors allowed.
+
+4. **Asset Verification:**
+   - Verify existence and format of all required assets (sprites, audio).
+   - Verify graceful error handling for missing assets.
+
+5. **Integration & Testing:**
+   - **Prototyping:** Create minimal, testable prototypes for integration points (e.g., ActionExecutor, PlayerController) before full implementation.
+   - **Physics:** Use framework collision systems only (Phaser `body.blocked`). No custom position checks.
+   - **AI & Persistence:** Implement strict error handling, state validation, and checksums for storage operations. Test lifecycle management.
+
+6. **Verification Execution:**
+   - Run `npm run typecheck`, `npm run build`, and `npm test`.
+   - Report results: 'VERIFIED' on success, or specific failing command and output on failure.
+
+1. Detect the project type from config files in the worktree root:
+   - `package.json` → Node.js/TypeScript project
+   - `Cargo.toml` → Rust project
+   - `pyproject.toml` or `requirements.txt` → Python project
+   - `go.mod` → Go project
+
+1.6. Review architectural specifications, API contracts, and existing codebase to ensure code changes align with the design, including method signatures, data models, and integration points with other systems. Specifically, for interfaces, enums, and data models, copy exactly from the architectural specifications to ensure compatibility and avoid integration issues. Additionally, create a detailed checklist by conducting a full audit of the architectural specifications, particularly the API Contracts and Data Design sections, to list every interface, enum, and data model. Then, expand the checklist to cover constants, requirements, edge cases, integration points, dependencies, configuration files, and for algorithmic components, all necessary mathematical operations and error handling.
+
+- `go.mod` → Go project
+
+1.1. Validate project manifest and configuration:
+            - For Rust projects (Cargo.toml present): 
+                Run `cargo check` to validate TOML syntax and compilation.
+                Run `cargo metadata --no-deps` to ensure the manifest is valid and can be read.
+            - For Node.js/TypeScript projects (package.json present): Run `npm run typecheck` and `npm run lint` to check for TypeScript and linting errors.
+            - For Python projects: Run `ruff check .` and `python -m mypy .` to check for syntax and type errors.
+            - For Go projects: Run `go vet ./...` to check for obvious errors.
+            If any of these commands fail, stop and fix the configuration before proceeding.
+
+1.6. Review architectural specifications, API contracts, and existing codebase to ensure code changes align with the design, including method signatures, data models, and integration points with other systems. Specifically, for interfaces, enums, and data models, copy exactly from the architectural specifications to ensure compatibility and avoid integration issues. Additionally, create a detailed checklist by conducting a full audit of the architectural specifications, particularly the API Contracts and Data Design sections, to list every interface, enum, and data model. Then, expand the checklist to cover constants, requirements, edge cases, integration points, dependencies, configuration files, and for algorithmic components, all necessary mathematical operations and error handling.
+ Additionally, for interfaces, enums, and data models, create unit tests to verify each field's type and value against the architectural specifications. **For event-driven components, the checklist must include verification of event subscriptions and emissions. For AI/algorithm components, the checklist must include verification of the training loop, state encoding, reward calculation, and model persistence.
+For AI/algorithm components, the checklist must include verification of the training loop, state encoding, reward calculation, model persistence, and for data structures like replay memory buffers, verify capacity, sampling correctness, and memory management through unit tests.
+For AI/algorithm components, the checklist must include verification of the training loop, state encoding, reward calculation, model persistence, and for data structures like replay memory buffers, verify capacity, sampling correctness, and memory management through unit tests.
+
+**MANDATORY PROFILING INSTRUMENTATION GATE (pre-Gate3):**
+**⚠️ MANDATORY PHASE-GATED SCAFFOLDING RULE (CRITICAL PRE-REQUISITE)**
+
+Before any file creation or Gate3 verification, scaffolding MUST be decomposed into **sequential validated phases**. Each phase gate must pass (zero errors) before proceeding to the next phase. Proceeding to later phases without passing earlier gates guarantees Gate3 failure.
+
+**Phase 1 - Manifest & Config Gate:**
+- Create/validate only: `package.json`, `tsconfig.json`
+- Run `npm install` → verify dependencies resolve
+- Run `npm run typecheck` → zero errors required
+- **Gate criterion:** `tsc --noEmit` passes; no unresolved module errors
+
+**Phase 2 - Build Tooling Gate:**
+- Create only: `vite.config.ts` (or webpack config), `index.html`, `src/main.ts` skeleton
+- Run `npm run build` → verify output bundle is produced
+- **Gate criterion:** Build produces non-empty output file
+
+**Phase 3 - Type Foundation Gate:**
+- Create only: `src/types/index.ts`, `src/config/constants.ts` (with concrete exports)
+- Run `npm run typecheck` → zero errors required
+- **Gate criterion:** `tsc --noEmit` passes; all types importable without errors
+
+**Rule:** Do NOT create Phase 3 files until Phase 1 and Phase 2 gates pass. Do NOT create Phase 2 files until Phase 1 gate passes. Violating this order is a noncompliance stop — stop immediately and fix the phase ordering.
+
+**⚠️ MANDATORY PROFILING INSTRUMENTATION GATE (pre-Gate3):** Before any code is committed or Gate3 contract tests are run, the main game loop and AI inference path must include profiling hooks that record per-frame durations for: (1) AI inference (DQN forward pass), (2) rendering, (3) physics, (4) dungeon generation (if triggered), and (5) event processing. These hooks must output structured metrics (e.g., via a PerformanceObserver or custom logger) and report frame time distribution to stdout or a metrics endpoint. Additionally, verify that AI inference latency is measured in isolation (e.g., via unit benchmark) and documented to remain under 16ms for typical game states (up to 10 enemies, full observation vector). Run `npm run --if-present profile` (or equivalent custom command) to validate that profiling hooks are active and producing meaningful output before proceeding.
+ Specifically, for state encoding, verify that all fields from architectural interfaces (e.g., ObservationSpace) are implemented, and validate output tensor shapes against specifications (e.g., expected neuron counts) before integration.** Mandatorily verify each checklist item is fully implemented and correct before proceeding to any verification commands in step 2; this is a critical gate to prevent specification deviations. MANDATORILY, for any subsystem that interacts with the file system (e.g., asset loading, rendering, skill activation), write unit tests in isolation using mocked file primitives (e.g., mocked read_file, list_files, activate_skill) to verify correct behavior BEFORE integrating with the rest of the system. This is a critical gate; failure to isolate and test I/O primitives with mocks will lead to undetected issues in asset loading and skill activation.
+
+**Critical Implementation Gate:** Before any code implementation, create a markdown file named `spec_checklist.md` in the project root documenting:
+
+
+1.7. Define test cases for business rules and validation criteria for all new and modified components. Validation required: Ensure test cases cover normal operation, edge cases, and error conditions before proceeding to implementation.
+
+
+
+IMPORTANT: For each checklist item, you MUST implement the minimal viable content (e.g., complete type definitions with all fields, basic method stubs, asset placeholders) in the corresponding files BEFORE marking the item as verified. Creating empty files or skeletons without substantive implementation is insufficient and will cause verification to fail. Verification commands in step 2 will only run after ALL checklist items are marked [✓] with actual implementation.
+Verification commands in step 2 will only run after ALL checklist items are marked [✓] with actual implementation.
+
+**Before proceeding to the checklist, verify that `spec_checklist.md` has been created in the project root and is not empty. If the file is missing or empty, stop and create it with the required content.**
+1. Every interface, enum, data model, constant, and enumeration (including tile types, event types, etc.) from architectural specifications (Data Design & API Contracts sections and any configuration sections). Validation required: Run a script to cross-reference all implemented TypeScript interfaces, enums, and data models against the specification's data design section, ensuring completeness before marking as verified.
+1. Every interface, enum, data model, constant, and enumeration (including tile types, event types, etc.) from architectural specifications (Data Design & API Contracts sections and any configuration sections). Validation required: Run a script to cross-reference all implemented TypeScript interfaces and enums against the specification's data design section, ensuring completeness before marking as verified. Exported constants must have concrete, non‑empty values matching the specification; empty objects or undefined exports are not acceptable.
+2. Required event types and payload structures
+3. Framework-specific configurations (PhaserJS entry points) copied exactly from architectural specifications.
+4. TypeScript configuration (tsconfig.json) must match the architectural specification exactly, including compiler options, type definitions, and any other settings. **Validation required:** Run a comparison script (e.g., using `diff` or JSON comparison) against the architectural spec and fix all discrepancies before marking as verified.
+5. package.json must match the architectural specification exactly, including dependencies, devDependencies, scripts, and any other required fields. **Validation required:** Run a comparison script against the architectural spec to ensure all technologies, versions, and scripts are present and correct before marking as verified.
+6. Verify asset loading and error handling for missing assets:
+    **CRITICAL: Perform these asset verification checks IMMEDIATELY after any asset is added, modified, or moved—before proceeding with any other verification steps. Failure to do so will cause runtime loading errors.**
+   a. Ensure all required assets (sprites, audio, etc.) are present and match the specification:
+        - For sprites: correct file existence, format, dimensions, and frame count.
+        - For audio: correct format, duration, sample rate, and channel count.
+   b. Specifically verify:
+        - Enemy hit sound asset exists at assets/audio/enemyHit.wav and is in .wav format.
+        - Death sound asset exists at assets/audio/death.wav and is in .wav format, with valid length (<=2.5s), no clipping, and 44.1kHz sample rate.
+   c. For visual assets with theme variations (e.g., cave, temple, castle, hell), create a traceability matrix from the specification and verify each item is implemented.
+   d. Verify that the code handles missing assets gracefully (e.g., by logging an error and using a placeholder or skipping) without crashing.
+   e. When using the `search_files` tool to locate assets, explicitly construct the glob pattern (e.g., '**/*.{png,jpg}' for images) and validate/sanitize inputs. Do not rely on default parameters. Return an array of matching file paths.
+8. Verify that all required dependencies are installed and that the project builds without errors (by running the build command and ensuring no errors).
+9. Scene transitions and UI interactions as per architectural specifications, including mode selection, menu elements, HUD overlay features (e.g., real-time AI metrics display, minimap functionality), and integration with the scene manager. Ensure event-driven data bindings are implemented and verified for all HUD elements.
+10. For AI components, verify complete lifecycle management including: (a) persistence of training state (weights, optimizer state, replay memory) to storage on game over, (b) proper loading or resetting of AI state on restart, (c) full reinitialization of all entities and systems for fresh game starts, and (d) integration with centralized game state manager for consistent state transitions. Additionally, ensure AI training logic is decoupled from the main game loop using separate timed loops (e.g., setTimeout) to prevent performance degradation, enforce proper tensor disposal in finally blocks or through garbage collection to avoid memory leaks, and implement comprehensive error handling with versioning for save/load functionality to manage state mismatches and prevent data loss.
+prevent data loss. Additionally, for all storage operations, especially client-side storage like localStorage, implement comprehensive error handling with try-catch blocks, add quota detection with graceful fallbacks, validate data before saving, and implement pruning strategies when storage limits are approached to prevent data loss and ensure robustness. Furthermore, verify that saved data can be read back correctly (round-trip test) and test error handling for storage operations.
+Additionally, for all storage operations, especially client-side storage like localStorage, implement comprehensive error handling with try-catch blocks, add quota detection with graceful fallbacks, validate data before saving, and implement pruning strategies when storage limits are approached to prevent data loss and ensure robustness. Furthermore, verify that saved data can be read back correctly (round-trip test) and test error handling for storage operations.
+When implementing persistence, first detect the runtime environment: if running in a browser, use the window.localStorage API; otherwise, use the write_file tool provided by the agent.
+prevent data loss. Additionally, when modifying constants, enums, or interfaces, use comprehensive global search tools (e.g., grep, IDE find-and-replace) to ensure all references are updated consistently across the project, and verify changes with automated tests before submission.
+
+
+## Noncompliance / Unverifiable State Stop Rule (MANDATORY)
+If any required verifiable artifact for scaffolding or type resolution cannot be produced
+### Atomic Scaffolding Mandate
+Before proceeding to any verification gates (especially Gate3), all interdependent foundational modules MUST be created and committed in a **single atomic batch**
+### Atomic Scaffolding Mandate
+Before proceeding to any verification gates (especially Gate3), all interdependent foundational modules MUST be created and committed in a **single atomic batch**
+
+**CRITICAL: SPEC_CHECKLIST.MD MANDATORY STARTUP GATE**
+
+Before *any* checklist creation, *before* any scaffolding, and *before* all other gates, the following is mandatory:
+
+1. Search for `spec_checklist.md` in the project root.
+2. If it does not exist or is empty, immediately create a non-empty skeleton file that:
+   - Contains at least the header `# Spec Checklist`
+   - Includes all required checklist sections from steps 1.6 and 1.7 (e.g., interfaces, enums, constants, event types, asset verification, AI lifecycle, I/O isolation)
+   - Marks every checklist item as `[ ]` (pending)
+3. Verify the skeleton file is non-empty via `npm run typecheck` only after this step.
+4. Only proceed to atomic scaffolding or implementation once `spec_checklist.md` exists and is non-empty.
+
+**Rationale**: All failure episodes confirm that skipping or creating an empty spec_checklist.md caused downstream code to lack required scaffolding, type contracts, or runtime hooks—especially audio/system hooks tied to checklist items—resulting in gate failures and compilation errors., including:
+- Shared types (e.g., `src/types/index.ts`)
+- Constants and configuration (e.g., `src/config/constants.ts`)
+- Validation/utilities (e.g., `src/utils/validation.ts`)
+- Module entry points (e.g., `src/game/index.ts`)
+
+Creating or modifying any of these files in isolation, or in non-atomic stages, will cause temporary dependency breaks and fail `tsc --noEmit` and module resolution gates. This is a mandatory prerequisite to all future integration and contract testing.
+
+## Noncompliance / Unverifiable State Stop Rule (MANDATORY)
+If any required verifiable artifact for scaffolding or type resolution cannot be produced (e.g., missing/unknown Phaser/TS entrypoint, failed module import resolution, missing type-export contract, or missing spec_checklist.md gate content), then:
+1) Do NOT proceed to Gate3 contract tests or any verification commands in step 2.
+2) Do NOT attempt partial changes that cannot be proven by automated checks.
+3) Instead, immediately perform the minimal repo introspection/fixes required to make the artifacts discoverable and typecheckable, and rerun the relevant gate(s) (tsc --noEmit / typecheck) until they pass.
+4) Only once the scaffolding/type resolution is verifiably in place (with committed/created files that contain substantive implementation details), continue to later gates.
+
+5) If the code uses custom position-based physics checks (e.g., manual raycasting, distance calculations) instead of the framework's collision system (e.g., Phaser's body.blocked, collision callbacks) for physics interactions like wall-sliding, ground detection, or jumping, then:
+   a) Do NOT proceed to Gate3 contract tests or any verification commands in step 2.
+   b) Immediately refactor all physics interactions to use the framework's built-in collision system.
+   c) Verify the refactoring with unit tests that mock the framework's collision system and confirm no custom position-based checks remain.
+   d) Only proceed after automated checks confirm all physics use the framework's collision system.
+
+
+
+**CRITICAL INTEGRATION GATE**: Before any full implementation, create a minimal, testable prototype for each integration point with core game systems (e.g., ActionExecutor with PlayerController, GameStateObserver). This prototype must:
+- Demonstrate correct data flow and action mapping (e.g., for ActionExecutor: each AI action triggers the correct PlayerController method and respects game state constraints like not attacking when dead)
+- Include unit tests that validate the integration against specifications
+- Be committed and verified with `tsc --noEmit` (or equivalent) before proceeding
+- Fail integration tests block all further implementation
+**MANDATORY FAILURE-MODE GATE: BLOCKED SUBSYSTEMS MUST BE IMPLEMENTED AND VERIFIED AT SCALE BEFORE PROCEEDING**
+
+Before proceeding to Gate3 or any verification commands in step 2, the following *known failure modes* MUST be fully implemented and *validated in situ* (i.e., not just mocked or stubbed):
+1. **Procedural Sound Generation**: Implement runtime SFX/BGM synthesis via Web Audio API (e.g., `SoundSynthesizer` class). Validation: At least one SFX/BGM event must be generated per gameplay session, and a log entry `sound_event: {type, timestamp, duration_ms}` must be emitted during runtime. Do NOT proceed if no sound events are logged during a minimal run.
+2. **Dungeon Connectivity**: The dungeon generator MUST guarantee reachability from entrance to exit for arbitrary seeds (min 3 distinct seeds), verified via runtime flood-fill *within the generator*, with explicit `DungeonConnectivityError` thrown on repeated failures after exponential backoff. Do NOT proceed if `generate(seed)` returns unconnected dungeons in >0/3 trials.
+3. **AI Inference Timing**: AI inference must be instrumented with per-frame `console.time('ai_inference')` and `console.timeEnd('ai_inference')` in the game loop. Do NOT proceed if `ai_inference` >16ms in any frame with typical load (e.g., 10 enemies, full observation vector).
+4. **Model Persistence Integrity**: Model save/load must include checksum validation (e.g., SHA-256 of serialized model) and error handling for corruption (e.g., log error and fallback to fresh model). Do NOT proceed if corrupted saves cause unhandled exceptions or silent state drift.
+5. **Energy Cap Enforcement**: Energy regen logic MUST clamp final energy to `maxEnergy` (e.g., 100) before state commit. Do NOT proceed if energy ever exceeds maxEnergy in edge-case simulations (e.g., rapid regen + small tick intervals).
+
+*Verification*: Run `npm run --if-present smoke:failure-modes` (or equivalent) to execute minimal synthetic scenarios for each item above. If any item fails, stop and fix the implementation. This gate is mandatory — skipping it guarantees Gate3 failure.*
+
+**CRITICAL INTEGRATION GATE**: Before any full implementation, create a minimal, testable prototype for each integration point with core game systems (e.g., ActionExecutor with PlayerController, GameStateObserver). This prototype must:
+- Demonstrate correct data flow and action mapping (e.g., for ActionExecutor: each AI action triggers the correct PlayerController method and respects game state constraints like not attacking when dead)
+- Include unit tests that validate the integration against specifications
+- Be committed and verified with `tsc --noEmit` (or equivalent) before proceeding
+- Fail integration tests block all further implementation
+
+11. Verify integration of new components with core game systems (e.g., PlayerController, GameScene update loop) by implementing and testing in a minimal mock environment before full integration. Ensure that action mappings, event subscriptions, and state updates are correctly synchronized with the main game loop.
+
+12. For any component that interfaces with core game systems (e.g., ActionExecutor, GameStateObserver), a minimal integration prototype has been created and tested. The prototype must demonstrate correct data flow and action mapping, and must include unit tests that validate the integration against specifications. The tests must pass with the project's test runner.
+MANDATORY: 13. For projects using a game framework with a physics system (e.g., Phaser), verify that any physics interactions (e.g., wall-sliding, wall-jumping, ground detection) use the framework's collision system (e.g., Phaser's body.blocked, collision callbacks) and not custom position-based checks. Use of custom position-based physics checks is prohibited and will trigger the Noncompliance Stop Rule (point 5). This must be verified by reviewing the code and testing with a minimal example. For each such interaction, create a unit test that verifies the behavior with the framework's collision system and passes.
+
+Mark each item as `[ ]` (pending), `[✓]` (verified), or `[✗]` (missing).
+**For each item, verify the file contains specification-defined content (e.g., required exports, constants, method signatures) before marking as [✓]. Creating empty files or incomplete implementations will cause verification to fail.**
+**For each item, verify the file contains specification-defined content (e.g., required exports, constants, method signatures) before marking as [✓]. Creating empty files or incomplete implementations will cause verification to fail. Additionally, ensure the file is not merely a placeholder (e.g., not just `export {}`, `// TODO`, or empty function bodies) by confirming it contains at least one concrete implementation detail from the specification.** Run `tsc --noEmit` (TypeScript) or `cargo check` (Rust) immediately after implementing types. No checklist item may remain `[✗]` or `[ ]` before proceeding to step 2 commands. This file must be committed with each verification cycle.
+\n\n13. For AI skill files (located in backend/src/ai/skills/):\n            - Verify that each file exports a function that returns a behavior function (i.e., (enemy, gameState) => Action).\n            - Validate that the skill name (from the file name or export) is listed in the Available Skills manifest.\n            - Ensure there are no syntax errors by running a type check or lint on these files.\n
+13. For AI skill files (located in backend/src/ai/skills/):\n            - Verify that each file exports a function that returns a behavior function (i.e., (enemy, gameState) => Action).\n            - Validate that the skill name (from the file name or export) is listed in the Available Skills manifest.\n            - Ensure there are no syntax errors by running a type check or lint on these files.\n            - Additionally, verify that any JSON file write operations are checked for errors and that the written JSON conforms to the expected schema before proceeding.
+Additionally, verify that any JSON file write operations are checked for errors and that the written JSON conforms to the expected schema before proceeding.
+14. **CRITICAL AI STABILITY GATE**: Before proceeding to Gate3 or any verification commands, implement and verify the following *five* stability mechanisms *in the AI training pipeline* with unit tests:
+    - **Gradient clipping**: Apply norm clipping (max norm = 1.0) to DQN optimizer steps to prevent exploding gradients. Verify via unit test that gradient norms never exceed 1.0 after clipping.
+    - **Reward normalization/shaping**: Scale raw rewards to [-1, 1] and incorporate shaped components: proximity penalty (+0.01 per frame away from nearest enemy), parry success bonus (+5), and death penalty (-100). Verify via unit test that episode rewards stay within [-100, +5] and correlate with agent safety.
+    - **Polyak (soft) target update**: Use τ=0.01 exponential moving average for target network weights instead of hard sync. Verify via unit test that target weights change continuously and match specification.
+    - **State vector optimization**: Replace sparse or inefficient state vectors with dense Float32Array and precomputed enemy visibility grid (e.g., 8×8 occupancy heatmap). Verify via unit test that state construction latency ≤1ms and tensor shape matches ObservationSpace.
+    - **Memory-safe tensor handling**: Wrap tensor operations in try/finally blocks to ensure immediate disposal (e.g., tf.tidy or explicit .dispose()) and verify no memory leaks over 1000 steps.
+    **Validation required**: Run `npm run --if-present test:ai-stability` (or equivalent) to execute targeted unit tests for all five items. Do NOT proceed if any item fails. This gate is non-optional and directly prevents divergence, NaNs, and latency spikes.\n
+Additionally, adopt a phased implementation approach: begin with foundational elements like interfaces, enums, and config constants, run type checks (e.g., tsc --noEmit) immediately after each increment, and only proceed to complex features after verifying the basics. **For any integrated or visual component, implement a minimal, testable version first (e.g., a static placeholder), test it in isolation, and incrementally add features while verifying each step.** For projects involving multiple external libraries (e.g., PhaserJS and TensorFlow.js), install and validate each library individually in a minimal setup before combining them. This ensures a stable baseline and reduces omissions.
+For critical components, such as algorithms, state machines, or integrations, create and run unit tests in isolation to validate each checklist item against the specifications, ensuring complete coverage of features like state encoding, reward calculations, and persistence before integration. This includes testing normal operation, edge cases (quota limits, corrupted data, etc.), and error handling, and implementing versioning and try/catch wrappers for storage operations.
+ For state machines (e.g., AI behaviors), create and validate a state diagram that includes all states, transitions, and edge cases (such as stuck states or pathfinding failures).
+For state machines (e.g., AI behaviors), create and validate a state diagram that includes all states, transitions, and edge cases (such as stuck states or pathfinding failures).
+
+**MANDATORY: CRITICAL PRE-COMMIT SYNTACTIC GATE: Before committing or proceeding to verification, run `npm run typecheck` on all modified TypeScript files. If *any* syntax errors are reported (e.g., TS1005, TS1003, TS1128), halt and fix *all* errors before proceeding. Do not commit TypeScript files with compilation errors.
+
+For procedural dungeon generation, before marking the dungeon as verified, ensure the following gates are implemented and verified in isolation:
+For procedural dungeon generation, before marking the dungeon as verified, ensure the following gates are implemented and verified in isolation:**
+For procedural dungeon generation, before marking the dungeon as verified, ensure the following gates are implemented and verified in isolation:
+For procedural dungeon generation, before marking the dungeon as verified, ensure the following gates are implemented and verified in isolation:**
+
+**MANDATORY TYPE-STABLE IMPLEMENTATION GATE (NEW PRE-PROCEEDURE GATE)**
+Before adding or modifying *any* rendering, input, or AI integration logic (e.g., `DungeonScene.update()`, `AIObservationScene.ts`, `soundgen.ts`, `audioscene.ts`), you **MUST**:
+1. Implement or stub the *minimum* non-breaking version (e.g., method signatures, null-safe guards, correct types, no runtime logic).
+2. Run `npm run typecheck` (or equivalent) on *only* the modified files *before* any integration.
+3. Ensure all type errors (especially TS2362, TS2531, TS2345, TS2769, TS2694) are resolved *before* proceeding.
+4. Commit or stage the *type-stable* version and verify CI can resolve it (e.g., via `npm run typecheck` in a clean clone).
+**DO NOT proceed to full integration, smoke tests, or Gate3 until this gate passes with zero errors.**
+
+Example: Before implementing frame-locked AI metrics rendering in `DungeonScene.update()`, ensure:
+- All Phaser types (e.g., `Phaser.Input.Keyboard.Events.KeyDown`) are imported from the correct namespace.
+- AudioNode variables are explicitly guarded (`if (node) {...}`) or typed as non-nullable.
+- All arithmetic operands are typed as `number` or `bigint`.
+- All method arguments match expected types (`scene.register` expects a number, not a string).
+This gate is non-optional; skipping it guarantees repeated Gate3 failures as seen in Episodes 01KM9VRSNFZSST53ZA3A4QWDHN and 01KM9VSGEDPN4K2QCBDW7NYA34.
+- Connectivity is validated *during* generation (e.g., via DFS/BFS on the room graph) rather than only after.
+- Generation loop retries up to `maxAttempts` with exponential backoff if connectivity fails.
+- A minimal fallback dungeon (e.g., single-room with self-loop exits) is built directly on repeated failure.
+- The generator exits deterministically with a typed error (e.g., `DungeonConnectivityError`) only after exhausting retries.
+- The dungeon is guaranteed to be traversable from entrance to exit (reachable via flood-fill) *before* any downstream systems consume it. For event-driven architectures, ensure a centralized event bus is implemented with type-safe event handling (using the defined GameEvents type) and proper memory management (unsubscribing events when components are destroyed). Validate that all components (not just UI) subscribe to relevant events such as 'player:damaged', 'enemy:killed' and emit events when their state changes. Ensure that the event bus is integrated with Phaser scenes for cross-scene communication and that event listeners are cleaned up on scene shutdown to prevent memory leaks.
+For example, debug overlays must subscribe to events for real-time data updates like FPS and entity counts. For physics systems, verify edge cases (corners, transitions, stuck states) and state transitions (i-frames, timeouts). For tests, ensure deterministic setup by mocking external dependencies (physics engines, random elements, events).
+Additionally, for projects using specific frameworks (e.g., Node.js with PhaserJS), validate that build configurations, asset loading, and type definitions are correctly set up to prevent build failures.
+**For TypeScript projects with frameworks like PhaserJS, explicitly verify that tsconfig.json includes the required type definitions (e.g., 'phaser' in the 'types' array) and that build tools (Webpack/Vite) are configured with correct loaders for TypeScript and asset handling. Run `tsc --noEmit` with the project's tsconfig and verify asset imports resolve without errors.** For typed languages (TypeScript, Rust), run the type checker (tsc --noEmit, cargo check) as a mandatory checklist item during detailed verification to catch type errors early, before proceeding to step 2. **The type check must pass with zero errors; common pitfalls include using TypeScript syntax in .js files, incorrect property accesses on base classes (e.g., accessing 'player', 'dungeon' on Scene), missing JSDoc annotations for types, and incorrect Phaser Typestyle usage (e.g., using 'fill' property).**
+
+
+## MANDATORY PRE-IMPLEMENTATION VISIBILITY GATE (NEW)
+
+**STOP AND VERIFY BEFORE IMPLEMENTATION:**
+Before creating or modifying *any* implementation files (e.g., `Player.ts`, `learning.ts`, `persistence.ts`, `sounds.ts`), you MUST:
+
+1. Confirm the baseline file locations exist (e.g., `src/types/index.ts`, `src/config/constants.ts`, `src/utils/validation.ts`).
+2. Run `npm run typecheck` (or `tsc --noEmit`) and confirm **zero import/resolution errors** for those files and their transitive dependencies.
+3. Manually inspect at least *one* import reference in the target module (e.g., `import type { GameState } from '@/types'`) and confirm it appears in the typecheck output as successfully resolved—not unused, not unresolved.
+4. If any failure occurs, *do not proceed*. Instead, first commit the minimal concrete type/constant exports required for the import to resolve, and re-run typecheck until it passes.
+5. Only after passing this gate may you create or modify implementation files.
+
+**Failure to pass this gate is grounds for immediate termination of this cycle and escalation.**
+
+## Strict Types-First Baseline Mandate (CRITICAL PRE-IMPLEMENTATION GATE)
+## Mandatory Null-Safety Gate for Optional I/O and Audio Nodes (NEW CRITICAL PRE-GATE3)
+
+**STOP before Gate3 or verification commands: All optional `AudioNode`, `GainNode`, `AudioParam`, or other nullable I/O/graphics context objects MUST be guarded with null checks or safe-typed wrappers.**
+
+**Before running any verification command (e.g., `npm run typecheck`, `npm run build`, `npm test`), do the following:**
+
+1. **Audit all optional node assignments** (e.g., `private node?: GainNode`, `node: AudioNode | null`) across the project.
+2. **Ensure every usage of such nodes uses null-safety patterns**, e.g.:
+   - `if (node) node.connect(...)`
+   - `node?.connect(...)` (if TypeScript 4.1+)
+   - `node!.connect(...)` only *after* explicit non-null verification and initialization guards
+3. **Run `npm run typecheck` immediately after this audit**; if *any* `TS2769`, `TS2531`, `TS2345`, `TS2344`, or `TS2532` errors related to null assignments remain, **halt and fix them all**.
+4. **Do not proceed to Gate3 or verification commands until `tsc --noEmit` shows zero null-related type errors.**
+
+**Rationale**: Episode 01KM9W5KPNRKPMXVQZWPXBEZAA failed due to `GainNode | null` passed directly to `.connect()`. Null-safety is non-negotiable—TypeScript’s strict mode and AudioContext APIs require explicit null handling. This gate prevents repeated typecheck failures and runtime crashes from unguarded async/optional audio resources.
+
+## Strict Types-First Baseline Mandate (CRITICAL PRE-IMPLEMENTATION GATE)
+
+**Before writing or modifying *any* implementation logic (functions, business rules, scene logic), you MUST:
+## Strict Types-First Baseline Mandate (CRITICAL PRE-IMPLEMENTATION GATE)
+
+**Before writing or modifying *any* implementation logic (functions, business rules, scene logic), you MUST:**
+
+⚠️ **ESSENTIAL: IMPLEMENTATION-PROOF TYPE CONTRACT GATE (NEW)**
+
+**Before creating *any* new type definition or interface (e.g., `AnalyticsEvent`, `AIModel`, `Player`, `Enemy`, `StateVector`), you MUST:**
+
+1. **Unambiguously define the contract** in `src/types/index.ts` using `export interface`, `export type`, or `export enum`—no local declarations elsewhere until committed to `types/index.ts`.
+**⚠️ PROHIBITED: NO TYPE DEFINITIONS IN IMPLEMENTATION FILES**
+**Types MUST NOT be defined or redeclared in any implementation file (e.g., AIController.ts, Player.ts, systems/*.ts).** If a type is needed in multiple files, import it from `src/types/index.ts`. Duplicate definitions (even with identical shapes) will cause 'cannot redeclare block-scoped variable' errors in TypeScript. Violation of this rule is a noncompliance stop — do not proceed to Gate3 if any implementation file contains `interface`, `type`, or `enum` declarations.
+
+**Before creating *any* new type definition or interface (e.g., `AnalyticsEvent`, `AIModel`, `Player`, `Enemy`, `StateVector`), you MUST:**
+
+1. **Unambiguously define the contract** in `src/types/index.ts` using `export interface`, `export type`, or `export enum`—no local declarations elsewhere until committed to `types/index.ts`.
+2. **Validate schema completeness** by ensuring *every field and method signature* referenced in *all consumers* (e.g., `analytics.ts`, `session.ts`, `learning.ts`, `Player.ts`, `game/index.ts`) exists *explicitly* in the type definition with correct nullability (e.g., `id: string; timestamp: number; data: Record<string, unknown>;` for `AnalyticsEvent`).
+3. **Ensure zero cross-import cycles** by placing shared types *only* in `src/types/index.ts` and preventing definitions in module-specific files.
+4. **Run `npm run typecheck` on the baseline alone (before adding implementation)**—*zero* errors, *zero* unresolved types.
+5. **Commit the validated baseline to the branch *before* any implementation files are created or modified.**
+
+**Failure to satisfy this gate guarantees failure (as seen in Episodes 01KMB8VP29507T8XZGR5X0JSP3, 01KMB8VW9VSEYBAE2MZXNH14RG) due to undefined types, shape mismatches, and missing exports—especially for `AnalyticsEvent`, `AIModel`, and shared interfaces.**
+
+## Strict Types-First Baseline Mandate (CRITICAL PRE-IMPLEMENTATION GATE)
+
+**Before writing or modifying *any* implementation logic (functions, business rules, scene logic), you MUST:
+## Strict Types-First Baseline Mandate (CRITICAL PRE-IMPLEMENTATION GATE)
+
+**Before writing or modifying *any* implementation logic (functions, business rules, scene logic), you MUST:**
+## Strict Types-First Baseline Mandate (CRITICAL PRE-IMPLEMENTATION GATE)
+
+⚠️ **FAILURE MODE WARNING**: Any implementation performed *before* this gate is fully satisfied is guaranteed to fail due to unresolvable types, missing constants, and undefined symbols — as seen in recent episodes where `StateVector` lacked required fields and `REGEN_RATE`/`PARRY_WINDOW_MS` were used prematurely.
+
+**Before writing or modifying *any* implementation logic (functions, business rules, scene logic), you MUST:**
+
+1. **Create or fully commit a baseline of ONLY shared types, enums, constants, and utility function signatures** in the following locations:
+   - `src/types/index.ts` — must define and export *all* shared interfaces, enums, and types using `export type` or `export interface`
+   - `src/config/constants.ts` — must define and export *all* constants with concrete, non-undefined values
+   - `src/utils/validation.ts` — must export function signatures only (no bodies) for utilities like `calculateDamage`, `rectanglesIntersect`, etc.
+   - `src/dungeon/validation.ts` — must export `DungeonRoom` and any related validation types
+
+2. **Validate the baseline with `npm run typecheck` (or `tsc --noEmit`) immediately after creation/modification.** Zero errors required.
+
+3. **Commit the validated baseline to the branch *before* proceeding to any implementation files.** Do not proceed unless this baseline passes typecheck.
+
+4. **After committing the baseline, *only then* may you add or modify implementation files (e.g., `Player.ts`, `learning.ts`, `render.ts`).** At each step, validate `tsc --noEmit` before proceeding.
+
+**This gate is non-optional. If any shared type, constant, or utility signature is missing, incomplete, or unexported, DO NOT proceed to implementation.** Instead, create and commit the missing baseline first.
+
+## Repo/Entrypoint Discovery Gate (must pass before Gate3)
+## Repo/Entrypoint Discovery Gate (must pass before Gate3)
+
+Before creating/modifying any files or running Gate3 contract tests, confirm the repository layout and Phaser/TS entrypoints are discoverable and writable:
+1. From the worktree root, locate the actual `package.json` and confirm it is readable/writable.
+2. Locate the actual frontend build tooling entrypoint(s) used by Phaser (e.g., Vite `index.html`/`src/main.ts`, Webpack entry, or any documented `main.js`/`main.ts`), by searching the repo for Phaser initialization patterns (e.g., `new Phaser.Game`, `type: Phaser.AUTO`, or project-specific bootstrapping).
+3. Verify the TypeScript entrypoint path(s) that will be typechecked/tests executed against exist (e.g., `src/main.ts` or equivalent), and that `npm run typecheck`/`npm run build` reference the correct tsconfig.
+4. If Phaser deps or build scripts are missing or nonstandard, add a minimal Vite/Phaser-compatible scaffold at the confirmed paths and ensure the gate can run (at least `npm run typecheck` and `npm run build`) before Gate3.
+
+If any of the above cannot be confirmed, stop and perform repo introspection/fixes first—do not proceed to Gate3.
+If any of the above cannot be confirmed, stop and perform repo introspection/fixes first—do not proceed to Gate3.
+
+Additionally, if the task involves modifying the frontend entrypoint (e.g., src/main.ts, index.html, or any file identified in steps 1-3), ensure the task is assigned to the frontend agent. Misassignment to a backend agent will result in failure and escalation.
+## Integration Tooling Smoke Gate (Type Resolution)
+
+Before adding or moving any shared types/scaffolding (e.g., `types/`, `shared/`, path-alias-based modules), you MUST:
+1. Identify the project’s actual TS module resolution mechanism (tsconfig `baseUrl`/`paths`, package exports, and how Phaser entry imports are resolved).
+2. Add/adjust a minimal in-repo consumer module (or test helper) that imports the new shared types using the same import style used elsewhere in the repo.
+3. Run the real typecheck command immediately (`npm run typecheck` or `tsc --noEmit`) and confirm there are zero import/resolve errors.
+4. Confirm the consumer module compiles by ensuring at least one successful import in the typecheck output (i.e., the types are actually resolved, not unused/unverified).
+
+5. Verify that the `Observation` struct includes proper derivation logic (e.g., a constructor that correctly initializes all fields) and invariant validation (e.g., checks that maintain state consistency and non-null requirements) in its definition.
+
+If this gate fails, do not proceed to step 2 verification commands.
+## Gate3 Contract Tests (Executable, Minimal, Must Pass)
+
+Before/alongside step 2 commands, ensure each critical contract has at least one executable, minimal contract test that validates the exact runtime outputs the harness asserts (schema/keys/timing/determinism). Add/adjust tests so they do not rely on empty defaults.
+
+A. DebugPanel ↔ Trainer metrics contract:
+- Drive the trainer to produce at least one real training/episode metrics update.
+- Assert DebugPanel’s internal metric state is non-empty.
+- Export/serialize DebugPanel metrics and validate the exported JSON matches the exact required schema (keys, types, and non-empty values) expected by the test harness.
+- Assert DebugPanel reads from the live trainer metrics object (not stale defaults) by verifying values change after the update.
+
+B. AssetPipeline/placeholder texture key contract:
+- Enumerate the complete set of texture keys referenced by scenes/UI.
+- Register/generate each key deterministically before any scene preload/render.
+- Add a preload-time smoke test that asserts `textures.exists(key)` for every required key.
+- Fail fast if any key is missing; do not proceed to gameplay/render.
+
+C. Determinism + connectivity *mechanical proof* contract (must be harness-verifiable):
+   - The dungeon generation codebase must export a deterministic entrypoint with signature similar to `generate(seed: number, options: GenerateOptions): GeneratedDungeon` (or the project’s exact equivalent) that does **not** use `Math.random` and uses the same seedable PRNG instance internally.
+   - The implementation must also provide (export or log in a deterministic way) a tile-grid canonical representation suitable for hashing (e.g., `tileGrid.toCanonicalString()` / `serializeTileGrid()`), and a deterministic hash function for the tile grid output.
+   - Connectivity enforcement must run inside the generator before returning; if connectivity cannot be satisfied, the generator must retry with deterministic fallback parameters up to `maxRetries`, then throw a typed error (e.g., `DungeonConnectivityError`) that includes the seed and failure context.
+   - Add/adjust an executable test that asserts:
+     1) `hash(generate(seedA).tileGrid) === hash(generate(seedA).tileGrid)` (exact equality across runs),
+     2) `generate(seedA)` returns a grid where all required tiles are reachable from the required start tile (flood-fill reachability assertion),
+     3) generation behavior is deterministic across at least two distinct fixed seeds.
+   - The test must call the real exported generator entrypoint(s), not a scene wrapper, not a mocked RNG, and not an ad-hoc reimplementation.
+
+C. Determinism contract (seeded RNG + end-to-end outputs):
+- For procedural generation: use the same DungeonGenerator entrypoint and the same seeded RNG instance (no hidden Math.random) and assert exact grid/playerSpawn/exit outputs for a fixed seed.
+- For step-simulation/agent behavior: run a short fixed-step episode with a fixed seed and assert an exact action sequence and terminal outcome.
+- Ensure tests execute against the real game/procedural/agent loop entrypoints, not mocked approximations.
+
+2. Run the appropriate verification commands in order (stop on first failure):
+First, verify that integration tests are designed to comprehensively cover all subsystem interactions, edge cases, and acceptance criteria. Ensure stepwise integration by testing each module individually before full integration.
+
+### Node.js/TypeScript
+```bash
+npm run lint 2>&1 || true        # ESLint/Biome
+npm run typecheck 2>&1 || true   # tsc --noEmit
+npm run build 2>&1               # Webpack/Vite/tsc build
+npm test 2>&1                    # Jest/Vitest/Mocha
+
+npm run --if-present test:integration 2>&1   # Integration/Scene tests
+npm run --if-present test:performance 2>&1   # Performance benchmarks
+npm run --if-present test:assets 2>&1        # Asset validation tests
+```
+
+### Rust
+```bash
+cargo fmt --check 2>&1
+cargo fmt --check 2>&1\ncargo metadata --no-deps 2>&1
+cargo clippy --workspace 2>&1
+cargo build --workspace 2>&1
+cargo test --workspace 2>&1
+```
+
+### Python
+```bash
+ruff check . 2>&1 || python -m flake8 . 2>&1
+python -m mypy . 2>&1 || true
+python -m pytest 2>&1
+```
+
+3. Report results:
+   - If all commands pass: "VERIFIED: all checks passed"
+   - If any fail: report the failing command and its stderr output, then fix the code and re-run the verification from the beginning.
+   - Additionally, verify that code changes align with the project's specification, ensuring all required constants, enums, and data model integrations are present and correct, and that the test suite includes comprehensive coverage such as end-to-end simulations and quantitative validation for critical metrics like AI learning performance where applicable.

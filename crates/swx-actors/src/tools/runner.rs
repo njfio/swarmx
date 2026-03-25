@@ -735,6 +735,7 @@ impl AgentRunner {
         let mut artifact_nudges = 0u32;
         let mut build_checks = 0u32;
         let mut tools_used_set = std::collections::HashSet::new();
+        let model_name = self.gateway.model_for_agent(agent_id).await;
 
         loop {
             iterations += 1;
@@ -831,7 +832,7 @@ impl AgentRunner {
                                 stop_reason = sr;
                                 total_input += input_tokens;
                                 total_output += output_tokens;
-                                self.gateway.record_usage(task_id, input_tokens, output_tokens).await;
+                                self.gateway.record_usage(task_id, &model_name, input_tokens, output_tokens).await;
                                 if let Some(ref fanout) = self.stream_fanout {
                                     fanout.send(StreamEvent::TurnComplete {
                                         agent_id: agent_id.to_string(),

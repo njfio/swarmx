@@ -118,8 +118,8 @@ impl Tool for QueryPeerTool {
 
         // Send the query message to the Conductor
         let msg = Message::new(
-            self.agent_id,
-            target,
+            self.agent_id.clone(),
+            target.clone(),
             MessageKind::Query,
             self.task_id,
             MessagePayload::Query {

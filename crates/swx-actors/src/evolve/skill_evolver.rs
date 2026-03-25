@@ -151,6 +151,7 @@ impl Actor for SkillEvolver {
 
             let task_id_str = task_id.to_string();
             let mut full_response = String::new();
+            let model_name = self.gateway.model_for_agent(&self.id()).await;
 
             match self
                 .gateway
@@ -168,7 +169,7 @@ impl Actor for SkillEvolver {
                                 ..
                             } => {
                                 self.gateway
-                                    .record_usage(&task_id_str, input_tokens, output_tokens)
+                                    .record_usage(&task_id_str, &model_name, input_tokens, output_tokens)
                                     .await;
                             }
                             ChatEvent::Error(e) => {
@@ -317,6 +318,7 @@ impl Actor for SkillEvolver {
 
             let task_id_str = task_id.to_string();
             let mut full_response = String::new();
+            let model_name = self.gateway.model_for_agent(&self.id()).await;
 
             match self
                 .gateway
@@ -334,7 +336,7 @@ impl Actor for SkillEvolver {
                                 ..
                             } => {
                                 self.gateway
-                                    .record_usage(&task_id_str, input_tokens, output_tokens)
+                                    .record_usage(&task_id_str, &model_name, input_tokens, output_tokens)
                                     .await;
                             }
                             ChatEvent::Error(e) => {

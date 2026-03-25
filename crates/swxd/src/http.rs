@@ -103,6 +103,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Config (hot-reload)
         .route("/api/config/models", get(get_model_routing).post(set_model_routing))
         .route("/api/config/tiers", get(get_model_tiers).post(set_model_tiers))
+        // Cost tracking
+        .route("/api/cost", get(get_cost))
         // Health
         .route("/api/health", get(health))
         .layer(CorsLayer::permissive())
@@ -202,7 +204,7 @@ fn task_to_json(task: &Task) -> TaskJson {
         description: task.description.clone(),
         state: state_label(&task.state),
         state_reason: state_reason(&task.state),
-        agent: task.agent.map(|a| strip_at(&a.to_string())),
+        agent: task.agent.as_ref().map(|a| strip_at(&a.to_string())),
         parent_id: task.parent_id.map(|id| id.to_string()),
         tokens_used: task.tokens_used,
         created_at: task.created_at.to_rfc3339(),
@@ -524,6 +526,18 @@ async fn set_model_tiers(
         expensive: body.expensive.clone(),
     }).await;
     Ok(Json(serde_json::json!({ "ok": true, "cheap": body.cheap, "expensive": body.expensive })))
+}
+
+/// GET /api/cost — session LLM cost summary.
+async fn get_cost(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let microcents = state.gateway.session_cost_microcents();
+    let dollars = state.gateway.session_cost_dollars();
+    let tokens = state.gateway.session_tokens_used();
+    Json(serde_json::json!({
+        "session_cost_dollars": dollars,
+        "session_cost_microcents": microcents,
+        "session_tokens_used": tokens,
+    }))
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<HealthJson> {
@@ -1163,7 +1177,7 @@ async fn task_graph(
             id: t.id.to_string(),
             title: t.title.clone(),
             state: state_label(&t.state),
-            agent: t.agent.map(|a| strip_at(&a.to_string())),
+            agent: t.agent.as_ref().map(|a| strip_at(&a.to_string())),
         })
         .collect();
 

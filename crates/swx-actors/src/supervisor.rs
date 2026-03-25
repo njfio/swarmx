@@ -111,13 +111,14 @@ impl Supervisor {
         let handle = mailbox::spawn(actor, self.outbox_tx.clone());
         info!(agent = %agent_id, "supervisor: actor registered");
 
+        let key = agent_id.clone();
         self.actors.insert(agent_id, ActorEntry {
             handle,
             factory,
             restart_count: 0,
             circuit_open: false,
         });
-        &self.actors[&agent_id].handle
+        &self.actors[&key].handle
     }
 
     /// Get a reference to an actor's handle for sending messages.
@@ -143,7 +144,7 @@ impl Supervisor {
 
     /// List all registered agent IDs.
     pub fn agent_ids(&self) -> Vec<AgentId> {
-        self.actors.keys().copied().collect()
+        self.actors.keys().cloned().collect()
     }
 
     /// Run a single health check cycle. Returns list of agents that were restarted
@@ -155,7 +156,7 @@ impl Supervisor {
         // Collect IDs of crashed actors
         let crashed: Vec<AgentId> = self.actors.iter()
             .filter(|(_, entry)| !entry.handle.is_alive() && !entry.circuit_open)
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .collect();
 
         for agent_id in crashed {
@@ -170,7 +171,7 @@ impl Supervisor {
                     restarts = entry.restart_count,
                     "supervisor: circuit breaker opened — max restarts exceeded"
                 );
-                circuit_opened.push(agent_id);
+                circuit_opened.push(agent_id.clone());
 
                 if let Some(tx) = &self.event_tx {
                     let _ = tx.send(SupervisorEvent::CircuitBreakerOpened {
@@ -192,11 +193,11 @@ impl Supervisor {
 
                 let new_actor = entry.factory.create();
                 entry.handle = mailbox::spawn(new_actor, self.outbox_tx.clone());
-                restarted.push(agent_id);
+                restarted.push(agent_id.clone());
 
                 if let Some(tx) = &self.event_tx {
                     let _ = tx.send(SupervisorEvent::ActorRestarted {
-                        agent_id,
+                        agent_id: agent_id.clone(),
                         restart_count: entry.restart_count,
                     }).await;
                 }
@@ -262,7 +263,7 @@ impl Supervisor {
                 } else {
                     AgentState::Crashed
                 };
-                (*id, state, entry.circuit_open, entry.restart_count)
+                (id.clone(), state, entry.circuit_open, entry.restart_count)
             })
             .collect()
     }
@@ -287,7 +288,7 @@ mod tests {
 
     #[async_trait]
     impl Actor for CrashingActor {
-        fn id(&self) -> AgentId { self.id }
+        fn id(&self) -> AgentId { self.id.clone() }
 
         async fn handle(&mut self, _msg: Message) -> anyhow::Result<Vec<Message>> {
             self.msgs_handled += 1;
@@ -311,14 +312,14 @@ mod tests {
     impl ActorFactory for CrashingFactory {
         fn create(&self) -> Box<dyn Actor> {
             Box::new(CrashingActor {
-                id: self.id,
+                id: self.id.clone(),
                 crash_count: self.crash_count.clone(),
                 crash_after: self.crash_after,
                 msgs_handled: 0,
             })
         }
 
-        fn agent_id(&self) -> AgentId { self.id }
+        fn agent_id(&self) -> AgentId { self.id.clone() }
     }
 
     /// Simple healthy actor for testing.
@@ -328,7 +329,7 @@ mod tests {
 
     #[async_trait]
     impl Actor for HealthyActor {
-        fn id(&self) -> AgentId { self.id }
+        fn id(&self) -> AgentId { self.id.clone() }
 
         async fn handle(&mut self, _msg: Message) -> anyhow::Result<Vec<Message>> {
             Ok(vec![])
@@ -343,9 +344,9 @@ mod tests {
 
     impl ActorFactory for HealthyFactory {
         fn create(&self) -> Box<dyn Actor> {
-            Box::new(HealthyActor { id: self.id })
+            Box::new(HealthyActor { id: self.id.clone() })
         }
-        fn agent_id(&self) -> AgentId { self.id }
+        fn agent_id(&self) -> AgentId { self.id.clone() }
     }
 
     fn test_config() -> SupervisorConfig {

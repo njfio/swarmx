@@ -515,6 +515,7 @@ impl SolutionTreeAgent {
     async fn call_llm_for_strategies(&self, messages: &[ChatMessage]) -> Vec<String> {
         let call_id = Ulid::new().to_string();
         let mut full_response = String::new();
+        let model_name = self.gateway.model_for_agent(&self.id()).await;
 
         match self
             .gateway
@@ -528,7 +529,7 @@ impl SolutionTreeAgent {
                         ChatEvent::TextDelta(text) => full_response.push_str(&text),
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
                             self.gateway
-                                .record_usage(&call_id, input_tokens, output_tokens)
+                                .record_usage(&call_id, &model_name, input_tokens, output_tokens)
                                 .await;
                         }
                         ChatEvent::Error(e) => {

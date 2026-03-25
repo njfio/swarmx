@@ -169,6 +169,7 @@ pub(crate) async fn run_single_llm_call(
     use tokio_stream::StreamExt;
 
     let mut full_response = String::new();
+    let model_name = gateway.model_for_agent(agent_id).await;
     match gateway.chat(agent_id, task_id_str, messages, &[]).await {
         Ok(stream) => {
             tokio::pin!(stream);
@@ -176,7 +177,7 @@ pub(crate) async fn run_single_llm_call(
                 match event {
                     ChatEvent::TextDelta(text) => full_response.push_str(&text),
                     ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                        gateway.record_usage(task_id_str, input_tokens, output_tokens).await;
+                        gateway.record_usage(task_id_str, &model_name, input_tokens, output_tokens).await;
                     }
                     ChatEvent::ToolUse(_) | ChatEvent::Error(_) => {}
                 }

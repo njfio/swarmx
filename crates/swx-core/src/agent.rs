@@ -1,8 +1,7 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, Deserializer};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AgentId {
     // Orchestration
     Conductor,
@@ -42,6 +41,54 @@ pub enum AgentId {
     LibraryCurator,
     // Internal (no actor, used for budget tracking only)
     Summarizer,
+    // User-defined agents loaded from .swx/agents/*.md
+    Custom(String),
+}
+
+impl Serialize for AgentId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let s = match self {
+            AgentId::Conductor => "conductor".to_string(),
+            AgentId::Spec => "spec".to_string(),
+            AgentId::Architect => "architect".to_string(),
+            AgentId::Planner => "planner".to_string(),
+            AgentId::Frontend => "frontend".to_string(),
+            AgentId::Backend => "backend".to_string(),
+            AgentId::Api => "api".to_string(),
+            AgentId::Data => "data".to_string(),
+            AgentId::Infra => "infra".to_string(),
+            AgentId::Integrator => "integrator".to_string(),
+            AgentId::Refactor => "refactor".to_string(),
+            AgentId::Debug => "debug".to_string(),
+            AgentId::Migrate => "migrate".to_string(),
+            AgentId::A11y => "a11y".to_string(),
+            AgentId::I18n => "i18n".to_string(),
+            AgentId::Tester => "tester".to_string(),
+            AgentId::Reviewer => "reviewer".to_string(),
+            AgentId::Security => "security".to_string(),
+            AgentId::Perf => "perf".to_string(),
+            AgentId::Docs => "docs".to_string(),
+            AgentId::Qa => "qa".to_string(),
+            AgentId::Merger => "merger".to_string(),
+            AgentId::Resolver => "resolver".to_string(),
+            AgentId::Reflection => "reflection".to_string(),
+            AgentId::SkillEvolver => "skill_evolver".to_string(),
+            AgentId::ScaffoldEvolver => "scaffold_evolver".to_string(),
+            AgentId::MemoryConsolidator => "memory_consolidator".to_string(),
+            AgentId::SolutionTree => "solution_tree".to_string(),
+            AgentId::LibraryCurator => "library_curator".to_string(),
+            AgentId::Summarizer => "summarizer".to_string(),
+            AgentId::Custom(name) => format!("custom:{}", name),
+        };
+        serializer.serialize_str(&s)
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.parse::<AgentId>().map_err(serde::de::Error::custom)
+    }
 }
 
 impl fmt::Display for AgentId {
@@ -77,6 +124,7 @@ impl fmt::Display for AgentId {
             AgentId::SolutionTree => "solution_tree",
             AgentId::LibraryCurator => "library_curator",
             AgentId::Summarizer => "summarizer",
+            AgentId::Custom(name) => return write!(f, "@custom:{}", name),
         };
         write!(f, "@{}", name)
     }
@@ -88,6 +136,15 @@ impl std::str::FromStr for AgentId {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         // Strip optional @ prefix
         let name = s.strip_prefix('@').unwrap_or(s);
+
+        // Check for custom: prefix
+        if let Some(custom_name) = name.strip_prefix("custom:") {
+            if custom_name.is_empty() {
+                return Err("custom agent name cannot be empty".to_string());
+            }
+            return Ok(AgentId::Custom(custom_name.to_string()));
+        }
+
         match name.to_lowercase().as_str() {
             "conductor" => Ok(AgentId::Conductor),
             "spec" => Ok(AgentId::Spec),
@@ -162,6 +219,33 @@ impl AgentId {
             | Self::ScaffoldEvolver | Self::MemoryConsolidator
             | Self::SolutionTree | Self::LibraryCurator
             | Self::Summarizer => AgentPool::Evolve,
+            // Custom agents default to Execution pool; callers can override via
+            // CustomAgentConfig.pool after loading the frontmatter.
+            Self::Custom(_) => AgentPool::Execution,
+        }
+    }
+
+    /// Returns the pool for custom agents with an explicit override.
+    /// For built-in agents this returns the same as `pool()`.
+    pub fn pool_or(&self, override_pool: Option<AgentPool>) -> AgentPool {
+        if let Some(p) = override_pool {
+            if matches!(self, Self::Custom(_)) {
+                return p;
+            }
+        }
+        self.pool()
+    }
+
+    /// Returns true if this is a user-defined custom agent.
+    pub fn is_custom(&self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+
+    /// Returns the custom agent name (without prefix), or None for built-in agents.
+    pub fn custom_name(&self) -> Option<&str> {
+        match self {
+            Self::Custom(name) => Some(name),
+            _ => None,
         }
     }
 }
@@ -202,5 +286,38 @@ mod tests {
         assert_eq!("Backend".parse::<AgentId>().unwrap(), AgentId::Backend);
         assert_eq!("skill_evolver".parse::<AgentId>().unwrap(), AgentId::SkillEvolver);
         assert!("nonexistent".parse::<AgentId>().is_err());
+    }
+
+    #[test]
+    fn custom_agent_id() {
+        let id = AgentId::Custom("shader-author".to_string());
+        assert_eq!(id.to_string(), "@custom:shader-author");
+        assert_eq!(id.pool(), AgentPool::Execution);
+        assert!(id.is_custom());
+        assert_eq!(id.custom_name(), Some("shader-author"));
+
+        // Serde roundtrip
+        let json = serde_json::to_string(&id).unwrap();
+        assert_eq!(json, "\"custom:shader-author\"");
+        let parsed: AgentId = serde_json::from_str(&json).unwrap();
+        assert_eq!(id, parsed);
+    }
+
+    #[test]
+    fn custom_agent_from_str() {
+        let id: AgentId = "custom:shader-author".parse().unwrap();
+        assert_eq!(id, AgentId::Custom("shader-author".to_string()));
+        let id2: AgentId = "@custom:shader-author".parse().unwrap();
+        assert_eq!(id2, AgentId::Custom("shader-author".to_string()));
+        assert!("custom:".parse::<AgentId>().is_err());
+    }
+
+    #[test]
+    fn custom_agent_pool_override() {
+        let id = AgentId::Custom("my-reviewer".to_string());
+        assert_eq!(id.pool(), AgentPool::Execution); // default
+        assert_eq!(id.pool_or(Some(AgentPool::Assurance)), AgentPool::Assurance);
+        // Built-in agent ignores override
+        assert_eq!(AgentId::Backend.pool_or(Some(AgentPool::Assurance)), AgentPool::Execution);
     }
 }

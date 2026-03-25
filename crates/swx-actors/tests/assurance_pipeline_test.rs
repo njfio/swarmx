@@ -45,12 +45,12 @@ struct StubApprovalAgent {
 #[async_trait::async_trait]
 impl Actor for StubApprovalAgent {
     fn id(&self) -> AgentId {
-        self.id
+        self.id.clone()
     }
 
     async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
         Ok(vec![Message::new(
-            self.id,
+            self.id.clone(),
             AgentId::Conductor,
             MessageKind::Status,
             msg.task_ref,
@@ -74,7 +74,7 @@ struct StubFeedbackAgent {
 #[async_trait::async_trait]
 impl Actor for StubFeedbackAgent {
     fn id(&self) -> AgentId {
-        self.id
+        self.id.clone()
     }
 
     async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
@@ -82,7 +82,7 @@ impl Actor for StubFeedbackAgent {
         use swx_core::message::{Feedback, Severity};
 
         Ok(vec![Message::new(
-            self.id,
+            self.id.clone(),
             AgentId::Conductor,
             MessageKind::Feedback,
             msg.task_ref,
