@@ -66,7 +66,7 @@ impl PlannerAgent {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             state: AgentState::Idle,
-            runner: AgentRunner::new(gateway),
+            runner: AgentRunner::new(gateway).with_max_iterations(20),
             skill_registry: None,
         }
     }

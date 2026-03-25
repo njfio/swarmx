@@ -59,7 +59,7 @@ impl ArchitectAgent {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             state: AgentState::Idle,
-            runner: AgentRunner::new(gateway),
+            runner: AgentRunner::new(gateway).with_max_iterations(15),
             skill_registry: None,
         }
     }
