@@ -2,6 +2,7 @@ pub mod a11y;
 pub mod api;
 pub mod architect;
 pub mod backend;
+pub mod custom;
 pub mod data;
 pub mod debug_agent;
 pub mod docs_agent;

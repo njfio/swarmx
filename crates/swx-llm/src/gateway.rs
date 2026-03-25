@@ -10,6 +10,31 @@ use crate::provider::*;
 use crate::resilience::{CircuitBreaker, RateLimiter, RetryConfig, with_retry};
 use swx_core::agent::{AgentId, AgentPool};
 
+/// Cost in microcents (1 microcent = $0.000001). Use u64 to avoid f64 atomics.
+/// $1.00 = 100_000_000 microcents.
+const MICROCENTS_PER_DOLLAR: u64 = 100_000_000;
+
+/// Per-model pricing in microcents per token (input, output).
+/// Prices are per-token; divide by 1_000_000 when computing from per-million pricing.
+fn price_per_token(model: &str) -> (u64, u64) {
+    let m = model.to_lowercase();
+    if m.contains("opus") {
+        (15_000, 75_000) // $15/$75 per 1M tokens
+    } else if m.contains("sonnet") {
+        (3_000, 15_000) // $3/$15 per 1M
+    } else if m.contains("haiku") {
+        (250, 1_250) // $0.25/$1.25 per 1M
+    } else if m.contains("minimax") {
+        (1_000, 5_000) // $1/$5 per 1M
+    } else if m.contains("gpt-4") {
+        (10_000, 30_000) // $10/$30 per 1M
+    } else if m.contains("gpt-3") || m.contains("nano") {
+        (500, 1_500) // $0.50/$1.50 per 1M
+    } else {
+        (3_000, 15_000) // default to sonnet pricing
+    }
+}
+
 /// Static 2-tier model assignment: cheap models for planning/assurance, expensive for execution.
 #[derive(Clone, Debug)]
 pub struct ModelTiers {
@@ -25,6 +50,7 @@ pub struct LlmGateway {
     model_tiers: RwLock<Option<ModelTiers>>,
     default_model: String,
     session_tokens: AtomicU64,
+    session_cost_microcents: AtomicU64,
     session_budget: Option<u64>,
     task_budgets: RwLock<HashMap<String, (u64, u64)>>, // task_id -> (budget, used)
     retry_config: RetryConfig,
@@ -41,6 +67,7 @@ impl LlmGateway {
             model_tiers: RwLock::new(None),
             default_model,
             session_tokens: AtomicU64::new(0),
+            session_cost_microcents: AtomicU64::new(0),
             session_budget,
             task_budgets: RwLock::new(HashMap::new()),
             retry_config: RetryConfig::default(),
@@ -228,9 +255,14 @@ impl LlmGateway {
         Ok(Box::pin(wrapped))
     }
 
-    pub async fn record_usage(&self, task_id: &str, input_tokens: u64, output_tokens: u64) {
+    pub async fn record_usage(&self, task_id: &str, model: &str, input_tokens: u64, output_tokens: u64) {
         let total = input_tokens + output_tokens;
         self.session_tokens.fetch_add(total, Ordering::Relaxed);
+
+        // Accumulate cost in microcents. Prices are per-million tokens.
+        let (input_price, output_price) = price_per_token(model);
+        let cost = (input_tokens * input_price + output_tokens * output_price) / 1_000_000;
+        self.session_cost_microcents.fetch_add(cost, Ordering::Relaxed);
 
         let mut budgets = self.task_budgets.write().await;
         if let Some((_budget, used)) = budgets.get_mut(task_id) {
@@ -240,6 +272,16 @@ impl LlmGateway {
 
     pub fn session_tokens_used(&self) -> u64 {
         self.session_tokens.load(Ordering::Relaxed)
+    }
+
+    /// Total session cost in microcents (1 microcent = $0.000001).
+    pub fn session_cost_microcents(&self) -> u64 {
+        self.session_cost_microcents.load(Ordering::Relaxed)
+    }
+
+    /// Total session cost in dollars.
+    pub fn session_cost_dollars(&self) -> f64 {
+        self.session_cost_microcents() as f64 / MICROCENTS_PER_DOLLAR as f64
     }
 
     /// Reset session token counter (e.g. after extending the budget).
@@ -360,7 +402,43 @@ mod tests {
     async fn gateway_token_tracking() {
         let gw = LlmGateway::new("test".into(), None);
         gw.set_task_budget("task-1", 1000).await;
-        gw.record_usage("task-1", 200, 100).await;
+        gw.record_usage("task-1", "claude-sonnet-4-6", 200, 100).await;
         assert_eq!(gw.session_tokens_used(), 300);
+    }
+
+    #[tokio::test]
+    async fn gateway_cost_tracking() {
+        let gw = LlmGateway::new("test".into(), None);
+        // 1M input tokens of opus = $15 = 1_500_000_000 microcents
+        // 1M output tokens of opus = $75 = 7_500_000_000 microcents
+        gw.record_usage("task-1", "claude-opus-4", 1_000_000, 0).await;
+        // Cost: 1_000_000 * 15_000 / 1_000_000 = 15_000 microcents = $0.00015
+        assert_eq!(gw.session_cost_microcents(), 15_000);
+
+        // Add some output tokens
+        gw.record_usage("task-1", "claude-opus-4", 0, 1_000_000).await;
+        // Cost: 1_000_000 * 75_000 / 1_000_000 = 75_000 microcents
+        assert_eq!(gw.session_cost_microcents(), 15_000 + 75_000);
+
+        // Test dollar conversion
+        let dollars = gw.session_cost_dollars();
+        assert!((dollars - 0.0009).abs() < 0.0001);
+    }
+
+    #[tokio::test]
+    async fn gateway_cost_tracking_different_models() {
+        let gw = LlmGateway::new("test".into(), None);
+
+        // Sonnet: 1M input = 3_000 microcents
+        gw.record_usage("task-1", "claude-sonnet-4", 1_000_000, 0).await;
+        assert_eq!(gw.session_cost_microcents(), 3_000);
+
+        // Haiku: 1M input = 250 microcents
+        gw.record_usage("task-2", "claude-haiku-3.5", 1_000_000, 0).await;
+        assert_eq!(gw.session_cost_microcents(), 3_000 + 250);
+
+        // Unknown model defaults to sonnet pricing
+        gw.record_usage("task-3", "unknown-model", 1_000_000, 0).await;
+        assert_eq!(gw.session_cost_microcents(), 3_000 + 250 + 3_000);
     }
 }

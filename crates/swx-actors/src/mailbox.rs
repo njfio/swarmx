@@ -17,7 +17,9 @@ pub fn spawn(
     let (tx, mut rx) = mpsc::channel::<Message>(MAILBOX_SIZE);
     let (state_tx, state_rx) = watch::channel(AgentState::Idle);
 
+    let id_inner = id.clone();
     let join_handle = tokio::spawn(async move {
+        let id = id_inner;
         info!(agent = %id, "actor started");
 
         while let Some(msg) = rx.recv().await {

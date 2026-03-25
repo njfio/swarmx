@@ -417,6 +417,7 @@ impl SwarmX for SwxService {
                     "cannot reassign task in state {}", current_state
                 )))?;
         }
+        let agent_id_display = agent_id.to_string();
         task.agent = Some(agent_id);
 
         {
@@ -434,7 +435,7 @@ impl SwarmX for SwxService {
 
         Ok(Response::new(pb::AckResponse {
             success: true,
-            message: format!("task {} reassigned to {}", task_id, agent_id),
+            message: format!("task {} reassigned to {}", task_id, agent_id_display),
         }))
     }
 
@@ -923,7 +924,7 @@ fn task_to_proto(task: &Task) -> pb::TaskResponse {
         title: task.title.clone(),
         description: task.description.clone(),
         state,
-        agent: task.agent.map(|a| a.to_string()),
+        agent: task.agent.as_ref().map(|a| a.to_string()),
         tokens_used: task.tokens_used,
         created_at: task.created_at.to_rfc3339(),
         updated_at: task.updated_at.to_rfc3339(),
@@ -1389,9 +1390,33 @@ async fn main() -> anyhow::Result<()> {
     conductor.set_skills_root(global_skills.clone());
     conductor.set_scaffolds_root(scaffolds_path.clone());
 
+    // Custom agents from .swx/agents/*.md
+    let custom_agents_dir = std::path::Path::new(".swx/agents");
+    let custom_configs = swx_actors::agents::custom::load_custom_agents(custom_agents_dir);
+    let mut custom_agent_ids: Vec<AgentId> = Vec::new();
+    for config in custom_configs {
+        let agent_id = AgentId::Custom(config.name.clone());
+        info!(
+            name = %config.name,
+            pool = ?config.pool,
+            model = ?config.model,
+            max_iterations = ?config.max_iterations,
+            "spawning custom agent"
+        );
+        let agent = swx_actors::agents::custom::CustomAgent::new(config, gateway.clone())
+            .with_query_context(query_ctx.clone())
+            .with_stream_fanout(stream_fanout.clone())
+            .with_skill_registry(skill_registry.clone());
+        conductor.register_agent(mailbox::spawn(Box::new(agent), outbox_tx.clone()));
+        custom_agent_ids.push(agent_id);
+    }
+    if !custom_agent_ids.is_empty() {
+        info!(count = custom_agent_ids.len(), "custom agents loaded from .swx/agents/");
+    }
+
     info!("agents registered");
 
-    let registered_agents = Arc::new(vec![
+    let mut registered_agents_vec = vec![
         // Orchestration
         AgentId::Conductor,
         // Planning
@@ -1429,7 +1454,9 @@ async fn main() -> anyhow::Result<()> {
         AgentId::SolutionTree,
         AgentId::LibraryCurator,
         AgentId::Summarizer,
-    ]);
+    ];
+    registered_agents_vec.extend(custom_agent_ids);
+    let registered_agents = Arc::new(registered_agents_vec);
 
     // Crash recovery: re-dispatch in-flight tasks from previous run.
     // Must use spawn_blocking because recover_tasks uses blocking_lock().
@@ -1466,7 +1493,8 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Memory pressure monitoring
+    // Memory pressure + cost budget monitoring
+    let cost_gateway = gateway.clone();
     tokio::spawn(async move {
         let threshold_kb = std::env::var("SWX_MEMORY_THRESHOLD_MB")
             .ok()
@@ -1479,8 +1507,23 @@ async fn main() -> anyhow::Result<()> {
             .unwrap_or(6144)
             * 1024;
 
+        // Cost budget thresholds in cents. Default: warn at $5 (500 cents), limit at $20 (2000 cents).
+        let cost_warn_cents: u64 = std::env::var("SWX_COST_WARN_CENTS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(500);
+        let cost_limit_cents: u64 = std::env::var("SWX_COST_LIMIT_CENTS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(2000);
+        // Convert cents to microcents: 1 cent = 1_000_000 microcents
+        let cost_warn_microcents = cost_warn_cents * 1_000_000;
+        let cost_limit_microcents = cost_limit_cents * 1_000_000;
+
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+
+            // Memory pressure check
             if let Ok(status) = tokio::fs::read_to_string("/proc/self/status").await {
                 if let Some(rss_line) = status.lines().find(|l| l.starts_with("VmRSS:")) {
                     if let Some(rss_kb) = rss_line
@@ -1503,6 +1546,22 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
+            }
+
+            // Cost budget check
+            let cost = cost_gateway.session_cost_microcents();
+            if cost >= cost_limit_microcents {
+                tracing::error!(
+                    cost_dollars = cost as f64 / 100_000_000.0,
+                    limit_dollars = cost_limit_cents as f64 / 100.0,
+                    "session cost LIMIT exceeded"
+                );
+            } else if cost >= cost_warn_microcents {
+                tracing::warn!(
+                    cost_dollars = cost as f64 / 100_000_000.0,
+                    warn_dollars = cost_warn_cents as f64 / 100.0,
+                    "session cost approaching limit"
+                );
             }
         }
     });

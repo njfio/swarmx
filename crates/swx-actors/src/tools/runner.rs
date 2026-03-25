@@ -1,5 +1,7 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use sha2::Digest;
 use swx_core::agent::AgentId;
@@ -7,7 +9,7 @@ use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::provider::{ChatEvent, ChatMessage, Role, StopReason, ToolCall, ToolResult};
 use tokio_stream::StreamExt;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::streaming::{StreamEvent, StreamFanOut};
 
@@ -40,6 +42,136 @@ const SUMMARIZER_TOOL_RESULT_MAX: usize = 200;
 const STALE_READ_FILE_MAX: usize = 800;
 /// Number of recent messages whose tool results are NOT compressed (freshness window).
 const TOOL_RESULT_FRESHNESS_WINDOW: usize = 8;
+/// Maximum number of files to keep in the per-task file content cache.
+const FILE_CACHE_MAX_ENTRIES: usize = 50;
+
+/// Cached file metadata and content for deduplication of repeated reads.
+struct CachedFile {
+    mtime: SystemTime,
+    size: u64,
+    content: String,
+    first_read_iteration: u32,
+    line_count: usize,
+}
+
+/// Per-task file content cache with LRU eviction.
+/// Keyed by the sandbox-relative path string that agents use in tool calls.
+/// Invalidated on mtime+size change or on write_file/edit_file to the same path.
+struct FileCache {
+    entries: HashMap<PathBuf, CachedFile>,
+    /// LRU access order — most recently accessed at the end.
+    access_order: Vec<PathBuf>,
+    max_entries: usize,
+    /// Sandbox root for resolving relative paths to absolute paths for stat.
+    sandbox_root: Option<PathBuf>,
+}
+
+impl FileCache {
+    fn new(max_entries: usize, sandbox_root: Option<PathBuf>) -> Self {
+        Self {
+            entries: HashMap::new(),
+            access_order: Vec::new(),
+            max_entries,
+            sandbox_root,
+        }
+    }
+
+    /// Check cache for a read_file call. Returns `Some(synthetic_message)` if the
+    /// file is cached and unchanged on disk (same mtime + size). Returns `None` on
+    /// cache miss or if the file has been modified since it was cached.
+    fn check(&mut self, rel_path: &str) -> Option<String> {
+        let abs = self.resolve(rel_path)?;
+        let meta = std::fs::metadata(&abs).ok()?;
+        let mtime = meta.modified().ok()?;
+        let size = meta.len();
+        let key = PathBuf::from(rel_path);
+
+        if let Some(cached) = self.entries.get(&key) {
+            if cached.mtime == mtime && cached.size == size {
+                // Extract values before mutable borrow for touch()
+                let first_iter = cached.first_read_iteration;
+                let lines = cached.line_count;
+                self.touch(&key);
+                debug!(path = rel_path, iteration = first_iter, "file cache hit");
+                return Some(format!(
+                    "[cached: {} unchanged since iteration {}, {} lines — use edit_file to modify]",
+                    rel_path, first_iter, lines
+                ));
+            }
+            // File changed on disk — remove stale entry
+            debug!(path = rel_path, "file cache stale, removing entry");
+            self.entries.remove(&key);
+            self.access_order.retain(|p| p != &key);
+        }
+        None
+    }
+
+    /// Store file content in cache after a successful read_file execution.
+    fn store(&mut self, rel_path: &str, content: &str, iteration: u32) {
+        let key = PathBuf::from(rel_path);
+        let abs = self.resolve(rel_path);
+        let (mtime, size) = abs
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| {
+                (
+                    m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    m.len(),
+                )
+            })
+            .unwrap_or((SystemTime::UNIX_EPOCH, 0));
+        let line_count = content.lines().count();
+
+        self.entries.insert(
+            key.clone(),
+            CachedFile {
+                mtime,
+                size,
+                content: content.to_owned(),
+                first_read_iteration: iteration,
+                line_count,
+            },
+        );
+        self.touch(&key);
+        self.evict_if_needed();
+        debug!(path = rel_path, lines = line_count, "file cache store");
+    }
+
+    /// Invalidate a cache entry. Called after write_file or edit_file.
+    fn invalidate(&mut self, rel_path: &str) {
+        let key = PathBuf::from(rel_path);
+        if self.entries.remove(&key).is_some() {
+            self.access_order.retain(|p| p != &key);
+            debug!(path = rel_path, "file cache invalidated");
+        }
+    }
+
+    /// Resolve a sandbox-relative path to an absolute path for stat.
+    fn resolve(&self, rel_path: &str) -> Option<PathBuf> {
+        self.sandbox_root.as_ref().map(|root| root.join(rel_path))
+    }
+
+    fn touch(&mut self, key: &Path) {
+        self.access_order.retain(|p| p != key);
+        self.access_order.push(key.to_path_buf());
+    }
+
+    fn evict_if_needed(&mut self) {
+        while self.entries.len() > self.max_entries {
+            if let Some(oldest) = self.access_order.first().cloned() {
+                self.entries.remove(&oldest);
+                self.access_order.remove(0);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Number of entries currently in the cache.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 
 /// Tracks a tool call signature for loop detection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -130,9 +262,121 @@ fn estimate_message_tokens(msg: &ChatMessage) -> usize {
     (chars + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN
 }
 
+/// Identify tool-call groups: each assistant message containing tool_calls is paired
+/// with the immediately following user message containing tool_results.  Returns a
+/// list of `(assistant_idx, result_idx)` pairs.  Messages that don't participate in a
+/// tool-call pair are not included.
+fn find_tool_call_groups(messages: &[ChatMessage]) -> Vec<(usize, usize)> {
+    let mut groups = Vec::new();
+    let mut i = 0;
+    while i < messages.len() {
+        if messages[i].role == Role::Assistant && !messages[i].tool_calls.is_empty() {
+            // The next message should be the User message carrying tool_results.
+            let result_idx = i + 1;
+            if result_idx < messages.len()
+                && messages[result_idx].role == Role::User
+                && !messages[result_idx].tool_results.is_empty()
+            {
+                groups.push((i, result_idx));
+                i += 2; // skip past both
+                continue;
+            }
+        }
+        i += 1;
+    }
+    groups
+}
+
+/// Given a set of kept indices and the full message list, enforce tool-call pair
+/// integrity: if either half of a tool-call group is kept, ensure the other half is
+/// also kept.  Returns the adjusted set of kept indices (sorted).
+fn enforce_tool_call_pairs(messages: &[ChatMessage], kept: &[usize]) -> Vec<usize> {
+    let groups = find_tool_call_groups(messages);
+    let mut kept_set: std::collections::HashSet<usize> = kept.iter().copied().collect();
+    for &(assistant_idx, result_idx) in &groups {
+        let has_assistant = kept_set.contains(&assistant_idx);
+        let has_result = kept_set.contains(&result_idx);
+        if has_assistant && !has_result {
+            // Keeping tool_calls without results → drop the assistant message instead
+            kept_set.remove(&assistant_idx);
+        } else if has_result && !has_assistant {
+            // Keeping tool_results without the preceding tool_calls → drop the result
+            kept_set.remove(&result_idx);
+        }
+        // If both present or both absent, no adjustment needed.
+    }
+    let mut result: Vec<usize> = kept_set.into_iter().collect();
+    result.sort();
+    result
+}
+
+/// Given a proposed trim boundary index inside the middle section, walk backward to
+/// find a safe boundary that does not split a tool-call group.
+/// `target_idx` is the first index we want to *drop* (everything before it in the
+/// middle section is dropped).  Returns the adjusted index.
+fn find_safe_trim_boundary(messages: &[ChatMessage], target_idx: usize) -> usize {
+    if target_idx == 0 || target_idx >= messages.len() {
+        return target_idx;
+    }
+    let msg = &messages[target_idx];
+    // If the boundary falls on a tool-result message (User with tool_results),
+    // walk back to also drop the preceding assistant tool_calls message.
+    if msg.role == Role::User && !msg.tool_results.is_empty() && target_idx > 0 {
+        let prev = &messages[target_idx - 1];
+        if prev.role == Role::Assistant && !prev.tool_calls.is_empty() {
+            return target_idx - 1;
+        }
+    }
+    // If the boundary falls right after an assistant with tool_calls, the result
+    // message at target_idx+1 would be orphaned without the assistant — include it.
+    if msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
+        // The assistant is being kept (it's at the boundary — first kept message).
+        // Make sure the next message (result) is also on the kept side.  Since
+        // everything >= target_idx is kept, target_idx+1 is already kept.  No change.
+    }
+    target_idx
+}
+
+/// Validate that no orphaned tool results exist in the message sequence.
+/// Returns `true` if the sequence is valid (every tool_result message is immediately
+/// preceded by an assistant message with tool_calls).
+fn validate_tool_call_integrity(messages: &[ChatMessage]) -> bool {
+    for (i, msg) in messages.iter().enumerate() {
+        // Check: user message with tool_results must follow an assistant with tool_calls
+        if msg.role == Role::User && !msg.tool_results.is_empty() {
+            if i == 0 {
+                return false; // tool_result at the very start — orphaned
+            }
+            let prev = &messages[i - 1];
+            if prev.role != Role::Assistant || prev.tool_calls.is_empty() {
+                return false; // orphaned tool_result
+            }
+        }
+        // Check: assistant message with tool_calls must be followed by user with tool_results
+        // (unless it's the very last message, which can happen mid-conversation)
+        if msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
+            if i + 1 < messages.len() {
+                let next = &messages[i + 1];
+                // The next message should carry tool_results (or be a User correction
+                // like the loop-detection prompt, which has empty tool_results).  We
+                // only flag it as invalid if the next message is *not* a User message
+                // at all — a bare assistant→assistant sequence is always wrong.
+                if next.role == Role::Assistant {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Trim conversation history to fit within token budget.
 /// Always preserves: messages[0] (system prompt), messages[1] (initial user message),
 /// and the last MIN_PRESERVED_MESSAGES messages. Drops middle messages when over budget.
+///
+/// Tool-call integrity: assistant messages with `tool_calls` and their paired user
+/// messages with `tool_results` are treated as atomic groups — either both are kept or
+/// both are dropped — to prevent "tool call result does not follow tool call" errors.
 fn trim_context(messages: &mut Vec<ChatMessage>, max_tokens: usize) {
     if messages.len() <= 2 + MIN_PRESERVED_MESSAGES {
         return; // Nothing to trim
@@ -150,8 +394,10 @@ fn trim_context(messages: &mut Vec<ChatMessage>, max_tokens: usize) {
     let preserved_tokens = preserved_start + preserved_end;
 
     if preserved_tokens >= max_tokens {
-        // Even preserved messages exceed budget; just keep system + initial + recent
-        let tail: Vec<ChatMessage> = messages.split_off(tail_start);
+        // Even preserved messages exceed budget; just keep system + initial + recent.
+        // Snap tail_start to a safe boundary so we don't orphan tool results.
+        let safe_tail_start = find_safe_trim_boundary(messages, tail_start);
+        let tail: Vec<ChatMessage> = messages.split_off(safe_tail_start);
         messages.truncate(2);
         messages.push(ChatMessage::new(
             Role::User,
@@ -162,28 +408,79 @@ fn trim_context(messages: &mut Vec<ChatMessage>, max_tokens: usize) {
             preserved = messages.len(),
             "context heavily trimmed — only system prompt + initial + recent turns remain"
         );
+        debug_assert!(
+            validate_tool_call_integrity(messages),
+            "tool-call integrity violated after heavy trim"
+        );
         return;
     }
 
     // Remove middle messages (oldest first) until within budget
     let budget_for_middle = max_tokens - preserved_tokens;
 
-    // Scan from newest middle message backward, accumulating tokens
+    // Scan from newest middle message backward, accumulating tokens.
+    // We accumulate tool-call groups atomically: if we pick up one half
+    // of a group we must pick up the other half too (or drop both).
     let middle_msgs: Vec<(usize, usize)> = messages[2..tail_start]
         .iter()
         .enumerate()
         .map(|(i, m)| (2 + i, estimate_message_tokens(m)))
         .collect();
 
+    let groups = find_tool_call_groups(messages);
+    // Build a map from each index to its partner (if in a group).
+    let mut partner_of: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for &(a, r) in &groups {
+        partner_of.insert(a, r);
+        partner_of.insert(r, a);
+    }
+
+    // Build a token-cost map for middle indices
+    let token_map: std::collections::HashMap<usize, usize> = middle_msgs.iter().copied().collect();
+
     let mut kept_indices: Vec<usize> = Vec::new();
-    let mut running = 0;
+    let mut running = 0usize;
+    // Track which indices we've already decided on (either kept or skipped as a group)
+    let mut decided: std::collections::HashSet<usize> = std::collections::HashSet::new();
+
     for &(idx, tokens) in middle_msgs.iter().rev() {
-        if running + tokens <= budget_for_middle {
-            running += tokens;
-            kept_indices.push(idx);
+        if decided.contains(&idx) {
+            continue;
+        }
+        // Determine the group cost: this message + its partner (if any, and if the
+        // partner is also in the middle section).
+        let (group_cost, group_indices) = if let Some(&partner) = partner_of.get(&idx) {
+            if let Some(&partner_tokens) = token_map.get(&partner) {
+                // Both halves are in the middle — treat as atomic group
+                (tokens + partner_tokens, vec![idx, partner])
+            } else {
+                // Partner is in the preserved tail or head — we can only keep this
+                // half if its partner is also preserved.  Since the partner is in the
+                // tail (preserved), keeping this half is fine.
+                (tokens, vec![idx])
+            }
+        } else {
+            (tokens, vec![idx])
+        };
+
+        if running + group_cost <= budget_for_middle {
+            running += group_cost;
+            for gi in &group_indices {
+                kept_indices.push(*gi);
+                decided.insert(*gi);
+            }
+        } else {
+            // Not enough budget for the whole group — drop all of it
+            for gi in &group_indices {
+                decided.insert(*gi);
+            }
         }
     }
+
     kept_indices.sort();
+
+    // Final integrity pass: enforce that no half-pairs slipped through
+    let kept_indices = enforce_tool_call_pairs(messages, &kept_indices);
 
     let trimmed_count = middle_msgs.len() - kept_indices.len();
     if trimmed_count == 0 {
@@ -208,6 +505,11 @@ fn trim_context(messages: &mut Vec<ChatMessage>, max_tokens: usize) {
     ));
     messages.extend(kept_middle);
     messages.extend(tail);
+
+    debug_assert!(
+        validate_tool_call_integrity(messages),
+        "tool-call integrity violated after trim"
+    );
 
     info!(
         trimmed = trimmed_count,
@@ -353,6 +655,9 @@ pub struct AgentRunner {
     stream_fanout: Option<StreamFanOut>,
     /// Sandbox root for computing artifact checksums. If None, checksums are "unknown".
     sandbox_root: Option<std::path::PathBuf>,
+    /// Per-task file content cache. Eliminates redundant read_file calls when the
+    /// file has not changed (validated via mtime + file size).
+    file_cache: FileCache,
 }
 
 impl AgentRunner {
@@ -364,6 +669,7 @@ impl AgentRunner {
             summarization_threshold: DEFAULT_SUMMARIZATION_THRESHOLD,
             stream_fanout: None,
             sandbox_root: None,
+            file_cache: FileCache::new(FILE_CACHE_MAX_ENTRIES, None),
         }
     }
 
@@ -395,17 +701,19 @@ impl AgentRunner {
 
     /// Set the sandbox root for computing real artifact checksums.
     pub fn with_sandbox_root(mut self, root: std::path::PathBuf) -> Self {
+        self.file_cache.sandbox_root = Some(root.clone());
         self.sandbox_root = Some(root);
         self
     }
 
     /// Set sandbox root on an existing runner (for per-task worktree paths).
     pub fn set_sandbox_root(&mut self, root: std::path::PathBuf) {
+        self.file_cache.sandbox_root = Some(root.clone());
         self.sandbox_root = Some(root);
     }
 
     pub async fn run(
-        &self,
+        &mut self,
         agent_id: &AgentId,
         task_id: &str,
         system_prompt: &str,
@@ -427,6 +735,7 @@ impl AgentRunner {
         let mut artifact_nudges = 0u32;
         let mut build_checks = 0u32;
         let mut tools_used_set = std::collections::HashSet::new();
+        let model_name = self.gateway.model_for_agent(agent_id).await;
 
         loop {
             iterations += 1;
@@ -523,7 +832,7 @@ impl AgentRunner {
                                 stop_reason = sr;
                                 total_input += input_tokens;
                                 total_output += output_tokens;
-                                self.gateway.record_usage(task_id, input_tokens, output_tokens).await;
+                                self.gateway.record_usage(task_id, &model_name, input_tokens, output_tokens).await;
                                 if let Some(ref fanout) = self.stream_fanout {
                                     fanout.send(StreamEvent::TurnComplete {
                                         agent_id: agent_id.to_string(),
@@ -657,7 +966,37 @@ impl AgentRunner {
                 for tc in &turn_tool_calls {
                     info!(tool = %tc.name, id = %tc.id, "executing tool call");
                     tools_used_set.insert(tc.name.clone());
-                    let result = tools.execute(&tc.name, &tc.id, tc.input.clone()).await;
+
+                    // --- File cache: intercept read_file calls ---
+                    let result = if tc.name == "read_file" {
+                        let path_str = tc.input["path"].as_str().unwrap_or("");
+                        let has_offset = tc.input.get("offset").and_then(|v| v.as_i64()).is_some();
+                        let has_limit = tc.input.get("limit").and_then(|v| v.as_i64()).is_some();
+                        // Only use cache for full-file reads (no offset/limit)
+                        let cached = if !has_offset && !has_limit && !path_str.is_empty() {
+                            self.file_cache.check(path_str)
+                        } else {
+                            None
+                        };
+                        if let Some(cached_msg) = cached {
+                            // Cache hit — return synthetic result without disk read
+                            ToolResult {
+                                tool_use_id: tc.id.clone(),
+                                content: cached_msg,
+                                is_error: false,
+                            }
+                        } else {
+                            // Cache miss — execute normally, then store
+                            let result = tools.execute(&tc.name, &tc.id, tc.input.clone()).await;
+                            if !result.is_error && !has_offset && !has_limit && !path_str.is_empty() {
+                                self.file_cache.store(path_str, &result.content, iterations);
+                            }
+                            result
+                        }
+                    } else {
+                        tools.execute(&tc.name, &tc.id, tc.input.clone()).await
+                    };
+
                     if let Some(ref fanout) = self.stream_fanout {
                         fanout.send(StreamEvent::ToolResult {
                             agent_id: agent_id.to_string(),
@@ -672,6 +1011,9 @@ impl AgentRunner {
                         && (tc.name == "write_file" || tc.name == "edit_file")
                     {
                         if let Some(path_str) = tc.input["path"].as_str() {
+                            // Invalidate cache for written/edited files
+                            self.file_cache.invalidate(path_str);
+
                             let action = if tc.name == "write_file" {
                                 ArtifactAction::Created
                             } else {
@@ -874,7 +1216,7 @@ mod tests {
         let gateway = mock_gateway(vec![MockResponse::text(
             "Task complete. I've analyzed the requirements.",
         )]);
-        let runner = AgentRunner::new(gateway);
+        let mut runner = AgentRunner::new(gateway);
         let registry = ToolRegistry::new();
 
         let result = runner
@@ -912,7 +1254,7 @@ mod tests {
             // Turn 2: LLM says done after seeing tool result
             MockResponse::text("File created successfully."),
         ]);
-        let runner = AgentRunner::new(gateway);
+        let mut runner = AgentRunner::new(gateway);
 
         let result = runner
             .run(
@@ -960,7 +1302,7 @@ mod tests {
             // Turn 3: done
             MockResponse::text("All done. File contains hello."),
         ]);
-        let runner = AgentRunner::new(gateway);
+        let mut runner = AgentRunner::new(gateway);
 
         let result = runner
             .run(
@@ -992,7 +1334,7 @@ mod tests {
         gw.add_provider("mock", mock);
         let gateway = Arc::new(gw);
 
-        let runner = AgentRunner::new(gateway).with_max_iterations(3);
+        let mut runner = AgentRunner::new(gateway).with_max_iterations(3);
 
         // Use an echo tool that always succeeds
         struct EchoTool;
@@ -1102,7 +1444,7 @@ mod tests {
         gw.add_provider("mock", mock);
         let gateway = Arc::new(gw);
 
-        let runner = AgentRunner::new(gateway).with_max_iterations(50);
+        let mut runner = AgentRunner::new(gateway).with_max_iterations(50);
 
         struct EchoTool;
         #[async_trait::async_trait]
@@ -1324,5 +1666,419 @@ mod tests {
         let new_tail: Vec<String> = messages[messages.len() - PRESERVED_TAIL_MESSAGES..]
             .iter().map(|m| m.content.clone()).collect();
         assert_eq!(original_tail, new_tail);
+    }
+
+    // --- Tool-call integrity tests ---
+
+    #[test]
+    fn find_tool_call_groups_identifies_pairs() {
+        let messages = vec![
+            ChatMessage::new(Role::System, "sys"),
+            ChatMessage::new(Role::User, "task"),
+            // tool-call pair at indices 2,3
+            ChatMessage {
+                role: Role::Assistant,
+                content: "calling tool".into(),
+                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_results: vec![],
+            },
+            ChatMessage {
+                role: Role::User,
+                content: String::new(),
+                tool_calls: vec![],
+                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "file contents".into(), is_error: false }],
+            },
+            // plain assistant message at index 4
+            ChatMessage::new(Role::Assistant, "done"),
+        ];
+        let groups = find_tool_call_groups(&messages);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0], (2, 3));
+    }
+
+    #[test]
+    fn validate_tool_call_integrity_valid_sequence() {
+        let messages = vec![
+            ChatMessage::new(Role::System, "sys"),
+            ChatMessage::new(Role::User, "task"),
+            ChatMessage {
+                role: Role::Assistant,
+                content: "calling".into(),
+                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_results: vec![],
+            },
+            ChatMessage {
+                role: Role::User,
+                content: String::new(),
+                tool_calls: vec![],
+                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "ok".into(), is_error: false }],
+            },
+            ChatMessage::new(Role::Assistant, "done"),
+        ];
+        assert!(validate_tool_call_integrity(&messages));
+    }
+
+    #[test]
+    fn validate_tool_call_integrity_orphaned_result() {
+        // tool_result without preceding assistant tool_calls
+        let messages = vec![
+            ChatMessage::new(Role::System, "sys"),
+            ChatMessage::new(Role::User, "task"),
+            ChatMessage::new(Role::User, "trim notice"),
+            ChatMessage {
+                role: Role::User,
+                content: String::new(),
+                tool_calls: vec![],
+                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "orphaned".into(), is_error: false }],
+            },
+            ChatMessage::new(Role::Assistant, "done"),
+        ];
+        assert!(!validate_tool_call_integrity(&messages));
+    }
+
+    #[test]
+    fn trim_context_preserves_tool_call_pairs() {
+        // Build a conversation with tool-call pairs in the middle that gets trimmed.
+        // Verify that after trimming, no orphaned tool_results exist.
+        let mut messages = vec![
+            ChatMessage::new(Role::System, "system prompt that is somewhat long to take space"),
+            ChatMessage::new(Role::User, "initial task description with some detail"),
+        ];
+        // Add 10 tool-call pairs (20 messages total in the middle)
+        for i in 0..10 {
+            messages.push(ChatMessage {
+                role: Role::Assistant,
+                content: format!("calling tool {}", i),
+                tool_calls: vec![ToolCall {
+                    id: format!("tc{}", i),
+                    name: "read_file".into(),
+                    input: serde_json::json!({"path": format!("file{}.rs", i)}),
+                }],
+                tool_results: vec![],
+            });
+            messages.push(ChatMessage {
+                role: Role::User,
+                content: String::new(),
+                tool_calls: vec![],
+                tool_results: vec![ToolResult {
+                    tool_use_id: format!("tc{}", i),
+                    content: format!("contents of file {} with enough text to take up space in the budget xxxxxxxxxxxxxxxxxx", i),
+                    is_error: false,
+                }],
+            });
+        }
+        // Add a few plain tail messages
+        for i in 0..4 {
+            messages.push(ChatMessage::new(Role::Assistant, format!("tail response {}", i)));
+            messages.push(ChatMessage::new(Role::User, format!("tail follow-up {}", i)));
+        }
+
+        let original_len = messages.len();
+        // Use a tight budget that forces trimming of some middle messages
+        trim_context(&mut messages, 150);
+
+        assert!(messages.len() < original_len, "should have trimmed");
+        assert!(
+            validate_tool_call_integrity(&messages),
+            "tool-call integrity violated after trim: {:#?}",
+            messages.iter().enumerate().map(|(i, m)| {
+                format!("[{}] role={:?} tool_calls={} tool_results={}", i, m.role, m.tool_calls.len(), m.tool_results.len())
+            }).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn trim_context_heavy_trim_preserves_integrity() {
+        // Force the heavy-trim path (preserved messages exceed budget)
+        let mut messages = vec![
+            ChatMessage::new(Role::System, &"s".repeat(200)),
+            ChatMessage::new(Role::User, &"u".repeat(200)),
+        ];
+        // Add tool-call pairs
+        for i in 0..5 {
+            messages.push(ChatMessage {
+                role: Role::Assistant,
+                content: format!("call {}", i),
+                tool_calls: vec![ToolCall {
+                    id: format!("tc{}", i),
+                    name: "read_file".into(),
+                    input: serde_json::json!({}),
+                }],
+                tool_results: vec![],
+            });
+            messages.push(ChatMessage {
+                role: Role::User,
+                content: String::new(),
+                tool_calls: vec![],
+                tool_results: vec![ToolResult {
+                    tool_use_id: format!("tc{}", i),
+                    content: "result".into(),
+                    is_error: false,
+                }],
+            });
+        }
+        // Add tail messages (enough to exceed MIN_PRESERVED_MESSAGES)
+        for i in 0..4 {
+            messages.push(ChatMessage::new(Role::Assistant, format!("tail {}", i)));
+            messages.push(ChatMessage::new(Role::User, format!("tail u{}", i)));
+        }
+
+        // Very tight budget: forces heavy trim
+        trim_context(&mut messages, 30);
+
+        assert!(
+            validate_tool_call_integrity(&messages),
+            "tool-call integrity violated after heavy trim: {:#?}",
+            messages.iter().enumerate().map(|(i, m)| {
+                format!("[{}] role={:?} tool_calls={} tool_results={}", i, m.role, m.tool_calls.len(), m.tool_results.len())
+            }).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn enforce_tool_call_pairs_drops_orphaned_halves() {
+        let messages = vec![
+            ChatMessage::new(Role::System, "sys"),
+            ChatMessage::new(Role::User, "task"),
+            // pair at 2,3
+            ChatMessage {
+                role: Role::Assistant,
+                content: "call".into(),
+                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_results: vec![],
+            },
+            ChatMessage {
+                role: Role::User,
+                content: String::new(),
+                tool_calls: vec![],
+                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "ok".into(), is_error: false }],
+            },
+            ChatMessage::new(Role::Assistant, "plain"),
+        ];
+        // Keep only index 3 (result without assistant) and 4 (plain)
+        let kept = vec![3, 4];
+        let adjusted = enforce_tool_call_pairs(&messages, &kept);
+        // Index 3 should be dropped because its partner (2) is missing
+        assert_eq!(adjusted, vec![4]);
+    }
+
+    #[test]
+    fn enforce_tool_call_pairs_keeps_complete_pairs() {
+        let messages = vec![
+            ChatMessage::new(Role::System, "sys"),
+            ChatMessage::new(Role::User, "task"),
+            ChatMessage {
+                role: Role::Assistant,
+                content: "call".into(),
+                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_results: vec![],
+            },
+            ChatMessage {
+                role: Role::User,
+                content: String::new(),
+                tool_calls: vec![],
+                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "ok".into(), is_error: false }],
+            },
+        ];
+        // Keep both halves
+        let kept = vec![2, 3];
+        let adjusted = enforce_tool_call_pairs(&messages, &kept);
+        assert_eq!(adjusted, vec![2, 3]);
+    }
+
+    #[test]
+    fn find_safe_trim_boundary_snaps_past_tool_result() {
+        let messages = vec![
+            ChatMessage::new(Role::System, "sys"),
+            ChatMessage::new(Role::User, "task"),
+            ChatMessage {
+                role: Role::Assistant,
+                content: "call".into(),
+                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_results: vec![],
+            },
+            ChatMessage {
+                role: Role::User,
+                content: String::new(),
+                tool_calls: vec![],
+                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "ok".into(), is_error: false }],
+            },
+            ChatMessage::new(Role::Assistant, "done"),
+        ];
+        // If the boundary lands on the tool_result (index 3), snap back to 2
+        let safe = find_safe_trim_boundary(&messages, 3);
+        assert_eq!(safe, 2, "should snap boundary back to include the assistant tool_calls message");
+    }
+
+    // --- FileCache unit tests ---
+
+    #[test]
+    fn file_cache_store_and_check_hit() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("test.txt");
+        std::fs::write(&file, "hello world").unwrap();
+
+        let mut cache = FileCache::new(10, Some(dir.path().to_path_buf()));
+        // Store content
+        cache.store("test.txt", "hello world", 1);
+        assert_eq!(cache.len(), 1);
+
+        // Check should hit (file unchanged)
+        let hit = cache.check("test.txt");
+        assert!(hit.is_some(), "expected cache hit");
+        let msg = hit.unwrap();
+        assert!(msg.contains("cached"), "expected cached message: {}", msg);
+        assert!(msg.contains("iteration 1"), "expected iteration 1: {}", msg);
+        assert!(msg.contains("1 lines"), "expected 1 lines: {}", msg);
+    }
+
+    #[test]
+    fn file_cache_miss_on_unknown_file() {
+        let dir = tempdir().unwrap();
+        let mut cache = FileCache::new(10, Some(dir.path().to_path_buf()));
+
+        // Check for a file not in cache and not on disk
+        let result = cache.check("nonexistent.txt");
+        assert!(result.is_none(), "expected cache miss for unknown file");
+    }
+
+    #[test]
+    fn file_cache_invalidate_clears_entry() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("data.txt");
+        std::fs::write(&file, "original").unwrap();
+
+        let mut cache = FileCache::new(10, Some(dir.path().to_path_buf()));
+        cache.store("data.txt", "original", 1);
+        assert_eq!(cache.len(), 1);
+
+        cache.invalidate("data.txt");
+        assert_eq!(cache.len(), 0);
+
+        // Check should now miss
+        let result = cache.check("data.txt");
+        assert!(result.is_none(), "expected cache miss after invalidation");
+    }
+
+    #[test]
+    fn file_cache_stale_on_file_change() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("change.txt");
+        std::fs::write(&file, "v1").unwrap();
+
+        let mut cache = FileCache::new(10, Some(dir.path().to_path_buf()));
+        cache.store("change.txt", "v1", 1);
+
+        // Modify the file (change size to ensure invalidation)
+        std::fs::write(&file, "v2 with more content").unwrap();
+
+        // Check should miss because size changed
+        let result = cache.check("change.txt");
+        assert!(result.is_none(), "expected cache miss after file modification");
+        // Stale entry should have been removed
+        assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn file_cache_eviction_at_capacity() {
+        let dir = tempdir().unwrap();
+        let mut cache = FileCache::new(3, Some(dir.path().to_path_buf()));
+
+        // Create 4 files, cache should evict the oldest
+        for i in 0..4 {
+            let name = format!("file{}.txt", i);
+            let path = dir.path().join(&name);
+            std::fs::write(&path, format!("content {}", i)).unwrap();
+            cache.store(&name, &format!("content {}", i), i as u32);
+        }
+
+        // Should have at most 3 entries
+        assert_eq!(cache.len(), 3);
+        // file0.txt should have been evicted (oldest)
+        let result = cache.check("file0.txt");
+        assert!(result.is_none(), "expected file0.txt evicted");
+        // file3.txt should still be there (most recent)
+        let result = cache.check("file3.txt");
+        assert!(result.is_some(), "expected file3.txt still cached");
+    }
+
+    #[test]
+    fn file_cache_lru_touch_prevents_eviction() {
+        let dir = tempdir().unwrap();
+        let mut cache = FileCache::new(3, Some(dir.path().to_path_buf()));
+
+        // Create 3 files
+        for i in 0..3 {
+            let name = format!("file{}.txt", i);
+            let path = dir.path().join(&name);
+            std::fs::write(&path, format!("content {}", i)).unwrap();
+            cache.store(&name, &format!("content {}", i), i as u32);
+        }
+
+        // Touch file0 by checking it (makes it most recently used)
+        let _ = cache.check("file0.txt");
+
+        // Add a 4th file — should evict file1 (now the LRU), not file0
+        let path = dir.path().join("file3.txt");
+        std::fs::write(&path, "content 3").unwrap();
+        cache.store("file3.txt", "content 3", 3);
+
+        assert_eq!(cache.len(), 3);
+        // file0 should still exist (was touched)
+        assert!(cache.check("file0.txt").is_some(), "file0 should survive eviction");
+        // file1 should be evicted (was LRU)
+        assert!(cache.check("file1.txt").is_none(), "file1 should be evicted");
+    }
+
+    #[test]
+    fn file_cache_no_sandbox_root_always_misses() {
+        let mut cache = FileCache::new(10, None);
+        cache.store("test.txt", "content", 1);
+        // Without sandbox root, check cannot resolve path -> returns None
+        let result = cache.check("test.txt");
+        assert!(result.is_none(), "expected miss without sandbox root");
+    }
+
+    #[tokio::test]
+    async fn file_cache_integration_read_file() {
+        // End-to-end test: write a file, read it twice via AgentRunner,
+        // second read should return cached result.
+        let dir = tempdir().unwrap();
+        let sandbox = Arc::new(Sandbox::new(dir.path().to_path_buf()));
+        let file = dir.path().join("cached.txt");
+        tokio::fs::write(&file, "line 1\nline 2\nline 3").await.unwrap();
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(ReadFileTool::new(sandbox)));
+
+        // Two read_file calls for the same file, then done
+        let gateway = mock_gateway(vec![
+            MockResponse::text("Reading file...").with_tool_call(
+                "read_file",
+                serde_json::json!({ "path": "cached.txt" }),
+            ),
+            MockResponse::text("Reading again...").with_tool_call(
+                "read_file",
+                serde_json::json!({ "path": "cached.txt" }),
+            ),
+            MockResponse::text("Done reading."),
+        ]);
+        let mut runner = AgentRunner::new(gateway)
+            .with_sandbox_root(dir.path().to_path_buf());
+
+        let result = runner
+            .run(
+                &AgentId::Backend,
+                "task-cache",
+                "You are a test agent.",
+                "Read cached.txt twice.",
+                &registry,
+                Arc::new(std::sync::Mutex::new(Vec::new())),
+            )
+            .await;
+
+        assert_eq!(result.iterations, 3);
+        // The cache should have been used on the second read
+        assert_eq!(runner.file_cache.len(), 1);
     }
 }

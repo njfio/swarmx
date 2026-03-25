@@ -286,6 +286,7 @@ impl LibraryCurator {
         ];
 
         let mut full_response = String::new();
+        let model_name = self.gateway.model_for_agent(&self.id()).await;
 
         let stream = self
             .gateway
@@ -302,7 +303,7 @@ impl LibraryCurator {
                     ..
                 } => {
                     self.gateway
-                        .record_usage("library-curate", input_tokens, output_tokens)
+                        .record_usage("library-curate", &model_name, input_tokens, output_tokens)
                         .await;
                 }
                 ChatEvent::Error(e) => {
@@ -551,6 +552,7 @@ impl LibraryCurator {
 
         let task_id_str = "library-curate";
         let mut full_response = String::new();
+        let model_name = self.gateway.model_for_agent(&self.id()).await;
 
         match self.gateway.chat(&self.id(), task_id_str, &messages, &[]).await {
             Ok(stream) => {
@@ -559,7 +561,7 @@ impl LibraryCurator {
                     match event {
                         ChatEvent::TextDelta(text) => full_response.push_str(&text),
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(task_id_str, input_tokens, output_tokens).await;
+                            self.gateway.record_usage(task_id_str, &model_name, input_tokens, output_tokens).await;
                         }
                         ChatEvent::Error(e) => tracing::error!(error = %e, "LLM error in conflict resolution"),
                         _ => {}
@@ -781,6 +783,7 @@ impl LibraryCurator {
 
         let task_id_str = "library-curate";
         let mut full_response = String::new();
+        let model_name = self.gateway.model_for_agent(&self.id()).await;
 
         match self.gateway.chat(&self.id(), task_id_str, &messages, &[]).await {
             Ok(stream) => {
@@ -789,7 +792,7 @@ impl LibraryCurator {
                     match event {
                         ChatEvent::TextDelta(text) => full_response.push_str(&text),
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(task_id_str, input_tokens, output_tokens).await;
+                            self.gateway.record_usage(task_id_str, &model_name, input_tokens, output_tokens).await;
                         }
                         ChatEvent::Error(e) => tracing::error!(error = %e, "LLM error in principle distillation"),
                         _ => {}

@@ -16,6 +16,17 @@ Reference documentation for external APIs and frameworks that agents commonly wo
 2. Check the `references/` directory for framework-specific documentation
 3. Follow the exact patterns shown — don't guess at API signatures
 
+## Incremental Integration Protocol
+
+When integrating multiple external systems (e.g., Phaser + Q-learning + procedural generation):
+
+1. **Start with minimal demo**: Verify one system works in isolation before combining
+2. **Test at module boundaries**: Run build/compile checks after adding each dependency
+3. **Add error boundaries**: Wrap integration points with try-catch and logging
+4. **Verify incrementally**: Complete integration gate successfully before adding next system
+
+**Warning**: Complex multi-system integration can crash immediately at final verification if issues accumulate. Test each boundary before proceeding.
+
 ## Quick Reference: Common TypeScript Patterns
 
 ### Null Safety

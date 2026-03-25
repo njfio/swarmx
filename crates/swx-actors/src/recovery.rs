@@ -89,7 +89,7 @@ pub fn recover_tasks(store: &Arc<Mutex<Store>>) -> (RecoveryReport, Vec<Message>
                 );
                 details.push(RecoveryDetail {
                     task_id: task_id_str,
-                    agent: task.agent.unwrap_or(AgentId::Conductor),
+                    agent: task.agent.clone().unwrap_or(AgentId::Conductor),
                     state: state_str,
                     action: RecoveryAction::LeftInHold,
                 });
@@ -100,7 +100,7 @@ pub fn recover_tasks(store: &Arc<Mutex<Store>>) -> (RecoveryReport, Vec<Message>
         }
 
         // Determine which agent to dispatch to
-        let agent = match task.agent {
+        let agent = match task.agent.clone() {
             Some(a) => a,
             None => {
                 // No agent assigned yet — for Created state, dispatch to conductor for routing
@@ -181,7 +181,7 @@ pub fn recover_tasks(store: &Arc<Mutex<Store>>) -> (RecoveryReport, Vec<Message>
 
         let msg = Message::new(
             AgentId::Conductor,
-            agent,
+            agent.clone(),
             MessageKind::TaskAssign,
             task.id,
             MessagePayload::TaskAssign {

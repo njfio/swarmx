@@ -55,6 +55,7 @@ impl Actor for ResolverAgent {
 
         let task_id_str = task_id.to_string();
         let mut full_response = String::new();
+        let model_name = self.gateway.model_for_agent(&self.id()).await;
 
         match self.gateway.chat(&self.id(), &task_id_str, &messages, &[]).await {
             Ok(stream) => {
@@ -65,7 +66,7 @@ impl Actor for ResolverAgent {
                             full_response.push_str(&text);
                         }
                         ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage(&task_id_str, input_tokens, output_tokens).await;
+                            self.gateway.record_usage(&task_id_str, &model_name, input_tokens, output_tokens).await;
                         }
                         ChatEvent::ToolUse(tc) => {
                             info!(tool = %tc.name, "tool call (not yet implemented)");
