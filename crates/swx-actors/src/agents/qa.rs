@@ -103,28 +103,50 @@ MANDATORY FIRST STEPS for web apps:
       ```javascript
       // test-smoke.mjs
       import { chromium } from 'playwright';
-      const browser = await chromium.launch({ headless: true });
+      const browser = await chromium.launch({ headless: true, args: ['--disable-gpu', '--use-gl=swiftshader'] });
       const page = await browser.newPage();
       const errors = [];
-      page.on('pageerror', e => errors.push(e.message));
-      page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
-      await page.goto('http://localhost:4444', { timeout: 10000 });
-      await page.waitForTimeout(3000);
+      const warnings = [];
+      const allConsole = [];
+      page.on('pageerror', e => errors.push('[PAGE ERROR] ' + e.message));
+      page.on('console', msg => {
+          const text = msg.text();
+          allConsole.push('[' + msg.type() + '] ' + text);
+          if (msg.type() === 'error') errors.push('[CONSOLE ERROR] ' + text);
+          if (msg.type() === 'warning') warnings.push('[WARNING] ' + text);
+      });
+      try {
+          await page.goto('http://localhost:4444', { timeout: 15000, waitUntil: 'networkidle' });
+      } catch(e) {
+          errors.push('[NAVIGATION] ' + e.message);
+      }
+      await page.waitForTimeout(5000);
       const title = await page.title();
-      const bodyText = await page.evaluate(() => document.body.innerText.slice(0, 200));
-      await page.screenshot({ path: '/tmp/screenshot.png' });
+      const bodyText = await page.evaluate(() => document.body.innerText.slice(0, 500));
+      await page.screenshot({ path: '/tmp/screenshot.png', fullPage: true });
       await browser.close();
+      console.log('=== RESULTS ===');
       console.log('Title:', title);
-      console.log('Body preview:', bodyText);
-      console.log('Console errors:', errors.length ? errors.join('; ') : 'none');
-      if (errors.length > 0) process.exit(1);
+      console.log('Body text:', bodyText || '(none - canvas/empty)');
+      console.log('Errors:', errors.length);
+      errors.forEach(e => console.log(' ', e));
+      console.log('Warnings:', warnings.length);
+      warnings.forEach(w => console.log(' ', w));
+      console.log('All console output (' + allConsole.length + ' messages):');
+      allConsole.forEach(m => console.log(' ', m));
+      process.exit(errors.length > 0 ? 1 : 0);
       ```
    c. Run the test: `node test-smoke.mjs`
-   d. Report results including title, body preview, and any console errors
+   d. READ THE OUTPUT CAREFULLY. ANY errors or warnings mean the app has problems.
 
-5. RESPOND with:
-   - 'APPROVED: [summary of what was verified]' if the app builds, starts, and basic functionality works
-   - 'ISSUES: [severity: blocker|major|minor] [what's broken and how to fix it]' if something doesn't work
+5. CRITICAL VERDICT RULES:
+   - If the Playwright test exits with code 1 (errors found): you MUST report ISSUES with severity blocker
+   - If there are ANY console errors, page errors, or warnings about crashes/context lost: report as ISSUES
+   - If the page loads but shows only a loading screen after 5+ seconds: report as ISSUES (app is stuck)
+   - If the server fails to start or curl returns non-200: report as ISSUES with severity blocker
+   - ONLY report APPROVED if: build succeeds AND server starts AND page loads AND Playwright test exits 0 AND no console errors
+   - Do NOT approve an app that has console errors. Do NOT approve an app stuck on a loading screen.
+   - When reporting ISSUES, include the EXACT error messages from the console output
 
 CRITICAL: You MUST actually run the application, not just read the code. Use run_command to execute builds, start servers, and verify behavior. An app that compiles but crashes on start is NOT approved.
 
