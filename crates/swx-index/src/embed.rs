@@ -241,7 +241,7 @@ impl EmbeddingProvider for VoyageProvider {
 
 const OPENROUTER_EMBED_URL: &str = "https://openrouter.ai/api/v1/embeddings";
 const OPENROUTER_EMBED_MODEL: &str = "perplexity/pplx-embed-v1-4b";
-const OPENROUTER_EMBED_DIMENSIONS: usize = 1024; // pplx-embed-v1-4b outputs 1024 dims
+const OPENROUTER_EMBED_DIMENSIONS: usize = 2560; // pplx-embed-v1-4b actually outputs 2560 dims
 const OPENROUTER_MAX_BATCH: usize = 128;
 
 /// OpenRouter embedding provider using Perplexity's pplx-embed-v1-4b model.
