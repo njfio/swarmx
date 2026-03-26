@@ -1156,13 +1156,14 @@ impl AgentRunner {
                     tool_results.push(result);
                 }
 
-                // Termination tool: if complete_review was called and succeeded,
-                // capture its output as the final summary and stop the loop.
+                // Termination tool: if complete_review or submit_deliverable was called
+                // and succeeded, capture its output as the final summary and stop the loop.
                 // This follows the AutoGen FunctionCallTermination pattern.
                 let termination_result = turn_tool_calls.iter()
                     .zip(tool_results.iter())
                     .find(|(tc, tr)| {
-                        tc.name == super::complete_review::COMPLETE_REVIEW_TOOL_NAME
+                        (tc.name == super::complete_review::COMPLETE_REVIEW_TOOL_NAME
+                            || tc.name == super::submit_deliverable::SUBMIT_DELIVERABLE_TOOL_NAME)
                             && !tr.is_error
                     })
                     .map(|(_, tr)| tr.content.clone());
@@ -1187,13 +1188,13 @@ impl AgentRunner {
                     tool_results,
                 });
 
-                // Termination tool: complete_review was called successfully — stop the loop.
-                if let Some(review_output) = termination_result {
+                // Termination tool: complete_review or submit_deliverable was called — stop the loop.
+                if let Some(termination_output) = termination_result {
                     info!(
                         iterations,
-                        "complete_review tool called — terminating agent loop"
+                        "termination tool called — terminating agent loop"
                     );
-                    last_text = review_output;
+                    last_text = termination_output;
                     break;
                 }
 
@@ -1313,7 +1314,8 @@ impl AgentRunner {
             || last_text.contains("## Approach")
             || last_text.contains("## Data")
             || last_text.contains("## File Boundaries")
-            || last_text.contains("## Risks");
+            || last_text.contains("## Risks")
+            || last_text.contains("## Sub-Tasks");
         let has_artifacts = !artifacts.is_empty();
         let looks_like_output = has_deliverable_headers || has_artifacts;
         if !looks_like_output && iterations > 2 {

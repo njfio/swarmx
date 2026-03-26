@@ -14,6 +14,8 @@ use crate::tools::sandbox::Sandbox;
 
 const SYSTEM_PROMPT: &str = "You are a task decomposition agent. Given a specification, architecture decision (including data design and API contracts), and access to the codebase, produce a list of concrete sub-tasks for execution agents.
 
+Use read_file, list_files, and search_files to understand the codebase. There is no iteration limit — read as many files as you need. When you have finished researching and are ready to deliver your plan, call the submit_deliverable tool with the full task plan content. Do not produce the plan as a text response — always use submit_deliverable.
+
 IMPORTANT: The planning documents (spec, architecture, data design, API contracts) will be materialized as files in `.swx/docs/` in the worktree. Execution agents can read these files. You do NOT need to repeat the full spec in each sub-task — instead, reference the relevant sections.
 
 Each sub-task must have:
@@ -66,7 +68,7 @@ impl PlannerAgent {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             state: AgentState::Idle,
-            runner: AgentRunner::new(gateway).with_max_iterations(20),
+            runner: AgentRunner::new(gateway).with_max_iterations(100),
             skill_registry: None,
         }
     }

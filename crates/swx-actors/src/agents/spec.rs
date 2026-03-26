@@ -14,11 +14,9 @@ use crate::tools::sandbox::Sandbox;
 
 const SYSTEM_PROMPT: &str = "You are a requirements specification agent. Given a task description and access to the codebase, produce a structured specification.
 
-Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, patterns, conventions, and existing code. Take your time researching.
+Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, patterns, conventions, and existing code. Take your time researching. There is no iteration limit — read as many files as you need.
 
-CRITICAL OUTPUT RULE: You MUST produce the spec as your TEXT response. Do NOT just narrate what you plan to do. Do NOT say 'I will now write the spec' — instead, ACTUALLY WRITE IT in your message. Your response text IS the deliverable. If your response does not contain '## Acceptance Criteria' then you have FAILED.
-
-WORKFLOW: Read files to understand the project (use tools), then in your FINAL turn, stop calling tools and write the full spec as plain text in your response.
+When you have finished researching and are ready to deliver your spec, call the submit_deliverable tool with the full specification content. Do not produce the spec as a text response — always use submit_deliverable.
 
 Your output MUST use these exact markdown headers and follow this structure:
 
@@ -60,7 +58,7 @@ impl SpecAgent {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             state: AgentState::Idle,
-            runner: AgentRunner::new(gateway).with_max_iterations(30),
+            runner: AgentRunner::new(gateway).with_max_iterations(100),
             skill_registry: None,
         }
     }

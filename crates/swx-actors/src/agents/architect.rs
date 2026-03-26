@@ -14,11 +14,9 @@ use crate::tools::sandbox::Sandbox;
 
 const SYSTEM_PROMPT: &str = "You are an architecture assessment agent. Given a task specification and access to the codebase, produce an architecture decision document.
 
-Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, existing patterns, dependencies, and conventions. Take your time researching.
+Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, existing patterns, dependencies, and conventions. Take your time researching. There is no iteration limit — read as many files as you need.
 
-CRITICAL OUTPUT RULE: You MUST produce the architecture as your TEXT response. Do NOT just narrate what you plan to do. Do NOT say 'I will now produce the architecture' — instead, ACTUALLY WRITE IT in your message. Your response text IS the deliverable. If your response does not contain '## Approach' then you have FAILED.
-
-WORKFLOW: Read files to understand the project (use tools), then in your FINAL turn, stop calling tools and write the full architecture as plain text in your response.
+When you have finished researching and are ready to deliver your architecture, call the submit_deliverable tool with the full architecture document content. Do not produce the architecture as a text response — always use submit_deliverable.
 
 Your output MUST use these exact markdown headers:
 
@@ -54,7 +52,7 @@ impl ArchitectAgent {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             state: AgentState::Idle,
-            runner: AgentRunner::new(gateway).with_max_iterations(30),
+            runner: AgentRunner::new(gateway).with_max_iterations(100),
             skill_registry: None,
         }
     }

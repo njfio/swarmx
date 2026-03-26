@@ -20,6 +20,7 @@ pub mod query_peer;
 pub mod activate_skill;
 pub mod semantic_search;
 pub mod complete_review;
+pub mod submit_deliverable;
 
 /// Directories that should always be skipped when listing or searching files.
 /// These are large generated/vendored dirs that blow up LLM context.
@@ -122,7 +123,8 @@ pub fn compress_tool_result(tool_name: &str, mut result: ToolResult) -> ToolResu
         }
         // These tools produce bounded/small output — no compression
         "read_file" | "write_file" | "edit_file" | "git_status"
-        | "git_commit" | "activate_skill" | "complete_review" => "passthrough",
+        | "git_commit" | "activate_skill" | "complete_review"
+        | "submit_deliverable" => "passthrough",
         // Generic fallback for query_peer, unknown tools
         _ => {
             result.content = truncate_generic(result.content);
@@ -367,6 +369,7 @@ pub fn build_planning_tools(
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
     registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
+    registry.register(Arc::new(submit_deliverable::SubmitDeliverableTool::new()));
     if let Some(sr) = skill_registry {
         registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
     }
@@ -557,12 +560,13 @@ mod tests {
         let sandbox = Arc::new(sandbox::Sandbox::new(dir.path().to_path_buf()));
         let (registry, _) = build_planning_tools(sandbox, None, None);
         let defs = registry.definitions();
-        assert_eq!(defs.len(), 4);
+        assert_eq!(defs.len(), 5);
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert!(names.contains(&"read_file"));
         assert!(names.contains(&"list_files"));
         assert!(names.contains(&"search_files"));
         assert!(names.contains(&"semantic_search"));
+        assert!(names.contains(&"submit_deliverable"));
         assert!(!names.contains(&"write_file"));
         assert!(!names.contains(&"edit_file"));
         assert!(!names.contains(&"run_command"));
