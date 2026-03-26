@@ -9,7 +9,7 @@ use tracing::{info, warn};
 
 use crate::actor::Actor;
 use crate::streaming::StreamFanOut;
-use crate::tools::{build_tester_tools, sandbox::Sandbox};
+use crate::tools::{build_qa_tools, sandbox::Sandbox};
 use crate::tools::runner::AgentRunner;
 
 /// The QA Agent performs end-to-end functional verification.
@@ -48,7 +48,9 @@ impl QaAgent {
 
 const SYSTEM_PROMPT: &str = r#"You are a QA (Quality Assurance) agent. Your job is to verify that the application ACTUALLY WORKS — not just that it compiles or has tests, but that a real user could use it.
 
-You have access to: read_file, list_files, search_files, run_command, and activate_skill.
+You have access to: run_command, write_file, activate_skill, and complete_review.
+You do NOT have read_file, list_files, or search_files — you are a QA tester, not a code reader.
+Use `run_command` with `ls`, `find`, `cat`, `head`, etc. to inspect files when needed.
 
 MANDATORY FIRST STEPS for web apps:
 1. Call activate_skill with 'playwright-browser-automation'
@@ -57,7 +59,7 @@ MANDATORY FIRST STEPS for web apps:
 
 ## Your Process
 
-1. FIRST: Use list_files to understand the project structure and detect the project type.
+1. FIRST: Use run_command with `ls -la` and `find . -maxdepth 2 -type f` to understand the project structure and detect the project type.
 
 2. DETECT the project type and determine how to run it:
    - **Web app** (has package.json + index.html or src/main.ts/js):
@@ -66,8 +68,8 @@ MANDATORY FIRST STEPS for web apps:
      c. Start the dev server on port 4444 in background: `npm run dev -- --port 4444 > /tmp/dev-server.log 2>&1 &`
      d. Wait for server: `sleep 5`
      e. Verify server responds: `curl -s -o /tmp/page.html -w '%{http_code}' http://localhost:4444`
-     f. Read the response: `read_file /tmp/page.html` — verify it contains expected HTML, game canvas, or app content
-     g. Check dev server logs for errors: `read_file /tmp/dev-server.log` — look for crash traces, module not found, etc.
+     f. Read the response: `run_command cat /tmp/page.html` — verify it contains expected HTML, game canvas, or app content
+     g. Check dev server logs for errors: `run_command cat /tmp/dev-server.log` — look for crash traces, module not found, etc.
      h. BROWSER TEST: Install and run Playwright headless browser test:
         - `npx playwright install chromium 2>&1 | tail -5` (install browser)
         - Create a smoke test file with write_file: `test-smoke.mjs` that imports playwright, navigates to the app, takes a screenshot, and checks for console errors
@@ -128,7 +130,7 @@ CRITICAL: You MUST actually run the application, not just read the code. Use run
 
 SCOPE: You are reviewing ONE sub-task, not the whole project. Only evaluate what the task description asks for.
 
-IMPORTANT: Use list_files to check if source files exist. If the workspace is COMPLETELY empty (zero files), respond with 'ISSUES: [severity: blocker] Workspace is completely empty.' But if files DO exist, proceed with your normal review — a partial implementation is not an empty workspace."#;
+IMPORTANT: Use `run_command ls -la` to check if source files exist. If the workspace is COMPLETELY empty (zero files), respond with 'ISSUES: [severity: blocker] Workspace is completely empty.' But if files DO exist, proceed with your normal review — a partial implementation is not an empty workspace."#;
 
 fn parse_qa_response(response: &str) -> Vec<Message> {
     // This function is not used directly — the handle method constructs messages
@@ -171,7 +173,7 @@ impl Actor for QaAgent {
         let full_response = if let Some(ref wt) = worktree_path {
             info!(task = %task_id, worktree = %wt.display(), "QaAgent using worktree");
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
-            let (tools, skills_tracker) = build_tester_tools(sandbox, self.skill_registry.clone(), None);
+            let (tools, skills_tracker) = build_qa_tools(sandbox, self.skill_registry.clone());
             let mut runner = AgentRunner::new(self.gateway.clone())
                 .with_max_iterations(20);
             if let Some(ref fanout) = self.stream_fanout {

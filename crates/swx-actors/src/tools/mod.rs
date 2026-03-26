@@ -400,6 +400,24 @@ pub fn build_assurance_tools(
     (registry, skills_tracker)
 }
 
+/// Create a ToolRegistry for the QA Agent with only operational tools.
+/// QA agents run the app — they don't read source code.
+/// Includes: run_command, write_file (for test scripts), activate_skill, complete_review.
+pub fn build_qa_tools(
+    sandbox: Arc<sandbox::Sandbox>,
+    skill_registry: Option<Arc<swx_memory::skills::SkillRegistry>>,
+) -> (ToolRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
+    let skills_tracker = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(command::RunCommandTool::new(sandbox.clone())));
+    registry.register(Arc::new(write_file::WriteFileTool::new(sandbox)));
+    registry.register(Arc::new(complete_review::CompleteReviewTool::new()));
+    if let Some(sr) = skill_registry {
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+    }
+    (registry, skills_tracker)
+}
+
 /// Create a ToolRegistry with read-only tools plus run_command for the TesterAgent.
 /// Also includes `complete_review` for structured verdict delivery.
 pub fn build_tester_tools(
