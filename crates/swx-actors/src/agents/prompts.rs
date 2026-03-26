@@ -26,6 +26,7 @@ When to use skills:
 - Before modifying runtime/API code: activate `implementation-strategy`
 - When adding dependencies: activate `dependency-audit`
 - When updating documentation: activate `docs-sync`
+- When working with external frameworks (PhaserJS, React, Vue, Express, etc.): activate `external-api-knowledge` for up-to-date API reference docs
 
 To use a skill, call `activate_skill` with the skill name. The tool returns the full workflow instructions and any reference documents. Follow the returned instructions to complete the skill workflow.";
 

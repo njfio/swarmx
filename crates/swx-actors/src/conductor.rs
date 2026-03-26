@@ -1608,6 +1608,29 @@ impl Conductor {
             // Reflection: failed attempt (Gate 3 failed)
             self.send_reflection_request(&task, "fail:gate3_failed:gate3", true).await;
 
+            // Invoke test-failure-analysis skill on verification failure
+            {
+                let file_paths: Vec<String> = task.outputs.iter()
+                    .map(|a| a.path.to_string_lossy().to_string())
+                    .collect();
+                let trigger_result = self.gatekeeper.check_triggers_with_actions(&file_paths, &["verification_failed"]);
+                if !trigger_result.skills_to_invoke.is_empty() {
+                    if let Some(registry) = self.skill_registry() {
+                        for skill_id in &trigger_result.skills_to_invoke {
+                            let result = self.gatekeeper.invoke_skill(skill_id, &registry, &worktree_path).await;
+                            info!(
+                                task = %task.id, skill = %skill_id, success = result.success,
+                                "gate 3 failure: skill invocation complete"
+                            );
+                            self.task_skills_invoked.entry(task.id).or_default().push(skill_id.clone());
+                            self.record_skill_invocation(skill_id, result.success);
+                            self.emit_state_change(task.id, task.agent.clone(), "skill_invoked",
+                                Some(format!("verification_failed: skill {} {}", skill_id, if result.success { "passed" } else { "failed" }))).await;
+                        }
+                    }
+                }
+            }
+
             // Count gate 3 failures toward evolution/consolidation triggers
             // (before budget-exhaustion bail so budget failures also count)
             self.tasks_since_evolution += 1;
@@ -2565,6 +2588,32 @@ impl Conductor {
                 "bundled assurance feedback into single resolver request"
             );
 
+            // Invoke security-remediation skill when @security reports blocker feedback
+            let has_security_blocker = state.collected_feedback.iter().any(|(agent, fb)| {
+                *agent == AgentId::Security && matches!(fb.severity, Severity::Blocker)
+            });
+            if has_security_blocker {
+                info!(task = %task_id, "security blocker detected, invoking security-finding skill triggers");
+                let file_paths: Vec<String> = if let Some(task) = self.load_task(&task_id).await {
+                    task.outputs.iter().map(|a| a.path.to_string_lossy().to_string()).collect()
+                } else {
+                    vec![]
+                };
+                let trigger_result = self.gatekeeper.check_triggers_with_actions(&file_paths, &["security_finding"]);
+                if !trigger_result.skills_to_invoke.is_empty() {
+                    if let Some(registry) = self.skill_registry() {
+                        let worktree_path = self.worktree_paths.get(&task_id).cloned().unwrap_or_else(|| PathBuf::from("."));
+                        for skill_id in &trigger_result.skills_to_invoke {
+                            let result = self.gatekeeper.invoke_skill(skill_id, &registry, &worktree_path).await;
+                            info!(task = %task_id, skill = %skill_id, success = result.success, "security-finding skill invocation complete");
+                            self.record_skill_invocation(skill_id, result.success);
+                            self.emit_state_change(task_id, None, "skill_invoked",
+                                Some(format!("security finding: skill {} {}", skill_id, if result.success { "passed" } else { "failed" }))).await;
+                        }
+                    }
+                }
+            }
+
             let bundled = Feedback {
                 severity,
                 location: state.collected_feedback[0].1.location.clone(),
@@ -2613,6 +2662,32 @@ impl Conductor {
         }
         self.update_task_in_store(task).await;
         self.emit_state_change(task.id, task.agent.clone(), "approved", Some("gate 5 passed, all assurance agents approved".into())).await;
+
+        // Invoke PrReady skill triggers (pre-merge-checklist) now that all gates passed
+        {
+            let file_paths: Vec<String> = task.outputs.iter()
+                .map(|a| a.path.to_string_lossy().to_string())
+                .collect();
+            let trigger_result = self.gatekeeper.check_triggers_with_actions(&file_paths, &["pr_ready"]);
+            if !trigger_result.skills_to_invoke.is_empty() {
+                info!(
+                    task = %task.id,
+                    skills = ?trigger_result.skills_to_invoke,
+                    "gate 5 passed, invoking PrReady skill triggers"
+                );
+                if let Some(registry) = self.skill_registry() {
+                    let worktree_path = self.worktree_paths.get(&task.id).cloned().unwrap_or_else(|| PathBuf::from("."));
+                    for skill_id in &trigger_result.skills_to_invoke {
+                        let result = self.gatekeeper.invoke_skill(skill_id, &registry, &worktree_path).await;
+                        info!(task = %task.id, skill = %skill_id, success = result.success, "PrReady skill invocation complete");
+                        self.task_skills_invoked.entry(task.id).or_default().push(skill_id.clone());
+                        self.record_skill_invocation(skill_id, result.success);
+                        self.emit_state_change(task.id, task.agent.clone(), "skill_invoked",
+                            Some(format!("pr_ready: skill {} {}", skill_id, if result.success { "passed" } else { "failed" }))).await;
+                    }
+                }
+            }
+        }
 
         // Sub-tasks share the parent's worktree branch — skip individual merge.
         // Only the parent task should be merged once all sub-tasks complete.

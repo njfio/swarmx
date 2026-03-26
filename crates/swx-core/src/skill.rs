@@ -131,7 +131,30 @@ pub fn detect_triggers_with_actions(changed_files: &[String], actions: &[&str]) 
             || lower.ends_with("_test.go")
         {
             // TestFailure trigger is for when tests fail, not when test files change
-            // But we note it for potential test-failure-analysis
+            // The actual firing happens via action-based detection below
+        }
+    }
+
+    // Action-based triggers: fire when specific failure/finding actions are reported
+
+    // TestFailure: fires when tests, verification, or build fail
+    if actions.iter().any(|a| *a == "test_failed" || *a == "verification_failed" || *a == "build_failed") {
+        if !triggers.contains(&SkillTrigger::TestFailure) {
+            triggers.push(SkillTrigger::TestFailure);
+        }
+    }
+
+    // SecurityFinding: fires when security agent reports a finding or blocker
+    if actions.iter().any(|a| *a == "security_finding" || *a == "security_blocker") {
+        if !triggers.contains(&SkillTrigger::SecurityFinding) {
+            triggers.push(SkillTrigger::SecurityFinding);
+        }
+    }
+
+    // PrReady: fires when all gates pass and task is ready for merge
+    if actions.iter().any(|a| *a == "pr_ready") {
+        if !triggers.contains(&SkillTrigger::PrReady) {
+            triggers.push(SkillTrigger::PrReady);
         }
     }
 
@@ -222,6 +245,41 @@ mod tests {
     fn empty_files_no_triggers() {
         let triggers = detect_triggers(&[]);
         assert!(triggers.is_empty());
+    }
+
+    #[test]
+    fn detect_test_failure_trigger() {
+        let files = vec!["src/main.rs".to_string()];
+        let triggers = detect_triggers_with_actions(&files, &["test_failed"]);
+        assert!(triggers.contains(&SkillTrigger::TestFailure));
+    }
+
+    #[test]
+    fn detect_verification_failed_trigger() {
+        let files = vec!["src/main.rs".to_string()];
+        let triggers = detect_triggers_with_actions(&files, &["verification_failed"]);
+        assert!(triggers.contains(&SkillTrigger::TestFailure));
+    }
+
+    #[test]
+    fn detect_build_failed_trigger() {
+        let files = vec!["src/main.rs".to_string()];
+        let triggers = detect_triggers_with_actions(&files, &["build_failed"]);
+        assert!(triggers.contains(&SkillTrigger::TestFailure));
+    }
+
+    #[test]
+    fn detect_security_finding_trigger() {
+        let files = vec!["src/main.rs".to_string()];
+        let triggers = detect_triggers_with_actions(&files, &["security_finding"]);
+        assert!(triggers.contains(&SkillTrigger::SecurityFinding));
+    }
+
+    #[test]
+    fn detect_security_blocker_trigger() {
+        let files = vec!["src/main.rs".to_string()];
+        let triggers = detect_triggers_with_actions(&files, &["security_blocker"]);
+        assert!(triggers.contains(&SkillTrigger::SecurityFinding));
     }
 
     #[test]

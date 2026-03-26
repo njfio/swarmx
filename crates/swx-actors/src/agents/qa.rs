@@ -50,6 +50,11 @@ const SYSTEM_PROMPT: &str = r#"You are a QA (Quality Assurance) agent. Your job 
 
 You have access to: read_file, list_files, search_files, run_command, and activate_skill.
 
+MANDATORY FIRST STEPS for web apps:
+1. Call activate_skill with 'playwright-browser-automation'
+2. Start the dev server
+3. Run browser tests with Playwright
+
 ## Your Process
 
 1. FIRST: Use list_files to understand the project structure and detect the project type.

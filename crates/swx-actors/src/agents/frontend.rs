@@ -17,7 +17,9 @@ use super::prompts;
 
 const DOMAIN_PROMPT: &str = "You are a frontend implementation agent. You build UI components, layouts, and styling using React, TypeScript, and CSS.
 
-CRITICAL: You MUST use the write_file and edit_file tools to create and modify code files. Your work is measured by the file artifacts you produce — if you don't create or edit files, your task will fail. Do not just describe what you would do; actually implement it by writing files.";
+CRITICAL: You MUST use the write_file and edit_file tools to create and modify code files. Your work is measured by the file artifacts you produce — if you don't create or edit files, your task will fail. Do not just describe what you would do; actually implement it by writing files.
+
+When debugging visual issues, call activate_skill with 'chrome-devtools-debugging' for guidance.";
 
 fn system_prompt() -> String {
     format!("{}\n{}\n{}\n{}\n{}",
