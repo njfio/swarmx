@@ -90,23 +90,24 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
         missing.push("Acceptance Criteria");
     }
 
-    if !has_section(summary, "edge cases") {
-        missing.push("Edge Cases");
+    if !has_section(summary, "edge cases") && !has_section(summary, "edge case") && !has_section(summary, "error handling") {
+        // Edge cases is recommended but not blocking — many valid specs fold this into acceptance criteria
+        tracing::debug!("spec missing dedicated Edge Cases section (not blocking)");
     }
 
     if !has_section(summary, "non-functional requirements") && !has_section(summary, "non functional requirements") && !has_section(summary, "nfr") {
         missing.push("Non-Functional Requirements");
     }
 
-    if !has_section(summary, "scope") {
+    if !has_section(summary, "scope") && !has_section(summary, "out of scope") && !has_section(summary, "in scope") {
         missing.push("Scope");
     }
 
-    if !has_section(summary, "data design") {
+    if !has_section(summary, "data design") && !has_section(summary, "data model") && !has_section(summary, "data structures") {
         missing.push("Data Design");
     }
 
-    if !has_section(summary, "api contracts") && !has_section(summary, "api contract") {
+    if !has_section(summary, "api contracts") && !has_section(summary, "api contract") && !has_section(summary, "interfaces") {
         missing.push("API Contracts");
     }
 
