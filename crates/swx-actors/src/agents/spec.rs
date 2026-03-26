@@ -16,12 +16,9 @@ const SYSTEM_PROMPT: &str = "You are a requirements specification agent. Given a
 
 Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, patterns, conventions, and existing code. Take your time researching.
 
-CRITICAL OUTPUT RULE: When you are ready to produce the spec, WRITE IT TO A FILE using write_file:
-- Path: .swx/docs/spec.md
-- Content: The full specification with all required headers below
+CRITICAL OUTPUT RULE: You MUST produce the spec as your TEXT response. Do NOT just narrate what you plan to do. Do NOT say 'I will now write the spec' — instead, ACTUALLY WRITE IT in your message. Your response text IS the deliverable. If your response does not contain '## Acceptance Criteria' then you have FAILED.
 
-Do NOT output the spec as chat text. WRITE IT AS A FILE. This is your primary deliverable.
-After writing the file, your handoff summary should say: 'Spec written to .swx/docs/spec.md'
+WORKFLOW: Read files to understand the project (use tools), then in your FINAL turn, stop calling tools and write the full spec as plain text in your response.
 
 Your output MUST use these exact markdown headers and follow this structure:
 
@@ -100,7 +97,7 @@ impl Actor for SpecAgent {
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
         // Planning agents need write_file to write deliverables to .swx/docs/
-        let (tools, skills_tracker) = crate::tools::build_execution_tools(sandbox, self.skill_registry.clone(), None);
+        let (tools, skills_tracker) = crate::tools::build_planning_tools(sandbox, self.skill_registry.clone(), None);
         let task_id_str = task_id.to_string();
         let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools, skills_tracker).await;
 

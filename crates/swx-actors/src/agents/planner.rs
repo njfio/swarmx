@@ -8,7 +8,7 @@ use tracing::info;
 
 use crate::actor::Actor;
 use crate::streaming::StreamFanOut;
-use crate::tools::{build_execution_tools, build_handoff};
+use crate::tools::{build_planning_tools, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
@@ -102,7 +102,7 @@ impl Actor for PlannerAgent {
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        let (tools, skills_tracker) = build_execution_tools(sandbox, self.skill_registry.clone(), None);
+        let (tools, skills_tracker) = build_planning_tools(sandbox, self.skill_registry.clone(), None);
         let task_id_str = task_id.to_string();
         let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools, skills_tracker).await;
 

@@ -8,7 +8,7 @@ use tracing::info;
 
 use crate::actor::Actor;
 use crate::streaming::StreamFanOut;
-use crate::tools::{build_execution_tools, build_handoff};
+use crate::tools::{build_planning_tools, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
 
@@ -16,12 +16,9 @@ const SYSTEM_PROMPT: &str = "You are an architecture assessment agent. Given a t
 
 Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, existing patterns, dependencies, and conventions. Take your time researching.
 
-CRITICAL OUTPUT RULE: When you are ready to produce the architecture, WRITE IT TO A FILE using write_file:
-- Path: .swx/docs/architecture.md
-- Content: The full architecture document with all required headers below
+CRITICAL OUTPUT RULE: You MUST produce the architecture as your TEXT response. Do NOT just narrate what you plan to do. Do NOT say 'I will now produce the architecture' — instead, ACTUALLY WRITE IT in your message. Your response text IS the deliverable. If your response does not contain '## Approach' then you have FAILED.
 
-Do NOT output the architecture as chat text. WRITE IT AS A FILE. This is your primary deliverable.
-After writing the file, your handoff summary should say: 'Architecture written to .swx/docs/architecture.md'
+WORKFLOW: Read files to understand the project (use tools), then in your FINAL turn, stop calling tools and write the full architecture as plain text in your response.
 
 Your output MUST use these exact markdown headers:
 
@@ -93,7 +90,7 @@ impl Actor for ArchitectAgent {
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        let (tools, skills_tracker) = build_execution_tools(sandbox, self.skill_registry.clone(), None);
+        let (tools, skills_tracker) = build_planning_tools(sandbox, self.skill_registry.clone(), None);
         let task_id_str = task_id.to_string();
         let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools, skills_tracker).await;
 

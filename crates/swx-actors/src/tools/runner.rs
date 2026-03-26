@@ -1307,8 +1307,15 @@ impl AgentRunner {
         // (not structured output), make one more LLM call WITHOUT tools to force
         // the agent to produce its deliverable as text. This prevents planning agents
         // from spending all iterations reading files and never writing the spec.
-        let looks_like_output = last_text.contains("## ") || last_text.contains("# ")
-            || last_text.len() > 500;
+        // Check if the output contains actual deliverable headers (not just narration).
+        // Planning agents must produce ## headers. Execution agents produce file artifacts.
+        let has_deliverable_headers = last_text.contains("## Acceptance")
+            || last_text.contains("## Approach")
+            || last_text.contains("## Data")
+            || last_text.contains("## File Boundaries")
+            || last_text.contains("## Risks");
+        let has_artifacts = !artifacts.is_empty();
+        let looks_like_output = has_deliverable_headers || has_artifacts;
         if !looks_like_output && iterations > 2 {
             info!("agent ended without structured output — forcing final text-only turn");
             messages.push(ChatMessage::new(
