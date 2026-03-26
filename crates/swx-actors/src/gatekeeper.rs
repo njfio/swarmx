@@ -8,11 +8,17 @@ use swx_memory::SkillRegistry;
 use swx_sandbox::verification;
 use swx_store::db::Store;
 use tokio::process::Command;
-use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 
 /// Shared store type used throughout the daemon.
-pub type SharedStore = Arc<Mutex<Store>>;
+///
+/// Uses `std::sync::Mutex` instead of `tokio::sync::Mutex` because:
+/// 1. `rusqlite::Connection` is `!Sync`, so `RwLock` won't work.
+/// 2. `std::sync::MutexGuard` is `!Send`, so the compiler rejects any code
+///    that holds the guard across an `.await` — making deadlocks impossible
+///    at compile time.
+/// 3. SQLite operations are fast (µs–ms), so brief blocking is acceptable.
+pub type SharedStore = Arc<std::sync::Mutex<Store>>;
 
 /// Result of evaluating triggers for a set of changed files.
 #[derive(Debug, Clone)]
@@ -118,7 +124,7 @@ impl GateKeeper {
 
         // Check Gate 3 passed — skip for parent tasks whose sub-tasks each passed Gate 3
         let is_parent = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.list_tasks(None, None).ok()
                 .map(|tasks| tasks.iter().any(|t| t.parent_id == Some(task.id)))
                 .unwrap_or(false)
@@ -126,7 +132,7 @@ impl GateKeeper {
 
         if !is_parent {
             let gate3_passed = {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 store
                     .get_latest_gate_result(&task.id, GateId::Gate3Implementation)
                     .ok()
@@ -213,7 +219,7 @@ impl GateKeeper {
 
         // Gate 5 must have passed
         let gate5_passed = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store
                 .get_latest_gate_result(&task.id, GateId::Gate5MergeReady)
                 .ok()
@@ -398,7 +404,7 @@ impl GateKeeper {
 
     /// Persist a gate result. Logs errors but does not fail.
     async fn record(&self, result: &GateResult) {
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         if let Err(e) = store.insert_gate_result(result) {
             error!(
                 gate = %result.gate,
@@ -421,7 +427,7 @@ mod tests {
     use std::fs;
 
     fn test_store() -> SharedStore {
-        Arc::new(Mutex::new(Store::open_in_memory().unwrap()))
+        Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
     }
 
     async fn insert_test_task(store: &SharedStore) -> Task {
@@ -432,7 +438,7 @@ mod tests {
             checksum: Sha256("abc123".into()),
             description: "main file".into(),
         });
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&task).unwrap();
         drop(s);
         task
@@ -467,7 +473,7 @@ mod tests {
         let store = test_store();
         let task = Task::new("test".into(), "desc".into(), ProjectId::new());
         // No artifacts
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&task).unwrap();
         drop(s);
 
@@ -511,7 +517,7 @@ mod tests {
             "ok".into(),
         );
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.insert_gate_result(&g3).unwrap();
         }
 
@@ -677,7 +683,7 @@ mod tests {
             "ok".into(),
         );
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.insert_gate_result(&g5).unwrap();
         }
 
@@ -715,7 +721,7 @@ mod tests {
             "ok".into(),
         );
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.insert_gate_result(&g5).unwrap();
         }
 
@@ -781,7 +787,7 @@ mod tests {
             "ok".into(),
         );
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.insert_gate_result(&g5).unwrap();
         }
 

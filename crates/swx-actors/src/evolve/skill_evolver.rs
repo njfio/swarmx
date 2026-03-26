@@ -274,7 +274,7 @@ impl Actor for SkillEvolver {
                 project_specific: false,
             };
 
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             if let Err(e) = store.insert_evolution(&row) {
                 tracing::error!(error = %e, "failed to store evolution record");
             }
@@ -430,7 +430,7 @@ impl Actor for SkillEvolver {
                 project_specific: false,
             };
 
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             if let Err(e) = store.insert_evolution(&row) {
                 tracing::error!(error = %e, "failed to store consolidation evolution");
             }

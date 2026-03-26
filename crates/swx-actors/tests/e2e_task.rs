@@ -18,7 +18,7 @@ use swx_llm::mock::{MockProvider, MockResponse};
 use tokio::sync::{broadcast, mpsc};
 
 fn test_store() -> SharedStore {
-    Arc::new(tokio::sync::Mutex::new(
+    Arc::new(std::sync::Mutex::new(
         swx_store::db::Store::open_in_memory().unwrap(),
     ))
 }
@@ -78,7 +78,7 @@ async fn task_flows_through_backend_agent() {
     let task_id = task.id;
 
     {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&task).unwrap();
     }
 
@@ -177,7 +177,7 @@ async fn task_pipeline_with_gates() {
     let task_id = task.id;
 
     {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&task).unwrap();
     }
 
@@ -241,7 +241,7 @@ async fn task_pipeline_with_gates() {
     let mut reached_merged = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         if let Ok(t) = s.get_task(&task_id) {
             if matches!(t.state, swx_core::task::TaskState::Closed | swx_core::task::TaskState::Verified | swx_core::task::TaskState::Merged) {
                 reached_merged = true;
@@ -255,7 +255,7 @@ async fn task_pipeline_with_gates() {
     assert!(reached_merged, "expected task to reach Merged state via gate pipeline");
 
     // Verify gate results in store
-    let s = store.lock().await;
+    let s = store.lock().unwrap();
     let gate_results = s.get_gate_results_for_task(&task_id).unwrap();
     assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
     assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate5MergeReady && r.passed()));
@@ -332,7 +332,7 @@ async fn multi_agent_pipeline() {
     let task_id = task.id;
 
     {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&task).unwrap();
     }
 
@@ -377,7 +377,7 @@ async fn multi_agent_pipeline() {
     let mut reached_merged = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         if let Ok(t) = s.get_task(&task_id) {
             if matches!(t.state, swx_core::task::TaskState::Closed | swx_core::task::TaskState::Verified | swx_core::task::TaskState::Merged) {
                 reached_merged = true;
@@ -391,7 +391,7 @@ async fn multi_agent_pipeline() {
     assert!(reached_merged, "expected task to reach Merged state via multi-agent pipeline");
 
     // Verify the task was assigned to an agent
-    let s = store.lock().await;
+    let s = store.lock().unwrap();
     let final_task = s.get_task(&task_id).unwrap();
     assert!(final_task.agent.is_some(), "expected task to have an assigned agent");
 

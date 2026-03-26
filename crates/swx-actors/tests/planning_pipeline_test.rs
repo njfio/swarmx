@@ -23,7 +23,7 @@ use swx_llm::mock::{MockProvider, MockResponse};
 use tokio::sync::{broadcast, mpsc};
 
 fn test_store() -> SharedStore {
-    Arc::new(tokio::sync::Mutex::new(
+    Arc::new(std::sync::Mutex::new(
         swx_store::db::Store::open_in_memory().unwrap(),
     ))
 }
@@ -247,7 +247,7 @@ async fn full_planning_pipeline_flow() {
     let _ = task.transition(TaskState::InProgress);
     let task_id = task.id;
     {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&task).unwrap();
     }
 
@@ -383,7 +383,7 @@ async fn planning_disabled_skips_pipeline() {
     let _ = task.transition(TaskState::InProgress);
     let task_id = task.id;
     {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&task).unwrap();
     }
 
@@ -512,7 +512,7 @@ async fn sub_tasks_skip_planning_pipeline() {
     );
     let parent_id = parent_task.id;
     {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&parent_task).unwrap();
     }
 
@@ -527,7 +527,7 @@ async fn sub_tasks_skip_planning_pipeline() {
     let _ = sub_task.transition(TaskState::InProgress);
     let sub_task_id = sub_task.id;
     {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&sub_task).unwrap();
     }
 
@@ -662,7 +662,7 @@ async fn gate1_failure_escalates() {
     let _ = task.transition(TaskState::InProgress);
     let task_id = task.id;
     {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&task).unwrap();
     }
 
@@ -695,7 +695,7 @@ async fn gate1_failure_escalates() {
     let mut reached_hold = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         if let Ok(t) = s.get_task(&task_id) {
             if matches!(t.state, TaskState::ArbiterHold { .. }) {
                 reached_hold = true;

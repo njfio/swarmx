@@ -151,7 +151,7 @@ impl SolutionTreeAgent {
                 completed_at: None,
             };
             {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 if let Err(e) = store.insert_tree_node(&row) {
                     tracing::error!(error = %e, "failed to store tree node");
                     continue;
@@ -235,7 +235,7 @@ impl SolutionTreeAgent {
             NodeStatus::Failed
         };
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             if let Err(e) = store.update_tree_node_result(
                 &node_id,
                 status.as_str(),
@@ -276,7 +276,7 @@ impl SolutionTreeAgent {
         let max_depth = self.config.max_depth;
 
         let nodes = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.nodes_by_tree(&tree_id)?
         };
 
@@ -301,7 +301,7 @@ impl SolutionTreeAgent {
 
             // Mark winner and prune losers
             {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 store.update_tree_node_result(
                     &winner_id, NodeStatus::Winner.as_str(),
                     winner_score, None, None,
@@ -405,7 +405,7 @@ impl SolutionTreeAgent {
                         completed_at: None,
                     };
                     {
-                        let store = self.store.lock().await;
+                        let store = self.store.lock().unwrap();
                         if let Err(e) = store.insert_tree_node(&row) {
                             tracing::error!(error = %e, "failed to store expansion node");
                             continue;

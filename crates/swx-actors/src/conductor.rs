@@ -328,7 +328,7 @@ impl Conductor {
         let store = self.store.clone();
         let skill_id = skill_id.to_string();
         tokio::spawn(async move {
-            let store = store.lock().await;
+            let store = store.lock().unwrap();
             if let Err(e) = store.record_skill_invocation(&skill_id, success) {
                 tracing::warn!(skill_id = %skill_id, error = %e, "failed to persist skill invocation");
             }
@@ -511,7 +511,7 @@ impl Conductor {
         );
         // Persist to SQLite store
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             if let Err(e) = store.insert_event_message(&msg) {
                 warn!(error = %e, "failed to persist state change event");
             }
@@ -542,7 +542,7 @@ impl Conductor {
         // (handles cases where daemon restarted after sub-tasks completed)
         {
             let parent_ids: Vec<TaskId> = {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 if let Ok(tasks) = store.list_tasks(None, None) {
                     tasks.iter()
                         .filter(|t| t.parent_id.is_none()
@@ -577,7 +577,7 @@ impl Conductor {
 
             // Persist every message to the store for timeline trace
             {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 if let Err(e) = store.insert_message(&msg) {
                     warn!(error = %e, task = %msg.task_ref, kind = ?msg.kind, "failed to persist message");
                 }
@@ -1117,7 +1117,7 @@ impl Conductor {
 
             // Update task.agent and transition Created → Assigned → InProgress
             {
-                let s = store.lock().await;
+                let s = store.lock().unwrap();
                 if let Ok(mut task) = s.get_task(&task_id) {
                     task.agent = Some(target.clone());
                     if matches!(task.state, TaskState::Created) {
@@ -1143,7 +1143,7 @@ impl Conductor {
                 if let Some(ref memory) = memory {
                     let agent_str = target.to_string();
                     let project_str = {
-                        let s = store.lock().await;
+                        let s = store.lock().unwrap();
                         s.get_task(&task_id).ok().map(|t| t.project.to_string()).unwrap_or_default()
                     };
                     if !project_str.is_empty() {
@@ -1231,7 +1231,7 @@ impl Conductor {
 
         // Persist query in store
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             if let Err(e) = store.insert_message(msg) {
                 warn!(error = %e, "failed to persist query message");
             }
@@ -1283,7 +1283,7 @@ impl Conductor {
 
         if let Some(pid) = parent_id {
             // List all tasks and filter for siblings assigned to the target agent
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             if let Ok(all_tasks) = store.list_tasks(None, None) {
                 for sibling in &all_tasks {
                     if sibling.parent_id != Some(pid) { continue; }
@@ -1331,7 +1331,7 @@ impl Conductor {
 
         // Persist response in store
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             if let Err(e) = store.insert_message(msg) {
                 warn!(error = %e, "failed to persist query response message");
             }
@@ -1495,7 +1495,7 @@ impl Conductor {
 
                             // Gather completed sibling sub-task titles for context
                             let completed_siblings: Vec<String> = {
-                                let store = self.store.lock().await;
+                                let store = self.store.lock().unwrap();
                                 if let Ok(all_tasks) = store.list_tasks(None, None) {
                                     all_tasks.iter()
                                         .filter(|t| t.parent_id == Some(parent_id)
@@ -1968,7 +1968,7 @@ impl Conductor {
             });
             let acceptance_criteria = {
                 let source_id = task.parent_id.unwrap_or(task.id);
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 store.get_artifact(&source_id.to_string(), "spec")
                     .ok()
                     .flatten()
@@ -2237,7 +2237,7 @@ impl Conductor {
                     sub_task_ids.push(sub_task.id);
                     sub_descriptions.push(sub_description);
                     {
-                        let store = self.store.lock().await;
+                        let store = self.store.lock().unwrap();
                         if let Err(e) = store.insert_task(&sub_task) {
                             error!(error = %e, "failed to insert sub-task");
                         }
@@ -3007,7 +3007,7 @@ impl Conductor {
         let Some(parent_id) = parent_id else { return };
 
         let siblings: Vec<Task> = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.list_tasks(None, None).ok().unwrap_or_default()
                 .into_iter()
                 .filter(|t| t.parent_id == Some(parent_id)
@@ -3058,7 +3058,7 @@ impl Conductor {
     async fn try_complete_parent(&mut self, parent_id: TaskId) {
         // Load all tasks and check siblings
         let all_done = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             if let Ok(all_tasks) = store.list_tasks(None, None) {
                 let siblings: Vec<_> = all_tasks.iter()
                     .filter(|t| t.parent_id == Some(parent_id))
@@ -3102,7 +3102,7 @@ impl Conductor {
         if let Some(ref repo) = repo_path {
             // Collect sub-task branches
             let sub_branches: Vec<String> = {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 if let Ok(all_tasks) = store.list_tasks(None, None) {
                     all_tasks.iter()
                         .filter(|t| t.parent_id == Some(parent_id) && !matches!(t.state, TaskState::Cancelled))
@@ -3581,7 +3581,7 @@ impl Conductor {
     }
 
     async fn load_task(&self, task_id: &TaskId) -> Option<Task> {
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         match store.get_task(task_id) {
             Ok(t) => Some(t),
             Err(e) => {
@@ -3607,7 +3607,7 @@ impl Conductor {
     }
 
     async fn update_task_in_store(&self, task: &Task) {
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         if let Err(e) = store.update_task(task) {
             error!(task = %task.id, error = %e, "failed to update task in store");
         }
@@ -3808,7 +3808,7 @@ impl Conductor {
 
     /// Store a planning artifact in the database.
     async fn store_artifact(&self, task_id: TaskId, artifact_type: &str, content: &str) {
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let row = swx_store::artifacts::ArtifactRow {
             id: format!("{}_{}", task_id, artifact_type),
             task_id: task_id.to_string(),
@@ -3828,7 +3828,7 @@ impl Conductor {
     /// them as files in the worktree.
     async fn materialize_planning_docs(&self, task_id: TaskId, parent_id: Option<TaskId>, worktree_path: &std::path::Path) {
         let source_task = parent_id.unwrap_or(task_id);
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         match store.get_artifacts_for_task(&source_task.to_string()) {
             Ok(artifacts) => {
                 drop(store); // Release lock before filesystem IO
@@ -4030,7 +4030,7 @@ impl Conductor {
             _ => return,
         };
 
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let row = match store.get_evolution(&evolution_id) {
             Ok(Some(r)) => r,
             Ok(None) => {
@@ -4084,7 +4084,7 @@ impl Conductor {
             _ => return,
         };
 
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let row = match store.get_evolution(&evolution_id) {
             Ok(Some(r)) => r,
             Ok(None) => {
@@ -4117,7 +4117,7 @@ impl Conductor {
             _ => return,
         };
 
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let row = match store.get_evolution(&evolution_id) {
             Ok(Some(r)) => r,
             Ok(None) => {
@@ -4278,7 +4278,7 @@ impl Conductor {
         }
 
         for evo_id in to_rollback {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             if let Ok(Some(row)) = store.get_evolution(&evo_id) {
                 if row.status == "applied" {
                     let result = self.rollback_evolution_row(&row);
@@ -4332,7 +4332,7 @@ mod tests {
     use swx_llm::mock::{MockProvider, MockResponse};
 
     fn test_store() -> SharedStore {
-        std::sync::Arc::new(tokio::sync::Mutex::new(
+        std::sync::Arc::new(std::sync::Mutex::new(
             swx_store::db::Store::open_in_memory().unwrap(),
         ))
     }
@@ -4407,7 +4407,7 @@ mod tests {
         let _ = task.transition(TaskState::Assigned);
         task.agent = Some(AgentId::Backend);
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.insert_task(&task).unwrap();
         }
 
@@ -4539,7 +4539,7 @@ mod tests {
         let _ = task.transition(TaskState::InProgress);
         task.agent = Some(AgentId::Backend);
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.insert_task(&task).unwrap();
         }
         task
@@ -4594,7 +4594,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut reached_terminal = false;
         while std::time::Instant::now() < deadline {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             if let Ok(t) = s.get_task(&task_id) {
                 if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                     reached_terminal = true;
@@ -4623,7 +4623,7 @@ mod tests {
 
         // Simulate: task is in InReview (after Gate 3 passed)
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             let mut t = s.get_task(&task_id).unwrap();
             let _ = t.transition(TaskState::InReview);
             s.update_task(&t).unwrap();
@@ -4659,7 +4659,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut amend_cycle_ran = false;
         while std::time::Instant::now() < deadline {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             if let Ok(t) = s.get_task(&task_id) {
                 // Task must have advanced past InReview via the amend cycle
                 if !matches!(t.state, TaskState::InReview | TaskState::InProgress) {
@@ -4692,7 +4692,7 @@ mod tests {
 
         // Put task in InReview state
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             let mut t = s.get_task(&task_id).unwrap();
             let _ = t.transition(TaskState::InReview);
             s.update_task(&t).unwrap();
@@ -4715,7 +4715,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut reached_hold = false;
         while std::time::Instant::now() < deadline {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             if let Ok(t) = s.get_task(&task_id) {
                 if matches!(t.state, TaskState::ArbiterHold { .. }) {
                     reached_hold = true;
@@ -4896,7 +4896,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut reached_terminal = false;
         while std::time::Instant::now() < deadline {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             if let Ok(t) = s.get_task(&task_id) {
                 if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                     reached_terminal = true;
@@ -4943,7 +4943,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut reached_terminal = false;
         while std::time::Instant::now() < deadline {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             if let Ok(t) = s.get_task(&task_id) {
                 if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                     reached_terminal = true;
@@ -5000,7 +5000,7 @@ mod tests {
 
         // Insert a proposed evolution into the store
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.insert_evolution(&EvolutionRow {
                 id: "evo-test-1".into(),
                 kind: "prompt_edit".into(),
@@ -5045,7 +5045,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         // Verify the evolution status was updated to "applied"
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         let row = s.get_evolution("evo-test-1").unwrap().unwrap();
         assert_eq!(row.status, "applied", "evolution should be marked as applied");
         assert!(row.applied_at.is_some(), "applied_at should be set");
@@ -5069,7 +5069,7 @@ mod tests {
         let gateway = mock_gateway();
 
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.insert_evolution(&EvolutionRow {
                 id: "evo-test-2".into(),
                 kind: "spec_change".into(),
@@ -5113,7 +5113,7 @@ mod tests {
 
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         let row = s.get_evolution("evo-test-2").unwrap().unwrap();
         assert_eq!(row.status, "rejected", "evolution should be rejected");
 
@@ -5137,7 +5137,7 @@ mod tests {
         std::fs::write(&backup_path, "original content").unwrap();
 
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.insert_evolution(&EvolutionRow {
                 id: "evo-test-3".into(),
                 kind: "workflow_change".into(),
@@ -5180,7 +5180,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         // Verify status updated
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         let row = s.get_evolution("evo-test-3").unwrap().unwrap();
         assert_eq!(row.status, "rolled_back", "evolution should be rolled back");
 
@@ -5274,7 +5274,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut reached_budget_exhausted = false;
         while std::time::Instant::now() < deadline {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             if let Ok(t) = s.get_task(&task_id) {
                 if matches!(t.state, TaskState::BudgetExhausted { .. }) {
                     reached_budget_exhausted = true;
@@ -5328,7 +5328,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut amend_ran = false;
         while std::time::Instant::now() < deadline {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             if let Ok(t) = s.get_task(&task_id) {
                 if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged | TaskState::InReview) {
                     amend_ran = true;

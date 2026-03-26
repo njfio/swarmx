@@ -8,15 +8,13 @@ use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
 use swx_memory::EpisodicStore;
 use swx_store::db::Store;
-use tokio::sync::Mutex;
-
 use swx_actors::actor::Actor;
 use swx_actors::evolve::SkillEvolver;
 
-type SharedStore = Arc<Mutex<Store>>;
+type SharedStore = Arc<std::sync::Mutex<Store>>;
 
 fn test_store() -> SharedStore {
-    Arc::new(Mutex::new(Store::open_in_memory().unwrap()))
+    Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
 }
 
 fn mock_gateway_with_response(response: &str) -> Arc<LlmGateway> {
@@ -190,7 +188,7 @@ async fn skill_evolver_proposes_evolution_for_failing_skill() {
     }
 
     // Verify evolution was stored
-    let s = store.lock().await;
+    let s = store.lock().unwrap();
     assert_eq!(s.count_evolutions().unwrap(), 1);
     let evos = s.recent_evolutions("code-verify", 10).unwrap();
     assert_eq!(evos.len(), 1);
@@ -284,7 +282,7 @@ async fn skill_evolver_stores_proposed_when_auto_apply_disabled() {
     }
 
     // Verify status is "proposed", not "applied"
-    let s = store.lock().await;
+    let s = store.lock().unwrap();
     let evos = s.recent_evolutions("my-skill", 10).unwrap();
     assert_eq!(evos[0].status, "proposed");
     drop(s);

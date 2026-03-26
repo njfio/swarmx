@@ -92,7 +92,7 @@ impl Actor for ReflectionAgent {
 
         // Fetch task message history from store for the execution trace
         let message_history = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             match store.get_messages_for_task(&task_id) {
                 Ok(msgs) => msgs
                     .iter()

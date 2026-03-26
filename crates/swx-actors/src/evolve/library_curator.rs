@@ -131,7 +131,7 @@ impl LibraryCurator {
     /// Phase 1: Scan unpromoted evolutions, score them, and create library entries.
     async fn phase_promote(&self) -> anyhow::Result<u32> {
         let evolutions = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.find_unpromoted_evolutions()?
         };
 
@@ -161,7 +161,7 @@ impl LibraryCurator {
                     "skipping evolution: below evidence threshold"
                 );
                 // Mark as project-specific so it won't be reconsidered
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 if let Err(e) = store.mark_evolution_project_specific(&evo.id) {
                     tracing::warn!(error = %e, evo_id = %evo.id, "failed to mark as project-specific");
                 }
@@ -181,7 +181,7 @@ impl LibraryCurator {
                     min = self.config.min_generalizability,
                     "marking evolution project-specific: below generalizability threshold"
                 );
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 if let Err(e) = store.mark_evolution_project_specific(&evo.id) {
                     tracing::warn!(error = %e, evo_id = %evo.id, "failed to mark as project-specific");
                 }
@@ -202,7 +202,7 @@ impl LibraryCurator {
 
             // Determine initial status: candidate vs promoted based on cross-project evidence
             let status = {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 let cross_project_count = store
                     .count_cross_project_evolutions(&evo.kind, &evo.target)
                     .unwrap_or(0);
@@ -242,7 +242,7 @@ impl LibraryCurator {
 
             // Insert into store
             {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 if let Err(e) = store.insert_library_entry(&entry) {
                     tracing::error!(error = %e, entry_id = %entry_id, "failed to insert library entry");
                     continue;
@@ -377,7 +377,7 @@ impl LibraryCurator {
     async fn phase_resolve_conflicts(&self) -> anyhow::Result<u32> {
         // Load all promoted entries
         let promoted = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.list_library_entries_by_status("promoted", 1000)?
         };
 
@@ -463,7 +463,7 @@ impl LibraryCurator {
 
                     // Insert merged entry
                     {
-                        let store = self.store.lock().await;
+                        let store = self.store.lock().unwrap();
                         if let Err(e) = store.insert_library_entry(&merged_entry) {
                             tracing::error!(error = %e, "failed to insert merged entry");
                             continue;
@@ -473,7 +473,7 @@ impl LibraryCurator {
                     // Retire old entries and repoint adoptions
                     for old_entry in entries {
                         {
-                            let store = self.store.lock().await;
+                            let store = self.store.lock().unwrap();
                             if let Err(e) = store.repoint_adoptions(&old_entry.id, &merged_entry.id) {
                                 tracing::warn!(error = %e, old_id = %old_entry.id, "failed to repoint adoptions");
                             }
@@ -494,7 +494,7 @@ impl LibraryCurator {
                 Ok(ConflictResolution::Coexist { tags_per_entry }) => {
                     // Update context_tags for each entry so they can coexist
                     for (entry, tags) in entries.iter().zip(tags_per_entry.iter()) {
-                        let store = self.store.lock().await;
+                        let store = self.store.lock().unwrap();
                         if let Err(e) = store.update_library_entry_context_tags(&entry.id, tags) {
                             tracing::warn!(error = %e, entry_id = %entry.id, "failed to update context tags for coexistence");
                         }
@@ -578,7 +578,7 @@ impl LibraryCurator {
     async fn phase_adopt_and_distill(&self, project_id: &str) -> anyhow::Result<(u32, u32)> {
         // Find unadopted promoted entries for this project
         let unadopted = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.unadopted_entries_for_project(project_id, "promoted")?
         };
 
@@ -624,7 +624,7 @@ impl LibraryCurator {
             };
 
             {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 match store.insert_library_adoption(&adoption) {
                     Ok(()) => {
                         adopted_count += 1;
@@ -676,7 +676,7 @@ impl LibraryCurator {
 
         // Load all promoted entries
         let promoted = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.list_library_entries_by_status("promoted", 1000)?
         };
 
@@ -704,14 +704,14 @@ impl LibraryCurator {
 
             // Load existing principles to avoid duplicates
             let existing_principles = {
-                let store = self.store.lock().await;
+                let store = self.store.lock().unwrap();
                 store.list_active_principles()?
             };
 
             // Distill a principle from this cluster
             match self.distill_one_principle(kind, entries, &existing_principles).await {
                 Ok(Some(principle)) => {
-                    let store = self.store.lock().await;
+                    let store = self.store.lock().unwrap();
                     if let Err(e) = store.insert_library_principle(&principle) {
                         tracing::warn!(error = %e, kind = %kind, "failed to insert principle");
                     } else {
@@ -979,7 +979,6 @@ mod tests {
     use swx_llm::mock::{MockProvider, MockResponse};
     use swx_store::db::Store;
     use swx_store::evolutions::EvolutionRow;
-    use tokio::sync::Mutex;
 
     fn mock_gateway() -> Arc<LlmGateway> {
         let json_response = r#"{"score": 0.8, "reasoning": "Generally applicable", "context_tags": {"languages": ["rust"], "frameworks": [], "project_types": ["backend"]}}"#;
@@ -997,7 +996,7 @@ mod tests {
 
     fn make_shared_store() -> SharedStore {
         let store = Store::open_in_memory().expect("in-memory store");
-        Arc::new(Mutex::new(store))
+        Arc::new(std::sync::Mutex::new(store))
     }
 
     fn make_evolution(id: &str, project_id: Option<&str>, pre_score: f64, post_score: Option<f64>) -> EvolutionRow {
@@ -1056,7 +1055,7 @@ mod tests {
 
         // Insert an evolution that should be promoted (evidence = post - pre = 0.9 - 0.6 = 0.3)
         {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             let evo = make_evolution("evo-test-1", Some("proj-alpha"), 0.6, Some(0.9));
             s.insert_evolution(&evo).unwrap();
         }
@@ -1068,7 +1067,7 @@ mod tests {
 
         // Verify the entry was inserted into the store
         let entries = {
-            let s = store.lock().await;
+            let s = store.lock().unwrap();
             s.list_library_entries_by_status("candidate", 10).unwrap()
         };
         assert_eq!(entries.len(), 1);
