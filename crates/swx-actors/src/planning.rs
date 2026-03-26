@@ -80,6 +80,15 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
                         has_items = true;
                         break;
                     }
+                    // Table rows: | AC1 | criterion | ... (common format from LLMs)
+                    if t.starts_with('|') && t.contains('|') && !t.contains("---") {
+                        // Skip the header separator row (|---|---|)
+                        let cell_count = t.matches('|').count();
+                        if cell_count >= 3 { // At least | col1 | col2 |
+                            has_items = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
