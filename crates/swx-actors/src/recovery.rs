@@ -4,7 +4,6 @@
 //! re-dispatches them to their assigned agents through the conductor.
 
 use std::sync::Arc;
-use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use swx_core::agent::AgentId;
@@ -48,8 +47,8 @@ pub enum RecoveryAction {
 /// Scan the store for recoverable tasks and generate messages to re-dispatch them.
 ///
 /// Returns a RecoveryReport and a list of messages to feed into the conductor.
-pub fn recover_tasks(store: &Arc<Mutex<Store>>) -> (RecoveryReport, Vec<Message>) {
-    let store_guard = store.blocking_lock();
+pub fn recover_tasks(store: &Arc<std::sync::Mutex<Store>>) -> (RecoveryReport, Vec<Message>) {
+    let store_guard = store.lock().unwrap();
     let tasks = match store_guard.list_recoverable_tasks() {
         Ok(t) => t,
         Err(e) => {
@@ -227,8 +226,8 @@ mod tests {
     use swx_core::id::ProjectId;
     use swx_core::task::Task;
 
-    fn test_store() -> Arc<Mutex<Store>> {
-        Arc::new(Mutex::new(Store::open_in_memory().unwrap()))
+    fn test_store() -> Arc<std::sync::Mutex<Store>> {
+        Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
     }
 
     fn make_task(state: TaskState, agent: Option<AgentId>) -> Task {
@@ -252,7 +251,7 @@ mod tests {
     fn recovery_skips_terminal_tasks() {
         let store = test_store();
         {
-            let s = store.blocking_lock();
+            let s = store.lock().unwrap();
             let mut task = make_task(TaskState::Created, Some(AgentId::Backend));
             task.state = TaskState::Closed;
             s.insert_task(&task).unwrap();
@@ -266,7 +265,7 @@ mod tests {
     fn recovery_redispatches_in_progress() {
         let store = test_store();
         {
-            let s = store.blocking_lock();
+            let s = store.lock().unwrap();
             let task = make_task(TaskState::InProgress, Some(AgentId::Backend));
             s.insert_task(&task).unwrap();
         }
@@ -281,7 +280,7 @@ mod tests {
     fn recovery_leaves_hold_tasks() {
         let store = test_store();
         {
-            let s = store.blocking_lock();
+            let s = store.lock().unwrap();
             let task = make_task(
                 TaskState::ArbiterHold {
                     reason: "paused".into(),
@@ -302,7 +301,7 @@ mod tests {
     fn recovery_handles_no_agent() {
         let store = test_store();
         {
-            let s = store.blocking_lock();
+            let s = store.lock().unwrap();
             let task = make_task(TaskState::InProgress, None);
             s.insert_task(&task).unwrap();
         }
@@ -317,7 +316,7 @@ mod tests {
     fn recovery_redispatches_created_without_agent() {
         let store = test_store();
         {
-            let s = store.blocking_lock();
+            let s = store.lock().unwrap();
             let task = make_task(TaskState::Created, None);
             s.insert_task(&task).unwrap();
         }
@@ -333,7 +332,7 @@ mod tests {
     fn recovery_multiple_tasks() {
         let store = test_store();
         {
-            let s = store.blocking_lock();
+            let s = store.lock().unwrap();
             // Task 1: InProgress with agent
             let t1 = make_task(TaskState::InProgress, Some(AgentId::Frontend));
             s.insert_task(&t1).unwrap();

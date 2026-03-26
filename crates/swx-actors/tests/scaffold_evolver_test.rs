@@ -8,15 +8,13 @@ use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
 use swx_memory::EpisodicStore;
 use swx_store::db::Store;
-use tokio::sync::Mutex;
-
 use swx_actors::actor::Actor;
 use swx_actors::evolve::ScaffoldEvolver;
 
-type SharedStore = Arc<Mutex<Store>>;
+type SharedStore = Arc<std::sync::Mutex<Store>>;
 
 fn test_store() -> SharedStore {
-    Arc::new(Mutex::new(Store::open_in_memory().unwrap()))
+    Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
 }
 
 fn mock_gateway_with_response(response: &str) -> Arc<LlmGateway> {
@@ -180,7 +178,7 @@ async fn scaffold_evolver_proposes_evolution_for_systemic_failure() {
     }
 
     // Verify evolution was stored (proposed, not applied)
-    let s = store.lock().await;
+    let s = store.lock().unwrap();
     assert_eq!(s.count_evolutions().unwrap(), 1);
     drop(s);
 
@@ -262,7 +260,7 @@ async fn scaffold_evolver_stores_proposed_when_auto_apply_disabled() {
     }
 
     // Verify status is "proposed", not "applied"
-    let s = store.lock().await;
+    let s = store.lock().unwrap();
     let count = s.count_evolutions().unwrap();
     assert_eq!(count, 1);
     drop(s);

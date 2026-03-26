@@ -7,15 +7,13 @@ use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_index::embed::MockProvider;
 use swx_memory::{EpisodicMemory, EpisodicStore, MemoryStore, Outcome};
 use swx_store::db::Store;
-use tokio::sync::Mutex;
-
 use swx_actors::actor::Actor;
 use swx_actors::evolve::ConsolidationAgent;
 
-type SharedStore = Arc<Mutex<Store>>;
+type SharedStore = Arc<std::sync::Mutex<Store>>;
 
 fn test_store() -> SharedStore {
-    Arc::new(Mutex::new(Store::open_in_memory().unwrap()))
+    Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
 }
 
 /// Keep tempdir handles alive for the duration of each test.

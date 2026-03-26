@@ -7,15 +7,13 @@ use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
 use swx_store::db::Store;
-use tokio::sync::Mutex;
-
 use swx_actors::actor::Actor;
 use swx_actors::evolve::SolutionTreeAgent;
 
-type SharedStore = Arc<Mutex<Store>>;
+type SharedStore = Arc<std::sync::Mutex<Store>>;
 
 fn test_store() -> SharedStore {
-    Arc::new(Mutex::new(Store::open_in_memory().unwrap()))
+    Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
 }
 
 fn mock_gateway_with_strategies() -> Arc<LlmGateway> {
@@ -114,7 +112,7 @@ async fn init_git_repo(dir: &std::path::Path) {
 
 /// Retrieve node IDs sorted by branch_index using the store's public API.
 async fn sorted_node_ids(store: &SharedStore, node_ids: &[String]) -> Vec<String> {
-    let s = store.lock().await;
+    let s = store.lock().unwrap();
     let mut nodes_with_index: Vec<(String, u32)> = Vec::new();
     for id in node_ids {
         if let Ok(Some(node)) = s.get_tree_node(id) {

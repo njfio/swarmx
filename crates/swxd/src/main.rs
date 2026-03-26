@@ -42,7 +42,7 @@ use swx_core::task::{Task, TaskState};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
 use swx_store::db::Store;
-use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::sync::{broadcast, mpsc};
 use tonic::{transport::Server, Request, Response, Status};
 use tracing::{info, warn};
 
@@ -57,7 +57,7 @@ use pb::swarm_x_server::{SwarmX, SwarmXServer};
 
 /// Shared map of per-task project roots. Populated by create_task handlers,
 /// consumed by the Conductor when creating worktrees.
-type TaskProjectRoots = Arc<Mutex<HashMap<TaskId, PathBuf>>>;
+type TaskProjectRoots = Arc<tokio::sync::Mutex<HashMap<TaskId, PathBuf>>>;
 
 struct SwxService {
     conductor_tx: mpsc::Sender<Message>,
@@ -133,7 +133,7 @@ impl SwarmX for SwxService {
 
         // Write task to store
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.insert_task(&task)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
@@ -163,7 +163,7 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let task = store.get_task(&task_id)
             .map_err(|_| Status::not_found("task not found"))?;
 
@@ -194,7 +194,7 @@ impl SwarmX for SwxService {
         let state_filter: Option<String> = req.state_filter.filter(|s| !s.is_empty());
 
         let tasks = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store
                 .list_tasks(project.as_ref(), state_filter.as_deref())
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?
@@ -263,7 +263,7 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let mut task = store
             .get_task(&task_id)
             .map_err(|_| Status::not_found("task not found"))?;
@@ -291,7 +291,7 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let results = store.get_gate_results_for_task(&task_id)
             .map_err(|e| Status::internal(format!("store error: {}", e)))?;
 
@@ -332,7 +332,7 @@ impl SwarmX for SwxService {
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
         let mut task = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.get_task(&task_id)
                 .map_err(|_| Status::not_found("task not found"))?
         };
@@ -344,7 +344,7 @@ impl SwarmX for SwxService {
             )))?;
 
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.update_task(&task)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
@@ -364,7 +364,7 @@ impl SwarmX for SwxService {
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
         let mut task = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.get_task(&task_id)
                 .map_err(|_| Status::not_found("task not found"))?
         };
@@ -376,7 +376,7 @@ impl SwarmX for SwxService {
             )))?;
 
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.update_task(&task)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
@@ -405,7 +405,7 @@ impl SwarmX for SwxService {
             .map_err(|e| Status::invalid_argument(format!("invalid agent_id: {}", e)))?;
 
         let mut task = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.get_task(&task_id)
                 .map_err(|_| Status::not_found("task not found"))?
         };
@@ -421,7 +421,7 @@ impl SwarmX for SwxService {
         task.agent = Some(agent_id);
 
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.update_task(&task)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
@@ -449,7 +449,7 @@ impl SwarmX for SwxService {
         let reason = req.reason.unwrap_or_else(|| "vetoed by arbiter".into());
 
         let mut task = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.get_task(&task_id)
                 .map_err(|_| Status::not_found("task not found"))?
         };
@@ -461,7 +461,7 @@ impl SwarmX for SwxService {
             )))?;
 
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.update_task(&task)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
@@ -481,7 +481,7 @@ impl SwarmX for SwxService {
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
         let mut task = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.get_task(&task_id)
                 .map_err(|_| Status::not_found("task not found"))?
         };
@@ -493,7 +493,7 @@ impl SwarmX for SwxService {
             )))?;
 
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.update_task(&task)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
@@ -594,7 +594,7 @@ impl SwarmX for SwxService {
         let req = request.into_inner();
         let limit = if req.limit == 0 { 50 } else { req.limit as usize };
 
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let rows = match req.status_filter.as_deref().filter(|s| !s.is_empty()) {
             Some(status) => store.list_evolutions_by_status(status, limit),
             None => store.list_all_evolutions(limit),
@@ -621,7 +621,7 @@ impl SwarmX for SwxService {
         request: Request<pb::GetEvolutionRequest>,
     ) -> Result<Response<pb::EvolutionResponse>, Status> {
         let req = request.into_inner();
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let row = store.get_evolution(&req.evolution_id)
             .map_err(|e| Status::internal(format!("store error: {}", e)))?
             .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
@@ -650,7 +650,7 @@ impl SwarmX for SwxService {
 
         // Validate the evolution exists and is in the right status
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             let row = store.get_evolution(&req.evolution_id)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?
                 .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
@@ -686,7 +686,7 @@ impl SwarmX for SwxService {
 
         // Validate
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             let row = store.get_evolution(&req.evolution_id)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?
                 .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
@@ -725,7 +725,7 @@ impl SwarmX for SwxService {
 
         // Validate
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             let row = store.get_evolution(&req.evolution_id)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?
                 .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
@@ -762,7 +762,7 @@ impl SwarmX for SwxService {
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
         let limit = if req.limit == 0 { 50 } else { req.limit as usize };
 
-        let store = self.store.lock().await;
+        let store = self.store.lock().unwrap();
         let messages = store.get_messages_for_task(&task_id)
             .map_err(|e| Status::internal(format!("store error: {}", e)))?;
 
@@ -791,7 +791,7 @@ impl SwarmX for SwxService {
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
         let mut task = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.get_task(&task_id)
                 .map_err(|_| Status::not_found("task not found"))?
         };
@@ -803,7 +803,7 @@ impl SwarmX for SwxService {
             )))?;
 
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.update_task(&task)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
@@ -831,7 +831,7 @@ impl SwarmX for SwxService {
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
         let mut task = {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.get_task(&task_id)
                 .map_err(|_| Status::not_found("task not found"))?
         };
@@ -843,7 +843,7 @@ impl SwarmX for SwxService {
             )))?;
 
         {
-            let store = self.store.lock().await;
+            let store = self.store.lock().unwrap();
             store.update_task(&task)
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
@@ -949,7 +949,7 @@ async fn main() -> anyhow::Result<()> {
     let store_path = swx_core::config::dirs().join("swx.db");
     std::fs::create_dir_all(store_path.parent().unwrap())?;
     let store = Store::open(&store_path)?;
-    let shared_store: SharedStore = Arc::new(Mutex::new(store));
+    let shared_store: SharedStore = Arc::new(std::sync::Mutex::new(store));
     info!(path = %store_path.display(), "store opened");
 
     // Load skill registry
@@ -1134,7 +1134,7 @@ async fn main() -> anyhow::Result<()> {
     // Per-task project roots shared between HTTP/gRPC handlers and Conductor.
     // Handlers populate this map when tasks specify a project_path;
     // the Conductor reads from it when creating worktrees.
-    let task_project_roots: TaskProjectRoots = Arc::new(Mutex::new(HashMap::new()));
+    let task_project_roots: TaskProjectRoots = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     conductor.set_shared_task_project_roots(task_project_roots.clone());
 
     // Default project root for worktree isolation (from CWD if it's a git repo).
@@ -1463,7 +1463,7 @@ async fn main() -> anyhow::Result<()> {
     let registered_agents = Arc::new(registered_agents_vec);
 
     // Crash recovery: re-dispatch in-flight tasks from previous run.
-    // Must use spawn_blocking because recover_tasks uses blocking_lock().
+    // Uses spawn_blocking because recover_tasks does synchronous SQLite I/O.
     let recovery_store = shared_store.clone();
     let recovery_tx = conductor_tx.clone();
     tokio::spawn(async move {

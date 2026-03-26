@@ -23,7 +23,7 @@ use swx_llm::mock::{MockProvider, MockResponse};
 use tokio::sync::{broadcast, mpsc};
 
 fn test_store() -> SharedStore {
-    Arc::new(tokio::sync::Mutex::new(
+    Arc::new(std::sync::Mutex::new(
         swx_store::db::Store::open_in_memory().unwrap(),
     ))
 }
@@ -185,7 +185,7 @@ async fn insert_in_progress_task(store: &SharedStore) -> (Task, swx_core::id::Ta
     task.agent = Some(AgentId::Backend);
     let task_id = task.id;
     {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         s.insert_task(&task).unwrap();
     }
     (task, task_id)
@@ -312,7 +312,7 @@ async fn parallel_assurance_all_approve() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut reached_merged = false;
     while std::time::Instant::now() < deadline {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         if let Ok(t) = s.get_task(&task_id) {
             if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                 reached_merged = true;
@@ -412,7 +412,7 @@ async fn single_reviewer_backward_compatible() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut reached_merged = false;
     while std::time::Instant::now() < deadline {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         if let Ok(t) = s.get_task(&task_id) {
             if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                 reached_merged = true;
@@ -479,7 +479,7 @@ async fn no_assurance_agents_skips_review() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut reached_merged = false;
     while std::time::Instant::now() < deadline {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         if let Ok(t) = s.get_task(&task_id) {
             if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                 reached_merged = true;
@@ -586,7 +586,7 @@ async fn defer_clears_assurance_and_advances() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut reached_merged = false;
     while std::time::Instant::now() < deadline {
-        let s = store.lock().await;
+        let s = store.lock().unwrap();
         if let Ok(t) = s.get_task(&task_id) {
             if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
                 reached_merged = true;

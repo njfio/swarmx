@@ -8,7 +8,6 @@ use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
 use swx_memory::Outcome;
 use swx_store::db::Store;
-use tokio::sync::Mutex;
 
 fn mock_gateway_with_reflection() -> Arc<LlmGateway> {
     let mut gw = LlmGateway::new("mock".into(), None);
@@ -24,7 +23,7 @@ fn mock_gateway_with_reflection() -> Arc<LlmGateway> {
 
 #[tokio::test]
 async fn reflection_agent_processes_request() {
-    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
     let gateway = mock_gateway_with_reflection();
     let mut agent = ReflectionAgent::new(gateway, store.clone()).unwrap();
 
@@ -76,7 +75,7 @@ async fn reflection_agent_processes_request() {
 
 #[tokio::test]
 async fn reflection_agent_ignores_non_reflection_messages() {
-    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
     let gateway = mock_gateway_with_reflection();
     let mut agent = ReflectionAgent::new(gateway, store).unwrap();
 
@@ -97,7 +96,7 @@ async fn reflection_agent_ignores_non_reflection_messages() {
 
 #[tokio::test]
 async fn reflection_agent_handles_failure_outcome() {
-    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
     let gateway = mock_gateway_with_reflection();
     let mut agent = ReflectionAgent::new(gateway, store).unwrap();
 
@@ -137,7 +136,7 @@ async fn reflection_agent_handles_failure_outcome() {
 
 #[tokio::test]
 async fn reflection_full_lifecycle() {
-    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
     let gateway = mock_gateway_with_reflection();
     let mut agent = ReflectionAgent::new(gateway, store.clone()).unwrap();
 

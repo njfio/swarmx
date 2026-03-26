@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 use swx_index::embed::{EmbeddingProvider, MockProvider};
 use swx_memory::*;
@@ -7,7 +6,7 @@ use swx_store::db::Store;
 
 #[tokio::test]
 async fn test_end_to_end_memory_cycle() {
-    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
     let embedder = Arc::new(MockProvider::new(128));
     let db_dir = tempfile::tempdir().unwrap();
     let skills_dir = tempfile::tempdir().unwrap();
