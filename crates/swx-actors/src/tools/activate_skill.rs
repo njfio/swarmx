@@ -9,13 +9,20 @@ use super::Tool;
 /// Stage 2 + Stage 3 activation per PRD §14.1.
 pub struct ActivateSkillTool {
     registry: Arc<SkillRegistry>,
+    /// Shared mutable registry for recording invocations (dashboard telemetry).
+    shared_registry: Option<Arc<std::sync::RwLock<SkillRegistry>>>,
     /// Shared tracker for skill activations — drained by AgentRunner after execution.
     pub skills_tracker: Arc<Mutex<Vec<String>>>,
 }
 
 impl ActivateSkillTool {
     pub fn new(registry: Arc<SkillRegistry>, skills_tracker: Arc<Mutex<Vec<String>>>) -> Self {
-        Self { registry, skills_tracker }
+        Self { registry, shared_registry: None, skills_tracker }
+    }
+
+    pub fn with_shared_registry(mut self, shared: Arc<std::sync::RwLock<SkillRegistry>>) -> Self {
+        self.shared_registry = Some(shared);
+        self
     }
 }
 
@@ -63,9 +70,17 @@ impl Tool for ActivateSkillTool {
         // Stage 3: load references
         let refs = self.registry.load_references(skill_name).unwrap_or_default();
 
-        // Track this activation
+        // Track this activation — AgentRunner drains this into the handoff,
+        // and the Conductor records the invocation in the shared RwLock registry.
         if let Ok(mut tracker) = self.skills_tracker.lock() {
             tracker.push(skill_name.to_string());
+        }
+        // Also record directly in the shared registry if available (for assurance
+        // agents whose skills_invoked list doesn't flow through the Handoff path).
+        if let Some(ref shared) = self.shared_registry {
+            if let Ok(mut reg) = shared.write() {
+                reg.record_invocation(skill_name, true);
+            }
         }
 
         let mut result = format!("# Skill: {}\n\n{}", skill_name, body);
