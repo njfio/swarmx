@@ -1,9 +1,19 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use swx_memory::skills::SkillRegistry;
 
 use super::Tool;
+
+/// Global shared skill registry, set once at daemon startup.
+/// Used by all `ActivateSkillTool` instances to record invocations for dashboard telemetry.
+static SHARED_REGISTRY: OnceLock<Arc<std::sync::RwLock<SkillRegistry>>> = OnceLock::new();
+
+/// Set the global shared skill registry. Called once at daemon startup.
+/// Subsequent calls are silently ignored (OnceLock semantics).
+pub fn set_global_shared_registry(registry: Arc<std::sync::RwLock<SkillRegistry>>) {
+    let _ = SHARED_REGISTRY.set(registry);
+}
 
 /// Tool that lets agents load a skill's full SKILL.md body and references.
 /// Stage 2 + Stage 3 activation per PRD §14.1.
@@ -75,9 +85,10 @@ impl Tool for ActivateSkillTool {
         if let Ok(mut tracker) = self.skills_tracker.lock() {
             tracker.push(skill_name.to_string());
         }
-        // Also record directly in the shared registry if available (for assurance
-        // agents whose skills_invoked list doesn't flow through the Handoff path).
-        if let Some(ref shared) = self.shared_registry {
+        // Record invocation in shared registry for dashboard telemetry.
+        // Prefer the instance-level shared_registry if set; fall back to the global one.
+        let shared = self.shared_registry.as_ref().or_else(|| SHARED_REGISTRY.get());
+        if let Some(shared) = shared {
             if let Ok(mut reg) = shared.write() {
                 reg.record_invocation(skill_name, true);
             }
