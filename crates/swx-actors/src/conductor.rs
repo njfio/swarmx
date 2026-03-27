@@ -2785,14 +2785,68 @@ impl Conductor {
                     }
                 }
             } else {
-                warn!(task = %task.id, output = %gate6_result.output, "gate 6 failed: initiating revert");
+                let gate6_output = gate6_result.output.clone();
                 let mut task_mut = task.clone();
-                if let Err(e) = task_mut.transition(TaskState::Reverting) {
-                    error!(task = %task.id, error = %e, "failed to transition to Reverting");
-                } else {
+                task_mut.gate6_failure_count = task_mut.gate6_failure_count.saturating_add(1);
+
+                if task_mut.gate6_failure_count <= 1 {
+                    // First Gate 6 failure: re-dispatch to the original execution agent
+                    // with the error output appended (same pattern as Gate 3 failure).
+                    warn!(task = %task.id, output = %gate6_output, "gate 6 failed (attempt 1): re-dispatching to agent");
+                    self.emit_state_change(task.id, task.agent.clone(), "gate6_failed",
+                        Some(truncate_output(&gate6_output, 200))).await;
+
+                    // Transition Merged -> Amending -> InProgress for re-dispatch
+                    if let Err(e) = task_mut.transition(TaskState::Amending { attempt: task_mut.amend_count + 1 }) {
+                        error!(task = %task.id, error = %e, "failed to transition to Amending on gate 6 failure");
+                        self.update_task_in_store(&task_mut).await;
+                        return;
+                    }
                     self.update_task_in_store(&task_mut).await;
-                    // Unblock dependents so the chain doesn't stall
-                    self.try_unblock_dependents(task.id).await;
+
+                    if let Err(e) = task_mut.transition(TaskState::InProgress) {
+                        error!(task = %task.id, error = %e, "failed to transition back to InProgress after gate 6 amend");
+                        self.update_task_in_store(&task_mut).await;
+                        return;
+                    }
+                    self.update_task_in_store(&task_mut).await;
+
+                    // Reset token budget for the retry
+                    self.gateway.set_task_budget(&task.id.to_string(), self.task_budget_default).await;
+
+                    // Re-dispatch to agent with feedback about what went wrong
+                    if let Some(ref agent) = task_mut.agent {
+                        let enriched_desc = format!(
+                            "{}\n\n[GATE 6 POST-MERGE VERIFICATION FAILED — auto-fix attempt]\n\
+                            The post-merge verification on the target branch failed with the errors below.\n\
+                            You MUST fix these errors. This is your ONE chance before the merge is reverted.\n\n\
+                            {}",
+                            task_mut.description, gate6_output
+                        );
+                        let assign_msg = Message::new(
+                            AgentId::Conductor,
+                            agent.clone(),
+                            MessageKind::TaskAssign,
+                            task.id,
+                            MessagePayload::TaskAssign {
+                                description: enriched_desc,
+                                worktree_path: self.worktree_paths.get(&task.id).cloned(),
+                            },
+                        );
+                        self.route_to_agent_nonblocking(&assign_msg);
+                    }
+                    // Return early — don't run reflection/cleanup since the task is being retried
+                    return;
+                } else {
+                    // Second Gate 6 failure: proceed with revert as before
+                    warn!(task = %task.id, output = %gate6_output, "gate 6 failed (attempt 2): initiating revert");
+                    if let Err(e) = task_mut.transition(TaskState::Reverting) {
+                        error!(task = %task.id, error = %e, "failed to transition to Reverting");
+                    } else {
+                        self.update_task_in_store(&task_mut).await;
+                        // Unblock dependents so the chain doesn't stall
+                        self.try_unblock_dependents(task.id).await;
+                    }
                 }
             }
         } else {
@@ -3065,6 +3119,11 @@ impl Conductor {
             Some(t) => t,
             None => return,
         };
+
+        // If parent is already in a terminal state, nothing to do
+        if matches!(parent.state, TaskState::Closed | TaskState::Cancelled | TaskState::Verified | TaskState::Merged) {
+            return;
+        }
 
         // Consolidate sub-task branches into the parent branch.
         // Each sub-task worked on its own branch (task/{sub-task-id}).

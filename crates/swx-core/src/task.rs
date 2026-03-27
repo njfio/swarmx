@@ -59,7 +59,7 @@ impl TaskState {
                 ArbiterHold { reason: String::new() },
             ],
             Approved => vec![Merged, Amending { attempt: 0 }, ArbiterHold { reason: String::new() }],
-            Merged => vec![Verified, Reverting],
+            Merged => vec![Verified, Reverting, Amending { attempt: 0 }],
             Verified => vec![Closed],
             Amending { .. } => vec![InProgress],
             Blocked { .. } => vec![Assigned, InProgress, Cancelled],
@@ -122,6 +122,12 @@ pub struct Task {
     /// re-dispatching to the same agent.  Reset to 0 on Gate 3 pass.
     #[serde(default)]
     pub gate3_failure_count: u8,
+    /// Gate 6 (post-merge verification) failure counter.  On the first
+    /// failure the task is re-dispatched to the original execution agent
+    /// with the error output appended.  On the second failure the task
+    /// transitions to `Reverting`.
+    #[serde(default)]
+    pub gate6_failure_count: u8,
     /// Number of times this task has been sent back through the planning
     /// pipeline after a sub-task failure indicated the plan itself was wrong.
     /// Bounded by `MAX_REPLANS` in the Conductor to prevent infinite loops.
@@ -158,6 +164,7 @@ impl Task {
             tokens_used: 0,
             amend_count: 0,
             gate3_failure_count: 0,
+            gate6_failure_count: 0,
             replan_count: 0,
         }
     }

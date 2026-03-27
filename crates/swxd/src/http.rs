@@ -494,6 +494,25 @@ async fn set_model_routing(
     }
     tracing::info!(agent = %body.agent, model = %body.model, "hot-reloading model routing");
     state.gateway.set_agent_model(&body.agent, body.model.clone()).await;
+
+    // Persist the full routing table to .swx/model_routing.toml so it survives restarts
+    if let Some(ref root) = state.default_project_root {
+        let routing = state.gateway.get_model_routing().await;
+        if !routing.is_empty() {
+            let toml_content = format!(
+                "[model_routing]\n{}",
+                routing.iter()
+                    .map(|(k, v)| format!("{} = \"{}\"", k, v))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            let path = root.join(".swx/model_routing.toml");
+            if let Err(e) = std::fs::write(&path, &toml_content) {
+                tracing::warn!(path = %path.display(), error = %e, "failed to persist model routing");
+            }
+        }
+    }
+
     Ok(Json(serde_json::json!({ "ok": true, "agent": body.agent, "model": body.model })))
 }
 

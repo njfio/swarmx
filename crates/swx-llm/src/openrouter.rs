@@ -3,7 +3,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::provider::*;
 
@@ -94,7 +94,8 @@ struct OaiCacheControl {
 
 #[derive(Debug, Deserialize)]
 struct OpenRouterResponse {
-    choices: Vec<Choice>,
+    #[serde(default)]
+    choices: Option<Vec<Choice>>,
     usage: Option<OaiUsage>,
 }
 
@@ -244,46 +245,63 @@ impl LlmProvider for OpenRouterProvider {
 
         debug!(model = %config.model, "calling OpenRouter API");
 
-        let resp = self
-            .client
-            .post("https://openrouter.ai/api/v1/chat/completions")
-            .header("Authorization", format!("Bearer {}", self.api_key))
-            .header("HTTP-Referer", "https://github.com/swarmx")
-            .header("X-Title", "SwarmX")
-            .header("Content-Type", "application/json")
-            .json(&request)
-            .send()
-            .await?;
+        // Retry loop: if the response is missing the `choices` field, retry
+        // the request once before returning an error.
+        let mut last_error: Option<anyhow::Error> = None;
+        let (response, choice) = loop {
+            let resp = self
+                .client
+                .post("https://openrouter.ai/api/v1/chat/completions")
+                .header("Authorization", format!("Bearer {}", self.api_key))
+                .header("HTTP-Referer", "https://github.com/swarmx")
+                .header("X-Title", "SwarmX")
+                .header("Content-Type", "application/json")
+                .json(&request)
+                .send()
+                .await?;
 
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            // Try to extract a cleaner error message
-            if let Ok(err) = serde_json::from_str::<OpenRouterError>(&body) {
-                anyhow::bail!("OpenRouter API error {}: {}", status, err.error.message);
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                // Try to extract a cleaner error message
+                if let Ok(err) = serde_json::from_str::<OpenRouterError>(&body) {
+                    anyhow::bail!("OpenRouter API error {}: {}", status, err.error.message);
+                }
+                anyhow::bail!("OpenRouter API error {}: {}", status, body);
             }
-            anyhow::bail!("OpenRouter API error {}: {}", status, body);
-        }
 
-        let body_bytes = resp.bytes().await.map_err(|e| {
-            anyhow::anyhow!("Failed to read OpenRouter response body: {}", e)
-        })?;
-        let body_text = String::from_utf8_lossy(&body_bytes);
-        let response: OpenRouterResponse = serde_json::from_str(&body_text)
-            .map_err(|e| {
-                let preview = if body_text.len() > 500 {
-                    format!("{}...(truncated)", &body_text[..500])
-                } else {
-                    body_text.to_string()
-                };
-                anyhow::anyhow!("Failed to parse OpenRouter response: {}. Body: {}", e, preview)
+            let body_bytes = resp.bytes().await.map_err(|e| {
+                anyhow::anyhow!("Failed to read OpenRouter response body: {}", e)
             })?;
+            let body_text = String::from_utf8_lossy(&body_bytes);
+            let parsed: OpenRouterResponse = serde_json::from_str(&body_text)
+                .map_err(|e| {
+                    let preview = if body_text.len() > 500 {
+                        format!("{}...(truncated)", &body_text[..500])
+                    } else {
+                        body_text.to_string()
+                    };
+                    anyhow::anyhow!("Failed to parse OpenRouter response: {}. Body: {}", e, preview)
+                })?;
 
-        let choice = response
-            .choices
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("OpenRouter returned no choices"))?;
+            if let Some(choices) = parsed.choices {
+                if let Some(first_choice) = choices.into_iter().next() {
+                    break (parsed.usage, first_choice);
+                }
+            }
+
+            // choices field was missing or empty
+            if last_error.is_some() {
+                // Second attempt also failed — return the original error
+                anyhow::bail!(
+                    "Failed to parse OpenRouter response: missing field `choices` (persisted after retry)"
+                );
+            }
+            warn!("OpenRouter response missing choices, retrying...");
+            last_error = Some(anyhow::anyhow!(
+                "Failed to parse OpenRouter response: missing field `choices`"
+            ));
+        };
 
         let finish_reason = choice.finish_reason.unwrap_or_default();
         let stop_reason = match finish_reason.as_str() {
@@ -293,7 +311,7 @@ impl LlmProvider for OpenRouterProvider {
             _ => StopReason::EndTurn,
         };
 
-        let usage = response.usage.unwrap_or(OaiUsage {
+        let usage = response.unwrap_or(OaiUsage {
             prompt_tokens: 0,
             completion_tokens: 0,
             cache_creation_input_tokens: None,
