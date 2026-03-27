@@ -1197,45 +1197,39 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>>
     // Get per-agent token usage from the gateway (tracks ALL LLM calls, not just task-owning agents)
     let agent_tokens = state.gateway.agent_token_usage().await;
 
-    let agents = state
-        .registered_agents
-        .iter()
-        .map(|id| {
-            let name = id.to_string();
-            let name = name.strip_prefix('@').unwrap_or(&name).to_string();
-            let metrics = state.store.blocking_get_agent_metrics(id).ok();
+    let mut agents = Vec::new();
+    for id in state.registered_agents.iter() {
+        let name = id.to_string();
+        let name = name.strip_prefix('@').unwrap_or(&name).to_string();
+        let metrics = state.store.get_agent_metrics(id).await.ok();
 
-            // For agents with no task ownership (planning, assurance, delivery, evolution),
-            // fall back to message-based activity counts so they show non-zero data.
-            let (total, completed) = match &metrics {
-                Some(m) if m.total_tasks > 0 => (m.total_tasks, m.tasks_completed),
-                _ => {
-                    let (msg_count, task_count) = state.store
-                        .blocking_get_agent_message_activity(&name)
-                        .unwrap_or((0, 0));
-                    (task_count, msg_count)
-                }
-            };
-
-            // Tokens: prefer gateway per-agent tracking (covers ALL agents),
-            // fall back to task-based metrics (only covers task-owning execution agents)
-            let gateway_tokens = agent_tokens.get(&name).copied().unwrap_or(0);
-            let task_tokens = metrics.as_ref().map(|m| m.tokens_used).unwrap_or(0);
-            let tokens = if gateway_tokens > 0 { gateway_tokens } else { task_tokens };
-
-            AgentJson {
-                agent_id: name,
-                pool: format!("{:?}", id.pool()).to_lowercase(),
-                tasks_completed: metrics.as_ref().map(|m| m.tasks_completed).unwrap_or(completed),
-                tasks_in_progress: metrics.as_ref().map(|m| m.tasks_in_progress).unwrap_or(0),
-                tasks_failed: metrics.as_ref().map(|m| m.tasks_failed).unwrap_or(0),
-                total_tasks: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.total_tasks).unwrap_or(total),
-                tokens_used: tokens,
-                avg_tokens_per_task: metrics.as_ref().map(|m| m.avg_tokens_per_task).unwrap_or(0),
-                success_rate: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.success_rate).unwrap_or(0.0),
+        let (total, completed) = match &metrics {
+            Some(m) if m.total_tasks > 0 => (m.total_tasks, m.tasks_completed),
+            _ => {
+                let (msg_count, task_count) = state.store
+                    .get_agent_message_activity(&name)
+                    .await
+                    .unwrap_or((0, 0));
+                (task_count, msg_count)
             }
-        })
-        .collect();
+        };
+
+        let gateway_tokens = agent_tokens.get(&name).copied().unwrap_or(0);
+        let task_tokens = metrics.as_ref().map(|m| m.tokens_used).unwrap_or(0);
+        let tokens = if gateway_tokens > 0 { gateway_tokens } else { task_tokens };
+
+        agents.push(AgentJson {
+            agent_id: name,
+            pool: format!("{:?}", id.pool()).to_lowercase(),
+            tasks_completed: metrics.as_ref().map(|m| m.tasks_completed).unwrap_or(completed),
+            tasks_in_progress: metrics.as_ref().map(|m| m.tasks_in_progress).unwrap_or(0),
+            tasks_failed: metrics.as_ref().map(|m| m.tasks_failed).unwrap_or(0),
+            total_tasks: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.total_tasks).unwrap_or(total),
+            tokens_used: tokens,
+            avg_tokens_per_task: metrics.as_ref().map(|m| m.avg_tokens_per_task).unwrap_or(0),
+            success_rate: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.success_rate).unwrap_or(0.0),
+        });
+    }
     Json(agents)
 }
 
