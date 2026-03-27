@@ -1,24 +1,20 @@
 use std::path::Path;
-use std::sync::Arc;
 
 use swx_core::gate::{GateId, GateResult, GateStatus};
 use swx_core::skill::{ScriptResult, SkillInvocationResult, SkillTrigger, detect_triggers};
 use swx_core::task::{Task, TaskState};
 use swx_memory::SkillRegistry;
 use swx_sandbox::verification;
-use swx_store::db::Store;
+use swx_store::StoreProxy;
 use tokio::process::Command;
 use tracing::{debug, error, info, warn};
 
 /// Shared store type used throughout the daemon.
 ///
-/// Uses `std::sync::Mutex` instead of `tokio::sync::Mutex` because:
-/// 1. `rusqlite::Connection` is `!Sync`, so `RwLock` won't work.
-/// 2. `std::sync::MutexGuard` is `!Send`, so the compiler rejects any code
-///    that holds the guard across an `.await` — making deadlocks impossible
-///    at compile time.
-/// 3. SQLite operations are fast (µs–ms), so brief blocking is acceptable.
-pub type SharedStore = Arc<std::sync::Mutex<Store>>;
+/// Backed by a dedicated database thread — no Mutex, no contention.
+/// `StoreProxy` is `Clone + Send + Sync` and communicates with the
+/// owning thread via an mpsc channel.
+pub type SharedStore = StoreProxy;
 
 /// Result of evaluating triggers for a set of changed files.
 #[derive(Debug, Clone)]
@@ -123,23 +119,18 @@ impl GateKeeper {
         info!(task = %task.id, "checking gate 5: merge ready");
 
         // Check Gate 3 passed — skip for parent tasks whose sub-tasks each passed Gate 3
-        let is_parent = {
-            let store = self.store.lock().unwrap();
-            store.list_tasks(None, None).ok()
-                .map(|tasks| tasks.iter().any(|t| t.parent_id == Some(task.id)))
-                .unwrap_or(false)
-        };
+        let is_parent = self.store.list_tasks(None, None).await.ok()
+            .map(|tasks| tasks.iter().any(|t| t.parent_id == Some(task.id)))
+            .unwrap_or(false);
 
         if !is_parent {
-            let gate3_passed = {
-                let store = self.store.lock().unwrap();
-                store
-                    .get_latest_gate_result(&task.id, GateId::Gate3Implementation)
-                    .ok()
-                    .flatten()
-                    .map(|r| r.passed())
-                    .unwrap_or(false)
-            };
+            let gate3_passed = self.store
+                .get_latest_gate_result(&task.id, GateId::Gate3Implementation)
+                .await
+                .ok()
+                .flatten()
+                .map(|r| r.passed())
+                .unwrap_or(false);
 
             if !gate3_passed {
                 let result = GateResult::new(
@@ -218,15 +209,13 @@ impl GateKeeper {
         }
 
         // Gate 5 must have passed
-        let gate5_passed = {
-            let store = self.store.lock().unwrap();
-            store
-                .get_latest_gate_result(&task.id, GateId::Gate5MergeReady)
-                .ok()
-                .flatten()
-                .map(|r| r.passed())
-                .unwrap_or(false)
-        };
+        let gate5_passed = self.store
+            .get_latest_gate_result(&task.id, GateId::Gate5MergeReady)
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.passed())
+            .unwrap_or(false);
 
         if !gate5_passed {
             let result = GateResult::new(
@@ -404,8 +393,7 @@ impl GateKeeper {
 
     /// Persist a gate result. Logs errors but does not fail.
     async fn record(&self, result: &GateResult) {
-        let store = self.store.lock().unwrap();
-        if let Err(e) = store.insert_gate_result(result) {
+        if let Err(e) = self.store.insert_gate_result(result).await {
             error!(
                 gate = %result.gate,
                 task = %result.task_id,
@@ -427,7 +415,7 @@ mod tests {
     use std::fs;
 
     fn test_store() -> SharedStore {
-        Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
+        StoreProxy::new_in_memory().unwrap()
     }
 
     async fn insert_test_task(store: &SharedStore) -> Task {
@@ -438,9 +426,7 @@ mod tests {
             checksum: Sha256("abc123".into()),
             description: "main file".into(),
         });
-        let s = store.lock().unwrap();
-        s.insert_task(&task).unwrap();
-        drop(s);
+        store.insert_task(&task).await.unwrap();
         task
     }
 
@@ -473,9 +459,7 @@ mod tests {
         let store = test_store();
         let task = Task::new("test".into(), "desc".into(), ProjectId::new());
         // No artifacts
-        let s = store.lock().unwrap();
-        s.insert_task(&task).unwrap();
-        drop(s);
+        store.insert_task(&task).await.unwrap();
 
         let gk = GateKeeper::new(store);
         let dir = tempfile::tempdir().unwrap();
@@ -516,10 +500,7 @@ mod tests {
             GateStatus::Passed,
             "ok".into(),
         );
-        {
-            let s = store.lock().unwrap();
-            s.insert_gate_result(&g3).unwrap();
-        }
+        store.insert_gate_result(&g3).await.unwrap();
 
         // Transition task to InReview
         let _ = task.transition(TaskState::Assigned);
@@ -682,10 +663,7 @@ mod tests {
             GateStatus::Passed,
             "ok".into(),
         );
-        {
-            let s = store.lock().unwrap();
-            s.insert_gate_result(&g5).unwrap();
-        }
+        store.insert_gate_result(&g5).await.unwrap();
 
         // Transition to Merged
         let _ = task.transition(TaskState::Assigned);
@@ -720,10 +698,7 @@ mod tests {
             GateStatus::Passed,
             "ok".into(),
         );
-        {
-            let s = store.lock().unwrap();
-            s.insert_gate_result(&g5).unwrap();
-        }
+        store.insert_gate_result(&g5).await.unwrap();
 
         let _ = task.transition(TaskState::Assigned);
         let _ = task.transition(TaskState::InProgress);
@@ -786,10 +761,7 @@ mod tests {
             GateStatus::Passed,
             "ok".into(),
         );
-        {
-            let s = store.lock().unwrap();
-            s.insert_gate_result(&g5).unwrap();
-        }
+        store.insert_gate_result(&g5).await.unwrap();
 
         let _ = task.transition(TaskState::Assigned);
         let _ = task.transition(TaskState::InProgress);

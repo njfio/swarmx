@@ -1,10 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use swx_core::id::TaskId;
 use swx_core::task::TaskState;
-use swx_store::db::Store;
+use swx_store::StoreProxy;
 use tracing::{info, warn};
 
 use crate::ops::{git, has_commits, GitResult};
@@ -114,7 +113,7 @@ const STALE_WORKTREE_AGE: Duration = Duration::from_secs(60 * 60); // 1 hour
 /// Returns the number of worktrees removed.
 pub async fn cleanup_stale_worktrees(
     project_root: &Path,
-    store: &Arc<std::sync::Mutex<Store>>,
+    store: &StoreProxy,
 ) -> usize {
     let worktrees_dir = project_root.join(".worktrees");
     if !worktrees_dir.exists() {
@@ -151,12 +150,8 @@ pub async fn cleanup_stale_worktrees(
             Err(_) => continue, // not a task worktree directory, skip
         };
 
-        // Look up the task in the Store (block scope ensures guard
-        // is dropped before any .await, satisfying Send requirements)
-        let task_result = {
-            let store_guard = store.lock().unwrap();
-            store_guard.get_task(&task_id)
-        };
+        // Look up the task in the Store
+        let task_result = store.get_task(&task_id).await;
 
         match task_result {
             Ok(task) => {

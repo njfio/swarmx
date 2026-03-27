@@ -23,7 +23,7 @@ use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
 use swx_actors::streaming::StreamFanOut;
 use swx_llm::gateway::{LlmGateway, ModelTiers};
-use swx_store::db::Store;
+use swx_store::StoreProxy;
 
 /// Strip the leading '@' from agent ID strings for consistent API output.
 fn strip_at(s: &str) -> String {
@@ -35,7 +35,7 @@ fn strip_at(s: &str) -> String {
 pub struct AppState {
     pub conductor_tx: mpsc::Sender<Message>,
     pub event_tx: broadcast::Sender<Message>,
-    pub store: Arc<std::sync::Mutex<Store>>,
+    pub store: StoreProxy,
     pub start_time: Instant,
     pub gateway: Arc<LlmGateway>,
     pub registered_agents: Arc<Vec<AgentId>>,
@@ -564,9 +564,8 @@ async fn list_tasks(
 
     let state_filter = params.state.as_deref().filter(|s| !s.is_empty());
 
-    let store = state.store.lock().unwrap();
-    let tasks = store
-        .list_tasks(project.as_ref(), state_filter)
+    let tasks = state.store
+        .list_tasks(project.as_ref(), state_filter).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     Ok(Json(tasks.iter().map(task_to_json).collect()))
@@ -579,9 +578,8 @@ async fn get_task(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    let store = state.store.lock().unwrap();
-    let task = store
-        .get_task(&task_id)
+    let task = state.store
+        .get_task(&task_id).await
         .map_err(|_| ApiError::not_found("task not found"))?;
 
     Ok(Json(task_to_json(&task)))
@@ -644,9 +642,8 @@ async fn create_task(
     task.project_path = project_path;
 
     {
-        let store = state.store.lock().unwrap();
-        store
-            .insert_task(&task)
+        state.store
+            .insert_task(&task).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -684,9 +681,8 @@ async fn get_task_diff(
 
     // Get task and its branch info
     let task = {
-        let store = state.store.lock().unwrap();
-        store
-            .get_task(&task_id)
+        state.store
+            .get_task(&task_id).await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
@@ -702,8 +698,7 @@ async fn get_task_diff(
     let branch = if branch.is_some() {
         branch
     } else if let Some(parent_id) = task.parent_id {
-        let store = state.store.lock().unwrap();
-        store.get_task(&parent_id).ok().and_then(|p| p.branch)
+        state.store.get_task(&parent_id).await.ok().and_then(|p| p.branch)
     } else {
         None
     };
@@ -854,13 +849,12 @@ async fn get_task_report(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    let store = state.store.lock().unwrap();
-    let _task = store
-        .get_task(&task_id)
+    let _task = state.store
+        .get_task(&task_id).await
         .map_err(|_| ApiError::not_found("task not found"))?;
 
-    let messages = store
-        .get_messages_for_task(&task_id)
+    let messages = state.store
+        .get_messages_for_task(&task_id).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let entries: Vec<MessageJson> = messages
@@ -890,13 +884,12 @@ async fn get_task_messages(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    let store = state.store.lock().unwrap();
-    let _task = store
-        .get_task(&task_id)
+    let _task = state.store
+        .get_task(&task_id).await
         .map_err(|_| ApiError::not_found("task not found"))?;
 
-    let messages = store
-        .get_messages_for_task(&task_id)
+    let messages = state.store
+        .get_messages_for_task(&task_id).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let entries: Vec<RichMessageJson> = messages
@@ -924,9 +917,8 @@ async fn veto_task(
     let reason = req.reason.unwrap_or_else(|| "vetoed by arbiter".into());
 
     let mut task = {
-        let store = state.store.lock().unwrap();
-        store
-            .get_task(&task_id)
+        state.store
+            .get_task(&task_id).await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
@@ -936,9 +928,8 @@ async fn veto_task(
     .map_err(|_| ApiError::conflict(format!("cannot veto task in state {:?}", task.state)))?;
 
     {
-        let store = state.store.lock().unwrap();
-        store
-            .update_task(&task)
+        state.store
+            .update_task(&task).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -956,9 +947,8 @@ async fn approve_task(
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
     let mut task = {
-        let store = state.store.lock().unwrap();
-        store
-            .get_task(&task_id)
+        state.store
+            .get_task(&task_id).await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
@@ -966,9 +956,8 @@ async fn approve_task(
         .map_err(|_| ApiError::conflict(format!("cannot approve task in state {:?}", task.state)))?;
 
     {
-        let store = state.store.lock().unwrap();
-        store
-            .update_task(&task)
+        state.store
+            .update_task(&task).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -1001,9 +990,8 @@ async fn pause_task(
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
     let mut task = {
-        let store = state.store.lock().unwrap();
-        store
-            .get_task(&task_id)
+        state.store
+            .get_task(&task_id).await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
@@ -1013,9 +1001,8 @@ async fn pause_task(
     .map_err(|_| ApiError::conflict(format!("cannot pause task in state {:?}", task.state)))?;
 
     {
-        let store = state.store.lock().unwrap();
-        store
-            .update_task(&task)
+        state.store
+            .update_task(&task).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -1033,9 +1020,8 @@ async fn resume_task(
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
     let mut task = {
-        let store = state.store.lock().unwrap();
-        store
-            .get_task(&task_id)
+        state.store
+            .get_task(&task_id).await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
@@ -1043,9 +1029,8 @@ async fn resume_task(
         .map_err(|_| ApiError::conflict(format!("cannot resume task in state {:?}", task.state)))?;
 
     {
-        let store = state.store.lock().unwrap();
-        store
-            .update_task(&task)
+        state.store
+            .update_task(&task).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -1077,9 +1062,8 @@ async fn send_feedback(
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
     let mut task = {
-        let store = state.store.lock().unwrap();
-        store
-            .get_task(&task_id)
+        state.store
+            .get_task(&task_id).await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
@@ -1089,9 +1073,8 @@ async fn send_feedback(
     task.updated_at = chrono::Utc::now();
 
     {
-        let store = state.store.lock().unwrap();
-        store
-            .update_task(&task)
+        state.store
+            .update_task(&task).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -1132,9 +1115,8 @@ async fn cancel_task(
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
     let mut task = {
-        let store = state.store.lock().unwrap();
-        store
-            .get_task(&task_id)
+        state.store
+            .get_task(&task_id).await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
@@ -1142,9 +1124,8 @@ async fn cancel_task(
         .map_err(|_| ApiError::conflict(format!("cannot cancel task in state {:?}", task.state)))?;
 
     {
-        let store = state.store.lock().unwrap();
-        store
-            .update_task(&task)
+        state.store
+            .update_task(&task).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -1168,9 +1149,8 @@ async fn task_graph(
         None => None,
     };
 
-    let store = state.store.lock().unwrap();
-    let tasks = store
-        .list_tasks(project.as_ref(), None)
+    let tasks = state.store
+        .list_tasks(project.as_ref(), None).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let nodes: Vec<TaskGraphNode> = tasks
@@ -1217,22 +1197,21 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>>
     // Get per-agent token usage from the gateway (tracks ALL LLM calls, not just task-owning agents)
     let agent_tokens = state.gateway.agent_token_usage().await;
 
-    let store = state.store.lock().unwrap();
     let agents = state
         .registered_agents
         .iter()
         .map(|id| {
             let name = id.to_string();
             let name = name.strip_prefix('@').unwrap_or(&name).to_string();
-            let metrics = store.get_agent_metrics(id).ok();
+            let metrics = state.store.blocking_get_agent_metrics(id).ok();
 
             // For agents with no task ownership (planning, assurance, delivery, evolution),
             // fall back to message-based activity counts so they show non-zero data.
             let (total, completed) = match &metrics {
                 Some(m) if m.total_tasks > 0 => (m.total_tasks, m.tasks_completed),
                 _ => {
-                    let (msg_count, task_count) = store
-                        .get_agent_message_activity(&name)
+                    let (msg_count, task_count) = state.store
+                        .blocking_get_agent_message_activity(&name)
                         .unwrap_or((0, 0));
                     (task_count, msg_count)
                 }
@@ -1267,9 +1246,8 @@ async fn agent_metrics(
     let agent_id: AgentId = id.parse()
         .map_err(|e| ApiError::bad_request(format!("invalid agent_id: {e}")))?;
 
-    let store = state.store.lock().unwrap();
-    let metrics = store
-        .get_agent_metrics(&agent_id)
+    let metrics = state.store
+        .get_agent_metrics(&agent_id).await
         .map_err(|e| ApiError::internal(format!("metrics query error: {e}")))?;
 
     Ok(Json(AgentMetricsJson {
@@ -1347,9 +1325,8 @@ async fn memory_browse(
     let limit = params.limit.unwrap_or(20);
     let offset = params.offset.unwrap_or(0);
 
-    let store = state.store.lock().unwrap();
 
-    let episodes = store
+    let episodes = state.store
         .browse_episodes(
             params.agent_id.as_deref(),
             params.project_id.as_deref(),
@@ -1358,10 +1335,10 @@ async fn memory_browse(
             params.before.as_deref(),
             limit,
             offset,
-        )
+        ).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
-    let total = store.count_episodes()
+    let total = state.store.count_episodes().await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let json_episodes: Vec<BrowseEpisodeJson> = episodes
@@ -1416,8 +1393,7 @@ async fn list_skills(State(state): State<Arc<AppState>>) -> Json<Vec<SkillJson>>
 
     // Load persisted stats from SQLite. Build a lookup map by skill_id.
     let persisted: HashMap<String, (u64, u64, Option<String>)> = {
-        let store = state.store.lock().unwrap();
-        store.get_skill_stats()
+        state.store.get_skill_stats().await
             .unwrap_or_default()
             .into_iter()
             .map(|(id, count, success, last)| (id, (count, success, last)))
@@ -1478,8 +1454,7 @@ struct ProjectJson {
 async fn list_projects(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<ProjectJson>>, ApiError> {
-    let store = state.store.lock().unwrap();
-    let projects = store.list_projects()
+    let projects = state.store.list_projects().await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let json: Vec<ProjectJson> = projects.into_iter().map(|p| ProjectJson {
@@ -1500,10 +1475,9 @@ async fn list_evolutions(
 ) -> Result<Json<Vec<EvolutionJson>>, ApiError> {
     let limit = params.limit.unwrap_or(50);
 
-    let store = state.store.lock().unwrap();
     let rows = match params.status.as_deref().filter(|s| !s.is_empty()) {
-        Some(status) => store.list_evolutions_by_status(status, limit),
-        None => store.list_all_evolutions(limit),
+        Some(status) => state.store.list_evolutions_by_status(status, limit).await,
+        None => state.store.list_all_evolutions(limit).await,
     }
     .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
@@ -1532,9 +1506,8 @@ async fn approve_evolution(
 ) -> Result<Json<AckJson>, ApiError> {
     // Validate status
     {
-        let store = state.store.lock().unwrap();
-        let row = store
-            .get_evolution(&id)
+        let row = state.store
+            .get_evolution(&id).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?
             .ok_or_else(|| ApiError::not_found(format!("evolution '{id}' not found")))?;
 
@@ -1576,9 +1549,8 @@ async fn events_history(
     Query(params): Query<EventHistoryQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let limit = params.limit.unwrap_or(200);
-    let store = state.store.lock().unwrap();
-    let events = store
-        .get_recent_status_events(params.task_id.as_deref(), limit)
+    let events = state.store
+        .get_recent_status_events(params.task_id.as_deref(), limit).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let json_events: Vec<serde_json::Value> = events
@@ -1925,9 +1897,8 @@ async fn prometheus_metrics(
 ) -> impl IntoResponse {
     // Gather task counts by state (lock scope limited to sync work)
     let (by_state, total_tasks) = {
-        let store = state.store.lock().unwrap();
         let mut by_state: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-        if let Ok(tasks) = store.list_tasks(None, None) {
+        if let Ok(tasks) = state.store.list_tasks(None, None).await {
             for task in &tasks {
                 *by_state.entry(state_label(&task.state)).or_default() += 1;
             }
@@ -1995,14 +1966,13 @@ async fn list_library(
     Query(params): Query<ListLibraryQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let limit = params.limit.unwrap_or(50);
-    let store = state.store.lock().unwrap();
 
     let mut rows = match params.status.as_deref().filter(|s| !s.is_empty()) {
-        Some(status) => store
-            .list_library_entries_by_status(status, limit)
+        Some(status) => state.store
+            .list_library_entries_by_status(status, limit).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?,
-        None => store
-            .list_all_library_entries(limit)
+        None => state.store
+            .list_all_library_entries(limit).await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?,
     };
 
@@ -2038,9 +2008,8 @@ async fn show_library_entry(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let store = state.store.lock().unwrap();
-    let row = store
-        .get_library_entry(&id)
+    let row = state.store
+        .get_library_entry(&id).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
 
@@ -2064,9 +2033,8 @@ async fn show_library_entry(
 async fn library_stats(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<swx_store::library::LibraryStats>, ApiError> {
-    let store = state.store.lock().unwrap();
-    let stats = store
-        .library_stats()
+    let stats = state.store
+        .library_stats().await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     Ok(Json(stats))
 }
@@ -2074,9 +2042,8 @@ async fn library_stats(
 async fn list_principles(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let store = state.store.lock().unwrap();
-    let rows = store
-        .list_active_principles()
+    let rows = state.store
+        .list_active_principles().await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let json: Vec<serde_json::Value> = rows
@@ -2102,9 +2069,8 @@ async fn list_adoptions(
     State(state): State<Arc<AppState>>,
     Path(project): Path<String>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let store = state.store.lock().unwrap();
-    let rows = store
-        .list_adoptions_for_project(&project)
+    let rows = state.store
+        .list_adoptions_for_project(&project).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let json: Vec<serde_json::Value> = rows
@@ -2127,14 +2093,13 @@ async fn retire_library_entry(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AckJson>, ApiError> {
-    let store = state.store.lock().unwrap();
-    store
-        .get_library_entry(&id)
+    state.store
+        .get_library_entry(&id).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
 
-    store
-        .update_library_entry_status(&id, "retired", None)
+    state.store
+        .update_library_entry_status(&id, "retired", None).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     Ok(Json(AckJson {
@@ -2147,15 +2112,14 @@ async fn promote_library_entry(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AckJson>, ApiError> {
-    let store = state.store.lock().unwrap();
-    store
-        .get_library_entry(&id)
+    state.store
+        .get_library_entry(&id).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
 
     let promoted_at = chrono::Utc::now().to_rfc3339();
-    store
-        .update_library_entry_status(&id, "promoted", Some(&promoted_at))
+    state.store
+        .update_library_entry_status(&id, "promoted", Some(&promoted_at)).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     Ok(Json(AckJson {
@@ -2168,14 +2132,13 @@ async fn reject_library_entry(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AckJson>, ApiError> {
-    let store = state.store.lock().unwrap();
-    store
-        .get_library_entry(&id)
+    state.store
+        .get_library_entry(&id).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
 
-    store
-        .update_library_entry_status(&id, "rejected", None)
+    state.store
+        .update_library_entry_status(&id, "rejected", None).await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     Ok(Json(AckJson {

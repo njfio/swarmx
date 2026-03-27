@@ -10,6 +10,8 @@ pub enum StoreError {
     Serde(#[from] serde_json::Error),
     #[error("not found: {0}")]
     NotFound(String),
+    #[error("store channel closed")]
+    ChannelClosed,
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;

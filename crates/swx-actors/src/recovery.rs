@@ -3,13 +3,12 @@
 //! On startup, queries the store for tasks in non-terminal states and
 //! re-dispatches them to their assigned agents through the conductor.
 
-use std::sync::Arc;
 use tracing::{info, warn};
 
 use swx_core::agent::AgentId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::TaskState;
-use swx_store::db::Store;
+use swx_store::StoreProxy;
 
 /// Result of crash recovery.
 #[derive(Debug)]
@@ -47,9 +46,8 @@ pub enum RecoveryAction {
 /// Scan the store for recoverable tasks and generate messages to re-dispatch them.
 ///
 /// Returns a RecoveryReport and a list of messages to feed into the conductor.
-pub fn recover_tasks(store: &Arc<std::sync::Mutex<Store>>) -> (RecoveryReport, Vec<Message>) {
-    let store_guard = store.lock().unwrap();
-    let tasks = match store_guard.list_recoverable_tasks() {
+pub fn recover_tasks(store: &StoreProxy) -> (RecoveryReport, Vec<Message>) {
+    let tasks = match store.blocking_list_recoverable_tasks() {
         Ok(t) => t,
         Err(e) => {
             warn!(error = %e, "failed to query recoverable tasks");
@@ -64,8 +62,6 @@ pub fn recover_tasks(store: &Arc<std::sync::Mutex<Store>>) -> (RecoveryReport, V
             );
         }
     };
-    drop(store_guard);
-
     let found = tasks.len();
     let mut recovered = 0;
     let mut skipped = 0;
@@ -226,8 +222,8 @@ mod tests {
     use swx_core::id::ProjectId;
     use swx_core::task::Task;
 
-    fn test_store() -> Arc<std::sync::Mutex<Store>> {
-        Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
+    fn test_store() -> StoreProxy {
+        StoreProxy::new_in_memory().unwrap()
     }
 
     fn make_task(state: TaskState, agent: Option<AgentId>) -> Task {
@@ -251,10 +247,10 @@ mod tests {
     fn recovery_skips_terminal_tasks() {
         let store = test_store();
         {
-            let s = store.lock().unwrap();
+
             let mut task = make_task(TaskState::Created, Some(AgentId::Backend));
             task.state = TaskState::Closed;
-            s.insert_task(&task).unwrap();
+            store.blocking_insert_task(&task).unwrap();
         }
         let (report, messages) = recover_tasks(&store);
         assert_eq!(report.found, 0);
@@ -265,9 +261,9 @@ mod tests {
     fn recovery_redispatches_in_progress() {
         let store = test_store();
         {
-            let s = store.lock().unwrap();
+
             let task = make_task(TaskState::InProgress, Some(AgentId::Backend));
-            s.insert_task(&task).unwrap();
+            store.blocking_insert_task(&task).unwrap();
         }
         let (report, messages) = recover_tasks(&store);
         assert_eq!(report.found, 1);
@@ -280,14 +276,14 @@ mod tests {
     fn recovery_leaves_hold_tasks() {
         let store = test_store();
         {
-            let s = store.lock().unwrap();
+
             let task = make_task(
                 TaskState::ArbiterHold {
                     reason: "paused".into(),
                 },
                 Some(AgentId::Backend),
             );
-            s.insert_task(&task).unwrap();
+            store.blocking_insert_task(&task).unwrap();
         }
         let (report, messages) = recover_tasks(&store);
         assert_eq!(report.found, 1);
@@ -301,9 +297,9 @@ mod tests {
     fn recovery_handles_no_agent() {
         let store = test_store();
         {
-            let s = store.lock().unwrap();
+
             let task = make_task(TaskState::InProgress, None);
-            s.insert_task(&task).unwrap();
+            store.blocking_insert_task(&task).unwrap();
         }
         let (report, messages) = recover_tasks(&store);
         assert_eq!(report.found, 1);
@@ -316,9 +312,9 @@ mod tests {
     fn recovery_redispatches_created_without_agent() {
         let store = test_store();
         {
-            let s = store.lock().unwrap();
+
             let task = make_task(TaskState::Created, None);
-            s.insert_task(&task).unwrap();
+            store.blocking_insert_task(&task).unwrap();
         }
         let (report, messages) = recover_tasks(&store);
         assert_eq!(report.found, 1);
@@ -332,17 +328,17 @@ mod tests {
     fn recovery_multiple_tasks() {
         let store = test_store();
         {
-            let s = store.lock().unwrap();
+
             // Task 1: InProgress with agent
             let t1 = make_task(TaskState::InProgress, Some(AgentId::Frontend));
-            s.insert_task(&t1).unwrap();
+            store.blocking_insert_task(&t1).unwrap();
             // Task 2: InReview with agent
             let t2 = make_task(TaskState::InReview, Some(AgentId::Reviewer));
-            s.insert_task(&t2).unwrap();
+            store.blocking_insert_task(&t2).unwrap();
             // Task 3: Closed (terminal)
             let mut t3 = make_task(TaskState::Created, Some(AgentId::Backend));
             t3.state = TaskState::Closed;
-            s.insert_task(&t3).unwrap();
+            store.blocking_insert_task(&t3).unwrap();
             // Task 4: Blocked (hold)
             let t4 = make_task(
                 TaskState::Blocked {
@@ -350,7 +346,7 @@ mod tests {
                 },
                 Some(AgentId::Backend),
             );
-            s.insert_task(&t4).unwrap();
+            store.blocking_insert_task(&t4).unwrap();
         }
         let (report, messages) = recover_tasks(&store);
         assert_eq!(report.found, 3); // 3 non-terminal

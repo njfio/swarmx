@@ -11,3 +11,6 @@ pub mod projects;
 pub mod artifacts;
 pub mod library;
 pub mod skill_invocations;
+pub mod proxy;
+
+pub use proxy::StoreProxy;

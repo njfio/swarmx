@@ -16,16 +16,14 @@ impl EpisodicStore {
     /// Record a new episodic memory (reflection).
     pub async fn record(&self, memory: &EpisodicMemory) -> Result<(), MemoryError> {
         let row = to_row(memory)?;
-        let store = self.store.lock().unwrap();
-        store.insert_episode(&row)?;
+        self.store.insert_episode(&row).await?;
         debug!("recorded episode {}", memory.id);
         Ok(())
     }
 
     /// Get a specific episode by ID.
     pub async fn get(&self, id: &str) -> Result<Option<EpisodicMemory>, MemoryError> {
-        let store = self.store.lock().unwrap();
-        let row = store.get_episode(id)?;
+        let row = self.store.get_episode(id).await?;
         row.map(|r| from_row(&r)).transpose()
     }
 
@@ -36,36 +34,31 @@ impl EpisodicStore {
         project_id: &str,
         limit: usize,
     ) -> Result<Vec<EpisodicMemory>, MemoryError> {
-        let store = self.store.lock().unwrap();
-        let rows = store.recent_episodes(agent_id, project_id, limit)?;
+        let rows = self.store.recent_episodes(agent_id, project_id, limit).await?;
         rows.iter().map(|r| from_row(r)).collect()
     }
 
     /// Find episodes that haven't been consolidated yet.
     pub async fn unconsolidated(&self) -> Result<Vec<EpisodicMemory>, MemoryError> {
-        let store = self.store.lock().unwrap();
-        let rows = store.unconsolidated_episodes()?;
+        let rows = self.store.unconsolidated_episodes().await?;
         rows.iter().map(|r| from_row(r)).collect()
     }
 
     /// Mark episodes as consolidated.
     pub async fn mark_consolidated(&self, ids: &[String]) -> Result<(), MemoryError> {
-        let store = self.store.lock().unwrap();
-        store.mark_episodes_consolidated(ids)?;
+        self.store.mark_episodes_consolidated(ids).await?;
         Ok(())
     }
 
     /// Count total episodes.
     pub async fn count(&self) -> Result<usize, MemoryError> {
-        let store = self.store.lock().unwrap();
-        Ok(store.count_episodes()?)
+        Ok(self.store.count_episodes().await?)
     }
 
     /// Archive episodes older than `days` that have generalizable lessons.
     pub async fn archive_old_episodes(&self, days: u32) -> Result<u32, MemoryError> {
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(days as i64)).to_rfc3339();
-        let store = self.store.lock().unwrap();
-        let count = store.archive_old_episodes(&cutoff)?;
+        let count = self.store.archive_old_episodes(&cutoff).await?;
         Ok(count as u32)
     }
 }
@@ -120,12 +113,11 @@ fn from_row(row: &EpisodeRow) -> Result<EpisodicMemory, MemoryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use crate::Outcome;
-    use swx_store::db::Store;
+    use swx_store::StoreProxy;
 
     fn test_store() -> SharedStore {
-        Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
+        StoreProxy::new_in_memory().unwrap()
     }
 
     fn make_memory(id: &str, lesson: Option<&str>) -> EpisodicMemory {

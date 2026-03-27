@@ -9,8 +9,6 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use swx_index::embed::EmbeddingProvider;
-use swx_store::db::Store;
-
 // Re-exports
 pub use episodic::EpisodicStore;
 pub use semantic::{PatternHit, SemanticPattern, SemanticStore};
@@ -18,8 +16,8 @@ pub use skills::{SkillMeta, SkillRegistry};
 pub use consolidate::Consolidator;
 
 /// Shared store type alias (matches swx-actors convention).
-/// Uses `std::sync::Mutex` — guard is `!Send`, preventing hold-across-await deadlocks.
-pub type SharedStore = Arc<std::sync::Mutex<Store>>;
+/// Backed by a dedicated database thread — no Mutex, no contention.
+pub type SharedStore = swx_store::StoreProxy;
 
 /// Errors from the memory subsystem.
 #[derive(Debug, thiserror::Error)]
@@ -281,7 +279,7 @@ mod facade_tests {
 
     #[tokio::test]
     async fn test_memory_store_creation() {
-        let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+        let store = swx_store::StoreProxy::new_in_memory().unwrap();
         let embedder = Arc::new(MockProvider::new(128));
         let db_dir = tempfile::tempdir().unwrap();
         let skills_dir = tempfile::tempdir().unwrap();
@@ -297,7 +295,7 @@ mod facade_tests {
 
     #[tokio::test]
     async fn test_run_consolidation() {
-        let store_arc = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+        let store_arc = swx_store::StoreProxy::new_in_memory().unwrap();
         let embedder = Arc::new(MockProvider::new(128));
         let db_dir = tempfile::tempdir().unwrap();
         let skills_dir = tempfile::tempdir().unwrap();
@@ -345,7 +343,7 @@ mod facade_tests {
     async fn test_merge_similar_patterns() {
         // Create MemoryStore, run consolidation to create 2 similar patterns,
         // then merge them
-        let store_arc = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+        let store_arc = swx_store::StoreProxy::new_in_memory().unwrap();
         let embedder = Arc::new(MockProvider::new(128));
         let db_dir = tempfile::tempdir().unwrap();
         let skills_dir = tempfile::tempdir().unwrap();
@@ -388,7 +386,7 @@ mod facade_tests {
 
     #[tokio::test]
     async fn test_export_patterns_markdown() {
-        let store_arc = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+        let store_arc = swx_store::StoreProxy::new_in_memory().unwrap();
         let embedder = Arc::new(MockProvider::new(128));
         let db_dir = tempfile::tempdir().unwrap();
         let skills_dir = tempfile::tempdir().unwrap();

@@ -91,18 +91,15 @@ impl Actor for ReflectionAgent {
         self.state = AgentState::Executing;
 
         // Fetch task message history from store for the execution trace
-        let message_history = {
-            let store = self.store.lock().unwrap();
-            match store.get_messages_for_task(&task_id) {
-                Ok(msgs) => msgs
-                    .iter()
-                    .map(|m| format!("[{}→{}] {:?}", m.from, m.to, m.kind))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                Err(e) => {
-                    tracing::warn!(error = %e, "failed to fetch message history");
-                    String::new()
-                }
+        let message_history = match self.store.get_messages_for_task(&task_id).await {
+            Ok(msgs) => msgs
+                .iter()
+                .map(|m| format!("[{}→{}] {:?}", m.from, m.to, m.kind))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to fetch message history");
+                String::new()
             }
         };
 

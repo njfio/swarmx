@@ -230,11 +230,9 @@ impl Actor for ScaffoldEvolver {
             project_specific: false,
         };
 
-        let store = self.store.lock().unwrap();
-        if let Err(e) = store.insert_evolution(&row) {
+        if let Err(e) = self.store.insert_evolution(&row).await {
             tracing::error!(error = %e, "failed to store evolution record");
         }
-        drop(store);
 
         let proposed = 1u32;
         let applied = if status == EvolutionStatus::Applied {

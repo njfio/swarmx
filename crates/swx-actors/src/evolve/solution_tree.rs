@@ -150,12 +150,9 @@ impl SolutionTreeAgent {
                 created_at: now.clone(),
                 completed_at: None,
             };
-            {
-                let store = self.store.lock().unwrap();
-                if let Err(e) = store.insert_tree_node(&row) {
-                    tracing::error!(error = %e, "failed to store tree node");
-                    continue;
-                }
+            if let Err(e) = self.store.insert_tree_node(&row).await {
+                tracing::error!(error = %e, "failed to store tree node");
+                continue;
             }
 
             self.node_map.insert(node_id.clone(), NodeInfo {
@@ -234,17 +231,14 @@ impl SolutionTreeAgent {
         } else {
             NodeStatus::Failed
         };
-        {
-            let store = self.store.lock().unwrap();
-            if let Err(e) = store.update_tree_node_result(
-                &node_id,
-                status.as_str(),
-                Some(score),
-                Some(&summary),
-                Some(&now),
-            ) {
-                tracing::error!(error = %e, "failed to update tree node result");
-            }
+        if let Err(e) = self.store.update_tree_node_result(
+            &node_id,
+            status.as_str(),
+            Some(score),
+            Some(&summary),
+            Some(&now),
+        ).await {
+            tracing::error!(error = %e, "failed to update tree node result");
         }
 
         // Decrement pending counter
@@ -275,10 +269,7 @@ impl SolutionTreeAgent {
         let current_depth = search.current_depth;
         let max_depth = self.config.max_depth;
 
-        let nodes = {
-            let store = self.store.lock().unwrap();
-            store.nodes_by_tree(&tree_id)?
-        };
+        let nodes = self.store.nodes_by_tree(&tree_id).await?;
 
         // Find best passing branch at current depth
         let current_nodes: Vec<&TreeNodeRow> = nodes.iter()
@@ -300,14 +291,11 @@ impl SolutionTreeAgent {
             let branches_explored = nodes.len() as u32;
 
             // Mark winner and prune losers
-            {
-                let store = self.store.lock().unwrap();
-                store.update_tree_node_result(
-                    &winner_id, NodeStatus::Winner.as_str(),
-                    winner_score, None, None,
-                )?;
-                store.prune_tree_losers(&tree_id, &winner_id)?;
-            }
+            self.store.update_tree_node_result(
+                &winner_id, NodeStatus::Winner.as_str(),
+                winner_score, None, None,
+            ).await?;
+            self.store.prune_tree_losers(&tree_id, &winner_id).await?;
 
             // Clean up loser worktrees
             for node in &current_nodes {
@@ -404,12 +392,9 @@ impl SolutionTreeAgent {
                         created_at: now2.clone(),
                         completed_at: None,
                     };
-                    {
-                        let store = self.store.lock().unwrap();
-                        if let Err(e) = store.insert_tree_node(&row) {
-                            tracing::error!(error = %e, "failed to store expansion node");
-                            continue;
-                        }
+                    if let Err(e) = self.store.insert_tree_node(&row).await {
+                        tracing::error!(error = %e, "failed to store expansion node");
+                        continue;
                     }
 
                     self.node_map.insert(node_id.clone(), NodeInfo {
