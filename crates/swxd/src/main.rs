@@ -1064,6 +1064,24 @@ async fn main() -> anyhow::Result<()> {
                     info!(routing = ?llm.model_routing, "per-agent model routing configured");
                     gateway.set_model_routing(llm.model_routing).await;
                 }
+                // Also load persisted hot-reload routing from .swx/model_routing.toml
+                // (written by POST /api/config/models). This merges on top of project.toml
+                // routing so hot-reloaded values survive daemon restarts.
+                if let Ok(mr_contents) = std::fs::read_to_string(".swx/model_routing.toml") {
+                    #[derive(serde::Deserialize)]
+                    struct ModelRoutingFile {
+                        #[serde(default)]
+                        model_routing: std::collections::HashMap<String, String>,
+                    }
+                    if let Ok(mrf) = toml::from_str::<ModelRoutingFile>(&mr_contents) {
+                        if !mrf.model_routing.is_empty() {
+                            info!(routing = ?mrf.model_routing, "loading persisted model routing from model_routing.toml");
+                            for (agent, model) in mrf.model_routing {
+                                gateway.set_agent_model(&agent, model).await;
+                            }
+                        }
+                    }
+                }
                 if let (Some(cheap), Some(expensive)) = (llm.model_tiers_cheap, llm.model_tiers_expensive) {
                     info!(cheap = %cheap, expensive = %expensive, "2-tier model routing configured");
                     gateway.set_model_tiers(swx_llm::gateway::ModelTiers { cheap, expensive }).await;

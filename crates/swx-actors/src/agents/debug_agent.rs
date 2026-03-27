@@ -40,7 +40,7 @@ impl DebugAgent {
     pub fn new(gateway: Arc<LlmGateway>) -> Self {
         Self {
             state: AgentState::Idle,
-            runner: AgentRunner::new(gateway),
+            runner: AgentRunner::new(gateway).with_max_iterations(10),
             query_ctx: None,
             skill_registry: None,
         }
