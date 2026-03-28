@@ -70,6 +70,7 @@ enum DispatchOutcome {
 /// Number of consecutive Gate 3 failures before dispatching to `@debug` for
 /// root cause analysis instead of re-sending to the same agent.
 const GATE3_DEBUG_THRESHOLD: u8 = 2;
+const GATE3_MAX_TOTAL_FAILURES: u8 = 6; // After 6 total failures (2 normal + 2 debug cycles), give up
 
 /// Maximum number of times a parent task can be replanned before escalating
 /// to ArbiterHold.
@@ -1596,7 +1597,9 @@ impl Conductor {
             // Reflection: failed attempt (Gate 3 failed)
             self.send_reflection_request(&task, "fail:gate3_failed:gate3", true).await;
 
-            // Invoke test-failure-analysis skill on verification failure
+            // Invoke test-failure-analysis skill on verification failure.
+            // Only fires when under the max failure limit (GATE3_MAX_TOTAL_FAILURES
+            // hard-stops the loop above, preventing runaway invocations).
             {
                 let file_paths: Vec<String> = task.outputs.iter()
                     .map(|a| a.path.to_string_lossy().to_string())
@@ -1617,7 +1620,7 @@ impl Conductor {
                         }
                     }
                 }
-            }
+            } // end first-failure-only skill invocation
 
             // Count gate 3 failures toward evolution/consolidation triggers
             // (before budget-exhaustion bail so budget failures also count)
@@ -1691,6 +1694,18 @@ impl Conductor {
                     task.id, task.agent.clone(), "budget_exhausted",
                     Some(reason),
                 ).await;
+                return;
+            }
+
+            // Hard stop: after too many total Gate 3 failures, give up entirely.
+            // Prevents infinite loop between @backend and @debug.
+            if task.gate3_failure_count >= GATE3_MAX_TOTAL_FAILURES {
+                warn!(task = %task.id, failures = task.gate3_failure_count, "gate 3 max failures reached, escalating to arbiter hold");
+                self.update_task_in_store(&task).await;
+                self.escalate_to_arbiter_hold(task.id, &format!(
+                    "Gate 3 failed {} times (max {}). Last error: {}",
+                    task.gate3_failure_count, GATE3_MAX_TOTAL_FAILURES, reason
+                )).await;
                 return;
             }
 
