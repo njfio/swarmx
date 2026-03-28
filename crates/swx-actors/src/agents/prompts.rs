@@ -49,11 +49,14 @@ When consuming an interface built by another agent:
 pub const WORKFLOW_SECTION: &str = "
 ## Workflow
 
-1. FIRST: Read `.swx/docs/architecture.md` — find the ## Shared Types section and note the shared types file path. ALL types you use MUST be imported from this file. Do NOT create your own type definitions for types that already exist in the shared types file.
-2. Read `.swx/docs/spec.md` and `.swx/docs/plan.md` for requirements and task context
-3. Read existing code with read_file/list_files/search_files — check what already exists before creating new files
-4. Use `activate_skill` to load any relevant workflow skills
-5. Implement the solution by creating/editing files with write_file/edit_file. Import shared types — never redefine them.
+1. FIRST: Read `.swx/docs/architecture.md` — find the ## Shared Types section. Note the shared types file path (e.g., src/types/index.ts or src/types.rs).
+2. Read the shared types file itself to see exactly what types, interfaces, and enums are available.
+3. Read `.swx/docs/spec.md` and `.swx/docs/plan.md` for requirements and task context.
+4. Read existing code — check what already exists before creating new files.
+5. Implement by creating/editing files. ALWAYS import types from the shared types file:
+   CORRECT: `import { Player, Enemy, GameConfig } from '../types';`
+   WRONG: `interface Player { x: number; y: number; }` — NEVER redefine types that exist in the shared file.
+   If you need a type that isn't in the shared file, add it there first, then import it.
 6. Run `run_command` with the project's build/typecheck command to verify your code compiles before handing off
 7. Use query_peer to ask other agents about their work on the same task if you need to coordinate
 

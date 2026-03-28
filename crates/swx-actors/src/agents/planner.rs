@@ -26,12 +26,43 @@ Each sub-task must have:
 5. DEPENDENCIES — which other sub-tasks must complete first (use sub-task numbers)
 
 CRITICAL RULES:
-- Sub-task #1 MUST ALWAYS be 'Create shared type definitions and project scaffolding' with Dependencies: none. This task creates ALL shared types, interfaces, enums, and constants from the architecture's ## Shared Types section into a single source-of-truth file. It must also include utility helpers (e.g., for PhaserJS: a getArcadeBody() helper to cast sprite.body). It must include a proper tsconfig.json with skipLibCheck:true. EVERY other sub-task MUST depend on sub-task #1.
-- Each sub-task description MUST include: 'IMPORTANT: Activate the external-api-knowledge skill for framework reference docs. Read .swx/docs/architecture.md for shared types.'
-- Each sub-task description MUST include: 'IMPORTANT: Before writing any code, read .swx/docs/architecture.md for shared types and API contracts. Import types from the shared types file — do NOT redefine them.'
-- Each sub-task should be independently testable
-- The code MUST compile. Sub-tasks must use the exact type names and interfaces defined in ## Shared Types.
-- Reference specific sections: 'Implement the POST /api/users endpoint per ## API Contracts'
+
+1. SUB-TASK #1 MUST create shared types + project scaffolding (Dependencies: none):
+   - Create the SINGLE source-of-truth types file (e.g., src/types/index.ts or src/types.rs)
+   - Export ALL interfaces, enums, type aliases, and constants from the architecture's ## Shared Types section
+   - Include project config files (tsconfig.json, package.json, etc.)
+   - Include utility helpers referenced in the architecture
+   - EVERY other sub-task depends on sub-task #1
+
+2. EVERY sub-task description MUST include these two lines:
+   'BEFORE WRITING CODE: Read .swx/docs/architecture.md for the full type contracts.'
+   'IMPORT types from the shared types file — do NOT define your own versions of types that exist there.'
+
+3. For TypeScript projects, sub-task #1 example output:
+   ```
+   // src/types/index.ts — THE shared types file, single source of truth
+   export interface Player { x: number; y: number; health: number; speed: number; }
+   export interface Enemy { id: string; type: EnemyType; x: number; y: number; }
+   export enum EnemyType { Grunt = 'grunt', Archer = 'archer', Boss = 'boss' }
+   export interface GameConfig { width: number; height: number; tileSize: number; }
+   // ... all types from architecture ## Shared Types
+   ```
+   Then sub-task #2+ imports:
+   ```
+   import { Player, Enemy, EnemyType, GameConfig } from '../types';
+   // NEVER do: interface Player { ... } — this redefines and diverges
+   ```
+
+4. For Rust projects, sub-task #1 creates a shared crate or module:
+   ```
+   // src/types.rs or shared/src/lib.rs
+   pub struct Player { pub x: f32, pub y: f32, pub health: i32 }
+   pub enum EnemyType { Grunt, Archer, Boss }
+   ```
+
+5. Each sub-task should be independently testable
+6. The code MUST compile — sub-tasks must use the EXACT type names from ## Shared Types
+7. Reference specific architecture sections: 'Implement POST /api/users per ## API Contracts'
 
 Output as a numbered list using this exact format:
 
