@@ -199,9 +199,12 @@ impl LlmGateway {
             return Ok(cached_stream);
         }
 
-        // Route all models through OpenRouter (where the credits are).
+        // Route gpt-* models to OpenAI OAuth provider when available,
+        // otherwise route through OpenRouter (where the credits are).
         // Fall back to other providers only if OpenRouter is not configured.
-        let provider = if self.providers.contains_key("openrouter") {
+        let provider = if model.starts_with("gpt-") && self.providers.contains_key("openai_oauth") {
+            self.providers.get("openai_oauth").cloned()
+        } else if self.providers.contains_key("openrouter") {
             self.providers.get("openrouter").cloned()
         } else {
             self.providers.values().next().cloned()
