@@ -30,6 +30,7 @@ struct ResponsesRequest {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<serde_json::Value>,
     stream: bool,
+    store: bool,
 }
 
 // --- JWT helpers ---
@@ -235,6 +236,7 @@ impl LlmProvider for OpenAiOAuthProvider {
             input,
             tools: api_tools,
             stream: true,
+            store: false,
         };
 
         debug!(model = %config.model, "calling OpenAI Responses API (streaming)");
