@@ -1044,6 +1044,13 @@ async fn main() -> anyhow::Result<()> {
         gateway.add_provider("mock", Arc::new(mock));
         info!("using mock LLM provider (set OPENROUTER_API_KEY or ANTHROPIC_API_KEY for real API)");
     }
+
+    // Register OpenAI OAuth provider if ~/.codex/auth.json exists (ChatGPT subscription)
+    if let Some(oauth) = swx_llm::openai_oauth::OpenAiOAuthProvider::from_codex_auth() {
+        info!("OpenAI OAuth provider loaded (ChatGPT subscription)");
+        gateway.add_provider("openai_oauth", Arc::new(oauth));
+    }
+
     // Wire per-agent model routing and tier config from project config
     if let Ok(contents) = std::fs::read_to_string(".swx/project.toml") {
         #[derive(serde::Deserialize)]
