@@ -1704,7 +1704,7 @@ impl Conductor {
                 self.update_task_in_store(&task).await;
                 self.escalate_to_arbiter_hold(task.id, &format!(
                     "Gate 3 failed {} times (max {}). Last error: {}",
-                    task.gate3_failure_count, GATE3_MAX_TOTAL_FAILURES, reason
+                    task.gate3_failure_count, GATE3_MAX_TOTAL_FAILURES, gate3_output
                 )).await;
                 return;
             }
