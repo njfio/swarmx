@@ -1,7 +1,8 @@
-import { useState, useCallback, useEffect, Component, type ErrorInfo, type ReactNode } from 'react';
+import { useState, useCallback, Component, type ErrorInfo, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import { useEventStore, type SseEvent } from '../stores/events';
-import { api, type RichMessage } from '../api/client';
+import type { RichMessage } from '../api/client';
+import { useTaskMessages } from '../hooks/useTaskMessages';
 
 // Error boundary to prevent white-screen crashes from bad payload data
 class PayloadErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
@@ -347,16 +348,6 @@ function Collapsible({ label, defaultOpen = false, forceOpen, children }: { labe
   );
 }
 
-// ── API ────────────────────────────────────────────────────────────
-
-async function fetchMessages(taskId: string): Promise<RichMessage[]> {
-  try {
-    return await api.getTaskMessages(taskId);
-  } catch {
-    return [];
-  }
-}
-
 // ── Components ─────────────────────────────────────────────────────
 
 function MessageRow({ msg, forceExpanded }: { msg: RichMessage; forceExpanded?: boolean }) {
@@ -393,31 +384,14 @@ function MessageRow({ msg, forceExpanded }: { msg: RichMessage; forceExpanded?: 
 }
 
 function ExpandedTrace({ taskId }: { taskId: string }) {
-  const [messages, setMessages] = useState<RichMessage[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   // undefined = individual control, true/false = forced all — must be before early returns
   const [allExpanded, setAllExpanded] = useState<boolean | undefined>(undefined);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    fetchMessages(taskId)
-      .then((msgs) => {
-        if (!cancelled) {
-          setMessages(msgs);
-          setLoading(false);
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) {
-          setError(String(e));
-          setLoading(false);
-        }
-      });
-    return () => { cancelled = true; };
-  }, [taskId]);
+  const {
+    data: messages,
+    isLoading: loading,
+    isError,
+    error,
+  } = useTaskMessages(taskId);
 
   if (loading) {
     return (
@@ -427,10 +401,10 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
     );
   }
 
-  if (error) {
+  if (isError) {
     return (
       <div className="px-4 py-3 text-xs text-red-400">
-        Failed to load messages: {error}
+        Failed to load messages: {error instanceof Error ? error.message : 'Unknown error'}
       </div>
     );
   }

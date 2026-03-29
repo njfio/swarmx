@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { mockApi } = vi.hoisted(() => ({
   mockApi: {
     getTask: vi.fn(),
-    getTaskReport: vi.fn(),
     vetoTask: vi.fn(),
     liftVeto: vi.fn(),
     approveTask: vi.fn(),
@@ -14,6 +13,7 @@ const { mockApi } = vi.hoisted(() => ({
     resumeTask: vi.fn(),
     cancelTask: vi.fn(),
     sendFeedback: vi.fn(),
+    getTaskMessages: vi.fn(),
   },
 }));
 
@@ -80,10 +80,7 @@ describe('TaskDetail', () => {
   beforeEach(() => {
     vi.resetAllMocks();
 
-    mockApi.getTaskReport.mockResolvedValue({
-      task_id: 'task-1',
-      messages: [],
-    });
+    mockApi.getTaskMessages.mockResolvedValue([]);
     mockApi.vetoTask.mockResolvedValue({ success: true, message: 'ok' });
     mockApi.liftVeto.mockResolvedValue({ success: true, message: 'ok' });
     mockApi.approveTask.mockResolvedValue({ success: true, message: 'ok' });
@@ -177,12 +174,12 @@ describe('TaskDetail', () => {
 
   it('shows a report load error without blocking the task view', async () => {
     mockApi.getTask.mockResolvedValue(makeTask('in_progress'));
-    mockApi.getTaskReport.mockRejectedValue(new Error('API 500: report unavailable'));
+    mockApi.getTaskMessages.mockRejectedValue(new Error('API 500: message history unavailable'));
 
     renderTaskDetail();
 
     expect(await screen.findByText('Review task')).toBeInTheDocument();
-    expect(await screen.findByText('Failed to load message history: API 500: report unavailable')).toBeInTheDocument();
+    expect(await screen.findByText('Failed to load message history: API 500: message history unavailable')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
   });
 
