@@ -235,22 +235,21 @@ impl LlmProvider for OpenAiOAuthProvider {
         // Context trimming can create orphans — remove them here.
         let input = {
             use std::collections::HashSet;
-            let call_ids: HashSet<&str> = input.iter()
+            let call_ids: HashSet<String> = input.iter()
                 .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("function_call"))
-                .filter_map(|item| item.get("call_id").and_then(|c| c.as_str()))
+                .filter_map(|item| item.get("call_id").and_then(|c| c.as_str()).map(String::from))
                 .collect();
-            let output_ids: HashSet<&str> = input.iter()
+            let output_ids: HashSet<String> = input.iter()
                 .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("function_call_output"))
-                .filter_map(|item| item.get("call_id").and_then(|c| c.as_str()))
+                .filter_map(|item| item.get("call_id").and_then(|c| c.as_str()).map(String::from))
                 .collect();
-            // Remove function_calls with no output AND function_call_outputs with no call
             input.into_iter().filter(|item| {
                 let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 let call_id = item.get("call_id").and_then(|c| c.as_str()).unwrap_or("");
                 match item_type {
                     "function_call" => output_ids.contains(call_id),
                     "function_call_output" => call_ids.contains(call_id),
-                    _ => true, // keep messages and other items
+                    _ => true,
                 }
             }).collect::<Vec<_>>()
         };
