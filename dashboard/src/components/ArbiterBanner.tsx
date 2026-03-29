@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { Task } from '../api/client';
 import { api } from '../api/client';
+import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
+import { StatusNotice } from './StatusNotice';
 
 interface ArbiterBannerProps {
   onSelectTask?: (taskId: string) => void;
@@ -44,27 +46,13 @@ function getErrorMessage(error: unknown, fallback: string): string {
 export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
   const queryClient = useQueryClient();
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [actionStatus, setActionStatus] = useState<ActionStatus | null>(null);
+  const [actionStatus, setActionStatus] = useAutoClearingStatus<ActionStatus>();
 
   const { data: tasks } = useQuery({
     queryKey: ['tasks'],
     queryFn: () => api.listTasks(),
     refetchInterval: 5000,
   });
-
-  useEffect(() => {
-    if (actionStatus?.tone !== 'success') {
-      return undefined;
-    }
-
-    const timeoutId = window.setTimeout(() => {
-      setActionStatus((current) => (current?.tone === 'success' ? null : current));
-    }, 4000);
-
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
-  }, [actionStatus]);
 
   const liftVetoMutation = useMutation({
     mutationFn: (id: string) => api.liftVeto(id),
@@ -191,15 +179,11 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
               </div>
             </div>
             {actionStatus?.taskId === task.id && (
-              <div
-                className={`mt-2 rounded border px-2.5 py-2 text-xs ${
-                  actionStatus.tone === 'success'
-                    ? 'border-emerald-800/40 bg-emerald-950/30 text-emerald-300'
-                    : 'border-red-800/40 bg-red-950/30 text-red-200'
-                }`}
-              >
-                {actionStatus.message}
-              </div>
+              <StatusNotice
+                tone={actionStatus.tone}
+                message={actionStatus.message}
+                className="mt-2"
+              />
             )}
           </div>
         ))}

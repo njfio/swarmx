@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { StatusNotice } from '../components/StatusNotice';
+import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
 import { useTaskMessages } from '../hooks/useTaskMessages';
 
 interface TaskDetailProps {
@@ -105,7 +107,7 @@ function TaskDetailLoadingShell() {
 
 export function TaskDetail({ taskId }: TaskDetailProps) {
   const queryClient = useQueryClient();
-  const [actionStatus, setActionStatus] = useState<ActionStatus | null>(null);
+  const [actionStatus, setActionStatus] = useAutoClearingStatus<ActionStatus>();
   const [feedbackText, setFeedbackText] = useState('');
   const [vetoReason, setVetoReason] = useState('');
   const [showVetoInput, setShowVetoInput] = useState(false);
@@ -261,20 +263,6 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     setActionStatus(null);
   }, [taskId]);
 
-  useEffect(() => {
-    if (actionStatus?.tone !== 'success') {
-      return undefined;
-    }
-
-    const timeoutId = window.setTimeout(() => {
-      setActionStatus((current) => (current?.tone === 'success' ? null : current));
-    }, 4000);
-
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
-  }, [actionStatus]);
-
   if (taskLoading) {
     return <TaskDetailLoadingShell />;
   }
@@ -282,9 +270,11 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   if (taskIsError) {
     return (
       <div className="p-4">
-        <div className="rounded border border-red-800/40 bg-red-950/40 px-3 py-2 text-sm text-red-300">
-          Failed to load task: {getErrorMessage(taskError, 'Unknown error')}
-        </div>
+        <StatusNotice
+          tone="error"
+          size="sm"
+          message={`Failed to load task: ${getErrorMessage(taskError, 'Unknown error')}`}
+        />
       </div>
     );
   }
@@ -345,15 +335,11 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
           <p className="text-sm text-zinc-400 mt-2 leading-relaxed">{task.description}</p>
         )}
         {actionStatus && (
-          <div
-            className={`mt-3 rounded border px-3 py-2 text-xs ${
-              actionStatus.tone === 'success'
-                ? 'border-emerald-800/40 bg-emerald-950/40 text-emerald-300'
-                : 'border-red-800/40 bg-red-950/40 text-red-300'
-            }`}
-          >
-            {actionStatus.message}
-          </div>
+          <StatusNotice
+            tone={actionStatus.tone}
+            message={actionStatus.message}
+            className="mt-3"
+          />
         )}
       </div>
 
@@ -570,9 +556,10 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
 
       {/* Message history */}
       {messagesIsError && (
-        <div className="rounded border border-red-800/40 bg-red-950/40 px-3 py-2 text-xs text-red-300">
-          Failed to load message history: {getErrorMessage(messagesError, 'Unknown error')}
-        </div>
+        <StatusNotice
+          tone="error"
+          message={`Failed to load message history: ${getErrorMessage(messagesError, 'Unknown error')}`}
+        />
       )}
 
       {!messagesIsError && (
