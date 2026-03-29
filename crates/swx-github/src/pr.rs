@@ -67,7 +67,8 @@ impl PrBodyBuilder {
     }
 
     pub fn gate_result(mut self, gate: &str, status: &str) -> Self {
-        self.gate_results.push((gate.to_string(), status.to_string()));
+        self.gate_results
+            .push((gate.to_string(), status.to_string()));
         self
     }
 
@@ -113,7 +114,11 @@ impl PrBodyBuilder {
 
     /// Build a complete PrRequest.
     pub fn into_request(self, head: &str, base: &str) -> PrRequest {
-        let title = format!("task/{}: {}", &self.task_id[..13], truncate(&self.description, 60));
+        let title = format!(
+            "task/{}: {}",
+            &self.task_id[..13],
+            truncate(&self.description, 60)
+        );
         let body = self.build();
         PrRequest {
             title,
@@ -159,8 +164,7 @@ mod tests {
     #[test]
     fn pr_body_builder_minimal() {
         let task_id = TaskId::new();
-        let body = PrBodyBuilder::new(&task_id, "Fix bug")
-            .build();
+        let body = PrBodyBuilder::new(&task_id, "Fix bug").build();
 
         assert!(body.contains("Fix bug"));
         assert!(!body.contains("Agent Chain"));

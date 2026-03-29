@@ -1,5 +1,5 @@
-use rusqlite::params;
 use crate::db::{Store, StoreResult};
+use rusqlite::params;
 
 /// Raw evolution row from SQLite.
 #[derive(Debug, Clone)]
@@ -14,7 +14,7 @@ pub struct EvolutionRow {
     pub status: String,
     pub pre_score: f64,
     pub post_score: Option<f64>,
-    pub created_at: String,      // RFC 3339
+    pub created_at: String, // RFC 3339
     pub applied_at: Option<String>,
     pub project_id: Option<String>,
     pub project_specific: bool,
@@ -52,7 +52,7 @@ impl Store {
             "SELECT id, kind, target, diff, reason, source_episodes,
                     safety_tier, status, pre_score, post_score,
                     created_at, applied_at, project_id, project_specific
-             FROM evolutions WHERE id = ?1"
+             FROM evolutions WHERE id = ?1",
         )?;
 
         let row = stmt.query_row(params![id], |row| {
@@ -95,11 +95,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn recent_evolutions(
-        &self,
-        target: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<EvolutionRow>> {
+    pub fn recent_evolutions(&self, target: &str, limit: usize) -> StoreResult<Vec<EvolutionRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, target, diff, reason, source_episodes,
                     safety_tier, status, pre_score, post_score,
@@ -107,27 +103,29 @@ impl Store {
              FROM evolutions
              WHERE target = ?1
              ORDER BY created_at DESC
-             LIMIT ?2"
+             LIMIT ?2",
         )?;
 
-        let rows = stmt.query_map(params![target, limit as i64], |row| {
-            Ok(EvolutionRow {
-                id: row.get(0)?,
-                kind: row.get(1)?,
-                target: row.get(2)?,
-                diff: row.get(3)?,
-                reason: row.get(4)?,
-                source_episodes: row.get(5)?,
-                safety_tier: row.get(6)?,
-                status: row.get(7)?,
-                pre_score: row.get(8)?,
-                post_score: row.get(9)?,
-                created_at: row.get(10)?,
-                applied_at: row.get(11)?,
-                project_id: row.get(12)?,
-                project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
-            })
-        })?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map(params![target, limit as i64], |row| {
+                Ok(EvolutionRow {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    target: row.get(2)?,
+                    diff: row.get(3)?,
+                    reason: row.get(4)?,
+                    source_episodes: row.get(5)?,
+                    safety_tier: row.get(6)?,
+                    status: row.get(7)?,
+                    pre_score: row.get(8)?,
+                    post_score: row.get(9)?,
+                    created_at: row.get(10)?,
+                    applied_at: row.get(11)?,
+                    project_id: row.get(12)?,
+                    project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(rows)
     }
@@ -144,72 +142,71 @@ impl Store {
              FROM evolutions
              WHERE status = ?1
              ORDER BY created_at DESC
-             LIMIT ?2"
+             LIMIT ?2",
         )?;
 
-        let rows = stmt.query_map(params![status, limit as i64], |row| {
-            Ok(EvolutionRow {
-                id: row.get(0)?,
-                kind: row.get(1)?,
-                target: row.get(2)?,
-                diff: row.get(3)?,
-                reason: row.get(4)?,
-                source_episodes: row.get(5)?,
-                safety_tier: row.get(6)?,
-                status: row.get(7)?,
-                pre_score: row.get(8)?,
-                post_score: row.get(9)?,
-                created_at: row.get(10)?,
-                applied_at: row.get(11)?,
-                project_id: row.get(12)?,
-                project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
-            })
-        })?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map(params![status, limit as i64], |row| {
+                Ok(EvolutionRow {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    target: row.get(2)?,
+                    diff: row.get(3)?,
+                    reason: row.get(4)?,
+                    source_episodes: row.get(5)?,
+                    safety_tier: row.get(6)?,
+                    status: row.get(7)?,
+                    pre_score: row.get(8)?,
+                    post_score: row.get(9)?,
+                    created_at: row.get(10)?,
+                    applied_at: row.get(11)?,
+                    project_id: row.get(12)?,
+                    project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(rows)
     }
 
-    pub fn list_all_evolutions(
-        &self,
-        limit: usize,
-    ) -> StoreResult<Vec<EvolutionRow>> {
+    pub fn list_all_evolutions(&self, limit: usize) -> StoreResult<Vec<EvolutionRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, target, diff, reason, source_episodes,
                     safety_tier, status, pre_score, post_score,
                     created_at, applied_at, project_id, project_specific
              FROM evolutions
              ORDER BY created_at DESC
-             LIMIT ?1"
+             LIMIT ?1",
         )?;
 
-        let rows = stmt.query_map(params![limit as i64], |row| {
-            Ok(EvolutionRow {
-                id: row.get(0)?,
-                kind: row.get(1)?,
-                target: row.get(2)?,
-                diff: row.get(3)?,
-                reason: row.get(4)?,
-                source_episodes: row.get(5)?,
-                safety_tier: row.get(6)?,
-                status: row.get(7)?,
-                pre_score: row.get(8)?,
-                post_score: row.get(9)?,
-                created_at: row.get(10)?,
-                applied_at: row.get(11)?,
-                project_id: row.get(12)?,
-                project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
-            })
-        })?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok(EvolutionRow {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    target: row.get(2)?,
+                    diff: row.get(3)?,
+                    reason: row.get(4)?,
+                    source_episodes: row.get(5)?,
+                    safety_tier: row.get(6)?,
+                    status: row.get(7)?,
+                    pre_score: row.get(8)?,
+                    post_score: row.get(9)?,
+                    created_at: row.get(10)?,
+                    applied_at: row.get(11)?,
+                    project_id: row.get(12)?,
+                    project_specific: row.get::<_, i32>(13).unwrap_or(0) != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(rows)
     }
 
     pub fn count_evolutions(&self) -> StoreResult<usize> {
-        let count: i64 = self.conn.query_row(
-            "SELECT count(*) FROM evolutions",
-            [],
-            |row| row.get(0),
-        )?;
+        let count: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM evolutions", [], |row| row.get(0))?;
         Ok(count as usize)
     }
 }
@@ -265,12 +262,9 @@ mod tests {
         let evo = make_evolution("evo-1", "code-verify", "proposed");
         store.insert_evolution(&evo).unwrap();
 
-        store.update_evolution_status(
-            "evo-1",
-            "applied",
-            Some(0.9),
-            Some("2026-03-11T01:00:00Z"),
-        ).unwrap();
+        store
+            .update_evolution_status("evo-1", "applied", Some(0.9), Some("2026-03-11T01:00:00Z"))
+            .unwrap();
 
         let found = store.get_evolution("evo-1").unwrap().unwrap();
         assert_eq!(found.status, "applied");
@@ -357,8 +351,12 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(store.count_evolutions().unwrap(), 0);
 
-        store.insert_evolution(&make_evolution("evo-1", "s1", "proposed")).unwrap();
-        store.insert_evolution(&make_evolution("evo-2", "s2", "applied")).unwrap();
+        store
+            .insert_evolution(&make_evolution("evo-1", "s1", "proposed"))
+            .unwrap();
+        store
+            .insert_evolution(&make_evolution("evo-2", "s2", "applied"))
+            .unwrap();
         assert_eq!(store.count_evolutions().unwrap(), 2);
     }
 

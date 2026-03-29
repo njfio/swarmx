@@ -7,7 +7,7 @@ use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
 use swx_memory::Outcome;
-use swx_store::db::Store;
+use swx_store::StoreProxy;
 
 fn mock_gateway_with_reflection() -> Arc<LlmGateway> {
     let mut gw = LlmGateway::new("mock".into(), None);
@@ -23,7 +23,7 @@ fn mock_gateway_with_reflection() -> Arc<LlmGateway> {
 
 #[tokio::test]
 async fn reflection_agent_processes_request() {
-    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+    let store = StoreProxy::new_in_memory().unwrap();
     let gateway = mock_gateway_with_reflection();
     let mut agent = ReflectionAgent::new(gateway, store.clone()).unwrap();
 
@@ -57,10 +57,7 @@ async fn reflection_agent_processes_request() {
         assert_eq!(ep.what_worked, vec!["clean implementation"]);
         assert_eq!(ep.what_failed, vec!["slow tests"]);
         assert_eq!(ep.root_cause.as_deref(), Some("no caching"));
-        assert_eq!(
-            ep.strategy_for_next.as_deref(),
-            Some("add test cache")
-        );
+        assert_eq!(ep.strategy_for_next.as_deref(), Some("add test cache"));
         assert_eq!(
             ep.generalizable_lesson.as_deref(),
             Some("always cache test deps")
@@ -75,7 +72,7 @@ async fn reflection_agent_processes_request() {
 
 #[tokio::test]
 async fn reflection_agent_ignores_non_reflection_messages() {
-    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+    let store = StoreProxy::new_in_memory().unwrap();
     let gateway = mock_gateway_with_reflection();
     let mut agent = ReflectionAgent::new(gateway, store).unwrap();
 
@@ -96,7 +93,7 @@ async fn reflection_agent_ignores_non_reflection_messages() {
 
 #[tokio::test]
 async fn reflection_agent_handles_failure_outcome() {
-    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+    let store = StoreProxy::new_in_memory().unwrap();
     let gateway = mock_gateway_with_reflection();
     let mut agent = ReflectionAgent::new(gateway, store).unwrap();
 
@@ -136,7 +133,7 @@ async fn reflection_agent_handles_failure_outcome() {
 
 #[tokio::test]
 async fn reflection_full_lifecycle() {
-    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+    let store = StoreProxy::new_in_memory().unwrap();
     let gateway = mock_gateway_with_reflection();
     let mut agent = ReflectionAgent::new(gateway, store.clone()).unwrap();
 
@@ -199,10 +196,7 @@ async fn reflection_full_lifecycle() {
         .unwrap();
     assert!(matches!(retry_ep.outcome, Outcome::Fail { .. }));
     assert_eq!(retry_ep.tools_used, vec!["write_file"]);
-    assert_eq!(
-        retry_ep.skills_invoked,
-        vec!["code-change-verification"]
-    );
+    assert_eq!(retry_ep.skills_invoked, vec!["code-change-verification"]);
 
     // 4. Verify episode count
     assert_eq!(agent.episodic().count().await.unwrap(), 2);

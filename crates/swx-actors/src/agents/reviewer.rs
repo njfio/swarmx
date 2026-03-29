@@ -1,16 +1,16 @@
 use std::sync::Arc;
-use swx_memory::skills::SkillRegistry;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::artifact::CodeLocation;
 use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::provider::{ChatMessage, Role};
+use swx_memory::skills::SkillRegistry;
 use tracing::{info, warn};
 
 use crate::actor::Actor;
 use crate::streaming::StreamFanOut;
-use crate::tools::{build_assurance_tools, sandbox::Sandbox};
 use crate::tools::runner::AgentRunner;
+use crate::tools::{build_assurance_tools, sandbox::Sandbox};
 
 /// The ReviewerAgent evaluates implementation handoffs and returns approval or feedback.
 /// Uses read-only tools (read_file, list_files, search_files) to inspect actual code.
@@ -69,10 +69,19 @@ impl Actor for ReviewerAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria, worktree_path } => {
-                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone(), worktree_path.clone())
-            }
+        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload
+        {
+            MessagePayload::ReviewRequest {
+                description,
+                handoff_summary,
+                acceptance_criteria,
+                worktree_path,
+            } => (
+                description.clone(),
+                handoff_summary.clone(),
+                acceptance_criteria.clone(),
+                worktree_path.clone(),
+            ),
             _ => return Ok(vec![]),
         };
 
@@ -80,7 +89,12 @@ impl Actor for ReviewerAgent {
         self.state = AgentState::Executing;
 
         let criteria_section = acceptance_criteria
-            .map(|ac| format!("\n\nAcceptance Criteria (from spec -- verify each is met):\n{}", ac))
+            .map(|ac| {
+                format!(
+                    "\n\nAcceptance Criteria (from spec -- verify each is met):\n{}",
+                    ac
+                )
+            })
             .unwrap_or_default();
 
         let system_prompt = "You are a code review agent with access to read-only tools (read_file, list_files, search_files) and a completion tool (complete_review). Given a task description, acceptance criteria, and the implementation summary, evaluate whether THIS SPECIFIC SUB-TASK is complete. You are reviewing ONE sub-task of a larger project -- only evaluate the scope described in the task description below, NOT the entire project. If the task says create shared types then check if shared types were created -- do not reject because the full game is not implemented yet.
@@ -95,7 +109,10 @@ WORKFLOW:
    - verdict: 'request_changes' if there are problems, with findings array
 
 IMPORTANT: Always finish by calling complete_review. Do not just respond with text.";
-        let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
+        let user_message = format!(
+            "Task: {}{}\n\nImplementation summary:\n{}",
+            description, criteria_section, handoff_summary
+        );
 
         let task_id_str = task_id.to_string();
 
@@ -103,13 +120,22 @@ IMPORTANT: Always finish by calling complete_review. Do not just respond with te
         let full_response = if let Some(ref wt) = worktree_path {
             info!(task = %task_id, worktree = %wt.display(), exists = wt.exists(), "ReviewerAgent using worktree");
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
-            let (tools, skills_tracker) = build_assurance_tools(sandbox, self.skill_registry.clone(), None);
-            let mut runner = AgentRunner::new(self.gateway.clone())
-                .with_max_iterations(10);
+            let (tools, skills_tracker) =
+                build_assurance_tools(sandbox, self.skill_registry.clone(), None);
+            let mut runner = AgentRunner::new(self.gateway.clone()).with_max_iterations(10);
             if let Some(ref fanout) = self.stream_fanout {
                 runner.set_stream_fanout(fanout.clone());
             }
-            let result = runner.run(&self.id(), &task_id_str, system_prompt, &user_message, &tools, skills_tracker).await;
+            let result = runner
+                .run(
+                    &self.id(),
+                    &task_id_str,
+                    system_prompt,
+                    &user_message,
+                    &tools,
+                    skills_tracker,
+                )
+                .await;
             result.summary
         } else {
             // Fallback: single LLM call without tools (backward compat)
@@ -199,21 +225,29 @@ pub(crate) fn parse_review_response(
 
                 // Build description from all findings
                 let description = if let Some(findings) = findings {
-                    let parts: Vec<String> = findings.iter().map(|f| {
-                        let sev = f["severity"].as_str().unwrap_or("unknown");
-                        let desc = f["description"].as_str().unwrap_or("");
-                        let loc = f["file"].as_str()
-                            .map(|file| {
-                                if let Some(line) = f["line"].as_u64() {
-                                    format!(" ({}:{})", file, line)
-                                } else {
-                                    format!(" ({})", file)
-                                }
-                            })
-                            .unwrap_or_default();
-                        format!("[{}]{} {}", sev, loc, desc)
-                    }).collect();
-                    if parts.is_empty() { summary.clone() } else { parts.join("; ") }
+                    let parts: Vec<String> = findings
+                        .iter()
+                        .map(|f| {
+                            let sev = f["severity"].as_str().unwrap_or("unknown");
+                            let desc = f["description"].as_str().unwrap_or("");
+                            let loc = f["file"]
+                                .as_str()
+                                .map(|file| {
+                                    if let Some(line) = f["line"].as_u64() {
+                                        format!(" ({}:{})", file, line)
+                                    } else {
+                                        format!(" ({})", file)
+                                    }
+                                })
+                                .unwrap_or_default();
+                            format!("[{}]{} {}", sev, loc, desc)
+                        })
+                        .collect();
+                    if parts.is_empty() {
+                        summary.clone()
+                    } else {
+                        parts.join("; ")
+                    }
                 } else {
                     summary.clone()
                 };
@@ -301,8 +335,20 @@ pub(crate) async fn run_single_llm_call(
             while let Some(event) = stream.next().await {
                 match event {
                     ChatEvent::TextDelta(text) => full_response.push_str(&text),
-                    ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                        gateway.record_usage_for_agent(task_id_str, "reviewer", &model_name, input_tokens, output_tokens).await;
+                    ChatEvent::Done {
+                        input_tokens,
+                        output_tokens,
+                        ..
+                    } => {
+                        gateway
+                            .record_usage_for_agent(
+                                task_id_str,
+                                "reviewer",
+                                &model_name,
+                                input_tokens,
+                                output_tokens,
+                            )
+                            .await;
                     }
                     ChatEvent::ToolUse(_) | ChatEvent::Error(_) => {}
                 }
@@ -323,9 +369,7 @@ mod tests {
 
     fn mock_gateway_with_response(text: &str) -> Arc<LlmGateway> {
         let mut gw = LlmGateway::new("mock".into(), None);
-        let mock = Arc::new(MockProvider::new(vec![
-            MockResponse::text(text),
-        ]));
+        let mock = Arc::new(MockProvider::new(vec![MockResponse::text(text)]));
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }
@@ -410,17 +454,20 @@ mod tests {
 
     #[tokio::test]
     async fn reviewer_checks_acceptance_criteria() {
-        let gateway = mock_gateway_with_response(
-            "APPROVED: All acceptance criteria met. 1. MET 2. MET",
-        );
+        let gateway =
+            mock_gateway_with_response("APPROVED: All acceptance criteria met. 1. MET 2. MET");
         let mut agent = ReviewerAgent::new(gateway);
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Reviewer,
-            MessageKind::ReviewRequest, TaskId::new(),
+            AgentId::Conductor,
+            AgentId::Reviewer,
+            MessageKind::ReviewRequest,
+            TaskId::new(),
             MessagePayload::ReviewRequest {
                 description: "Add auth".into(),
                 handoff_summary: "Implemented JWT".into(),
-                acceptance_criteria: Some("1. MUST: validate JWT tokens\n2. MUST: return 401 for invalid tokens".into()),
+                acceptance_criteria: Some(
+                    "1. MUST: validate JWT tokens\n2. MUST: return 401 for invalid tokens".into(),
+                ),
                 worktree_path: None,
             },
         );

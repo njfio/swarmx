@@ -270,7 +270,14 @@ fn extract_typescript_symbols(
     let mut symbols = Vec::new();
     let tree = &parsed.tree;
     let root = tree.root_node();
-    extract_ts_node(&root, file_path, &parsed.source, &mut symbols, None, language);
+    extract_ts_node(
+        &root,
+        file_path,
+        &parsed.source,
+        &mut symbols,
+        None,
+        language,
+    );
     symbols
 }
 
@@ -514,9 +521,7 @@ fn extract_python_node(
             } else {
                 // Fallback: strip "import " prefix from full text
                 let text = &source[node.byte_range()];
-                text.strip_prefix("import ")
-                    .unwrap_or(text)
-                    .to_string()
+                text.strip_prefix("import ").unwrap_or(text).to_string()
             };
             symbols.push(Symbol {
                 name,
@@ -626,11 +631,10 @@ mod tests {
 
     #[test]
     fn test_rust_struct_with_fields() {
-        let symbols = parse_and_extract(
-            "struct Point {\n    x: f64,\n    y: f64,\n}",
-            ".rs",
-        );
-        assert!(symbols.iter().any(|s| s.kind == SymbolKind::Struct && s.name == "Point"));
+        let symbols = parse_and_extract("struct Point {\n    x: f64,\n    y: f64,\n}", ".rs");
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::Struct && s.name == "Point"));
         let fields: Vec<_> = symbols
             .iter()
             .filter(|s| s.kind == SymbolKind::Field)
@@ -647,7 +651,9 @@ mod tests {
             "struct Foo {}\nimpl Foo {\n    fn bar(&self) {}\n    fn baz(&self) {}\n}",
             ".rs",
         );
-        assert!(symbols.iter().any(|s| s.kind == SymbolKind::Impl && s.name == "impl Foo"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::Impl && s.name == "impl Foo"));
         let methods: Vec<_> = symbols
             .iter()
             .filter(|s| s.kind == SymbolKind::Method)
@@ -666,10 +672,18 @@ const MAX: u32 = 100;
 type Result<T> = std::result::Result<T, Error>;
 "#;
         let symbols = parse_and_extract(source, ".rs");
-        assert!(symbols.iter().any(|s| s.kind == SymbolKind::Enum && s.name == "Color"));
-        assert!(symbols.iter().any(|s| s.kind == SymbolKind::Trait && s.name == "Drawable"));
-        assert!(symbols.iter().any(|s| s.kind == SymbolKind::Constant && s.name == "MAX"));
-        assert!(symbols.iter().any(|s| s.kind == SymbolKind::TypeAlias && s.name == "Result"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::Enum && s.name == "Color"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::Trait && s.name == "Drawable"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::Constant && s.name == "MAX"));
+        assert!(symbols
+            .iter()
+            .any(|s| s.kind == SymbolKind::TypeAlias && s.name == "Result"));
     }
 
     #[test]

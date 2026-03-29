@@ -32,9 +32,8 @@ pub struct IssueComment {
 impl IssueRequest {
     /// Create an issue request from a SwarmX task.
     pub fn from_task(task_id: &TaskId, title: &str, description: &str) -> Self {
-        let body = format!(
-            "**SwarmX Task:** `{task_id}`\n\n{description}\n\n---\n*Tracked by SwarmX*"
-        );
+        let body =
+            format!("**SwarmX Task:** `{task_id}`\n\n{description}\n\n---\n*Tracked by SwarmX*");
         Self {
             title: title.to_string(),
             body,
@@ -74,9 +73,7 @@ pub fn completion_comment(task_id: &TaskId, state: &TaskState, summary: &str) ->
         TaskState::Cancelled => "cancelled",
         _ => "finished",
     };
-    format!(
-        "## Task {status}\n\n**Task ID:** `{task_id}`\n\n{summary}\n\n---\n*Updated by SwarmX*"
-    )
+    format!("## Task {status}\n\n**Task ID:** `{task_id}`\n\n{summary}\n\n---\n*Updated by SwarmX*")
 }
 
 #[cfg(test)]
@@ -95,10 +92,18 @@ mod tests {
 
     #[test]
     fn state_labels_mapping() {
-        assert_eq!(state_to_labels(&TaskState::Created), vec!["swarmx", "created"]);
-        assert_eq!(state_to_labels(&TaskState::InProgress), vec!["swarmx", "in-progress"]);
         assert_eq!(
-            state_to_labels(&TaskState::ArbiterHold { reason: "test".into() }),
+            state_to_labels(&TaskState::Created),
+            vec!["swarmx", "created"]
+        );
+        assert_eq!(
+            state_to_labels(&TaskState::InProgress),
+            vec!["swarmx", "in-progress"]
+        );
+        assert_eq!(
+            state_to_labels(&TaskState::ArbiterHold {
+                reason: "test".into()
+            }),
             vec!["swarmx", "hold"]
         );
     }

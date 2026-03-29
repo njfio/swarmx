@@ -23,7 +23,10 @@ impl Store {
         let data = serde_json::to_string(task)?;
         let state_json = serde_json::to_string(&task.state)?;
         let priority_json = serde_json::to_string(&task.priority)?;
-        let agent_json = task.agent.as_ref().map(|a| serde_json::to_string(a).unwrap());
+        let agent_json = task
+            .agent
+            .as_ref()
+            .map(|a| serde_json::to_string(a).unwrap());
 
         self.conn.execute(
             "INSERT INTO tasks (id, epic_id, title, description, agent, state, priority,
@@ -51,16 +54,19 @@ impl Store {
     }
 
     pub fn get_task(&self, id: &TaskId) -> StoreResult<Task> {
-        let data: String = self.conn.query_row(
-            "SELECT data FROM tasks WHERE id = ?1",
-            params![id.to_string()],
-            |row| row.get(0),
-        ).map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => {
-                StoreError::NotFound(format!("task {}", id))
-            }
-            other => StoreError::Db(other),
-        })?;
+        let data: String = self
+            .conn
+            .query_row(
+                "SELECT data FROM tasks WHERE id = ?1",
+                params![id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    StoreError::NotFound(format!("task {}", id))
+                }
+                other => StoreError::Db(other),
+            })?;
         let task: Task = serde_json::from_str(&data)?;
         Ok(task)
     }
@@ -68,7 +74,10 @@ impl Store {
     pub fn update_task(&self, task: &Task) -> StoreResult<()> {
         let data = serde_json::to_string(task)?;
         let state_json = serde_json::to_string(&task.state)?;
-        let agent_json = task.agent.as_ref().map(|a| serde_json::to_string(a).unwrap());
+        let agent_json = task
+            .agent
+            .as_ref()
+            .map(|a| serde_json::to_string(a).unwrap());
 
         let rows = self.conn.execute(
             "UPDATE tasks SET agent = ?1, state = ?2, tokens_used = ?3,
@@ -126,9 +135,9 @@ impl Store {
         let agent_json = serde_json::to_string(agent_id)?;
 
         // Query all tasks assigned to this agent
-        let mut stmt = self.conn.prepare(
-            "SELECT data FROM tasks WHERE agent = ?1"
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT data FROM tasks WHERE agent = ?1")?;
         let tasks: Vec<Task> = stmt
             .query_map(params![agent_json], |row| {
                 let data: String = row.get(0)?;
@@ -192,12 +201,12 @@ impl Store {
         let agent_json = format!("\"{}\"", agent_name);
         let mut stmt = self.conn.prepare(
             "SELECT COUNT(*) as msg_count, COUNT(DISTINCT task_ref) as task_count
-             FROM messages WHERE from_agent = ?1"
+             FROM messages WHERE from_agent = ?1",
         )?;
-        let (msg_count, task_count): (u64, u64) = stmt.query_row(
-            rusqlite::params![agent_json],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let (msg_count, task_count): (u64, u64) = stmt
+            .query_row(rusqlite::params![agent_json], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
         Ok((msg_count, task_count))
     }
 
@@ -268,9 +277,15 @@ mod tests {
         let store = test_store();
         let p1 = ProjectId::new();
         let p2 = ProjectId::new();
-        store.insert_task(&Task::new("a".into(), "d".into(), p1)).unwrap();
-        store.insert_task(&Task::new("b".into(), "d".into(), p1)).unwrap();
-        store.insert_task(&Task::new("c".into(), "d".into(), p2)).unwrap();
+        store
+            .insert_task(&Task::new("a".into(), "d".into(), p1))
+            .unwrap();
+        store
+            .insert_task(&Task::new("b".into(), "d".into(), p1))
+            .unwrap();
+        store
+            .insert_task(&Task::new("c".into(), "d".into(), p2))
+            .unwrap();
 
         let tasks = store.list_tasks(Some(&p1), None).unwrap();
         assert_eq!(tasks.len(), 2);
@@ -318,7 +333,10 @@ mod tests {
         t3.tokens_used = 100;
         t3.transition(TaskState::Assigned).unwrap();
         t3.transition(TaskState::InProgress).unwrap();
-        t3.transition(TaskState::Escalated { reason: "stuck".into() }).unwrap();
+        t3.transition(TaskState::Escalated {
+            reason: "stuck".into(),
+        })
+        .unwrap();
         t3.transition(TaskState::Cancelled).unwrap();
         store.insert_task(&t3).unwrap();
 

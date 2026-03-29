@@ -1,5 +1,5 @@
-use rusqlite::params;
 use crate::db::{Store, StoreResult};
+use rusqlite::params;
 
 #[derive(Debug, Clone)]
 pub struct LibraryEntryRow {
@@ -322,11 +322,7 @@ impl Store {
         Ok(count)
     }
 
-    pub fn repoint_adoptions(
-        &self,
-        old_entry_id: &str,
-        new_entry_id: &str,
-    ) -> StoreResult<()> {
+    pub fn repoint_adoptions(&self, old_entry_id: &str, new_entry_id: &str) -> StoreResult<()> {
         self.conn.execute(
             "UPDATE library_adoptions SET library_entry_id = ?1 WHERE library_entry_id = ?2",
             params![new_entry_id, old_entry_id],
@@ -465,11 +461,11 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
-        let total_adoptions: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM library_adoptions",
-            [],
-            |row| row.get(0),
-        )?;
+        let total_adoptions: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM library_adoptions", [], |row| {
+                    row.get(0)
+                })?;
         Ok(LibraryStats {
             candidates,
             promoted,
@@ -574,10 +570,14 @@ mod tests {
         store.insert_library_entry(&e2).unwrap();
         store.insert_library_entry(&e3).unwrap();
 
-        let promoted = store.list_library_entries_by_status("promoted", 10).unwrap();
+        let promoted = store
+            .list_library_entries_by_status("promoted", 10)
+            .unwrap();
         assert_eq!(promoted.len(), 2);
 
-        let candidates = store.list_library_entries_by_status("candidate", 10).unwrap();
+        let candidates = store
+            .list_library_entries_by_status("candidate", 10)
+            .unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].id, "entry-3");
     }
@@ -632,9 +632,15 @@ mod tests {
     fn test_list_active_principles() {
         let store = Store::open_in_memory().unwrap();
 
-        store.insert_library_principle(&make_principle("prin-1", 0.5, "active")).unwrap();
-        store.insert_library_principle(&make_principle("prin-2", 0.9, "active")).unwrap();
-        store.insert_library_principle(&make_principle("prin-3", 0.7, "retired")).unwrap();
+        store
+            .insert_library_principle(&make_principle("prin-1", 0.5, "active"))
+            .unwrap();
+        store
+            .insert_library_principle(&make_principle("prin-2", 0.9, "active"))
+            .unwrap();
+        store
+            .insert_library_principle(&make_principle("prin-3", 0.7, "retired"))
+            .unwrap();
 
         let active = store.list_active_principles().unwrap();
         assert_eq!(active.len(), 2);
@@ -654,10 +660,14 @@ mod tests {
         store.insert_library_entry(&e2).unwrap();
 
         // proj-2 adopts entry-1
-        store.insert_library_adoption(&make_adoption("adopt-1", "entry-1", "proj-2")).unwrap();
+        store
+            .insert_library_adoption(&make_adoption("adopt-1", "entry-1", "proj-2"))
+            .unwrap();
 
         // proj-2 should only see entry-2 as unadopted
-        let unadopted = store.unadopted_entries_for_project("proj-2", "promoted").unwrap();
+        let unadopted = store
+            .unadopted_entries_for_project("proj-2", "promoted")
+            .unwrap();
         assert_eq!(unadopted.len(), 1);
         assert_eq!(unadopted[0].id, "entry-2");
     }
@@ -668,7 +678,9 @@ mod tests {
         let entry = make_entry("entry-1", "candidate");
         store.insert_library_entry(&entry).unwrap();
 
-        store.update_library_entry_status("entry-1", "promoted", Some("2026-03-15T02:00:00Z")).unwrap();
+        store
+            .update_library_entry_status("entry-1", "promoted", Some("2026-03-15T02:00:00Z"))
+            .unwrap();
 
         let found = store.get_library_entry("entry-1").unwrap().unwrap();
         assert_eq!(found.status, "promoted");
@@ -715,7 +727,10 @@ mod tests {
 
         // After marking: excluded from unpromoted
         let after = store.find_unpromoted_evolutions().unwrap();
-        assert!(after.is_empty(), "should be empty after marking project_specific");
+        assert!(
+            after.is_empty(),
+            "should be empty after marking project_specific"
+        );
     }
 
     #[test]
@@ -736,12 +751,22 @@ mod tests {
         store.insert_library_entry(&e3).unwrap();
         store.insert_library_entry(&e4).unwrap();
 
-        store.insert_library_principle(&make_principle("p1", 0.9, "active")).unwrap();
-        store.insert_library_principle(&make_principle("p2", 0.5, "retired")).unwrap();
+        store
+            .insert_library_principle(&make_principle("p1", 0.9, "active"))
+            .unwrap();
+        store
+            .insert_library_principle(&make_principle("p2", 0.5, "retired"))
+            .unwrap();
 
-        store.insert_library_adoption(&make_adoption("a1", "e2", "proj-2")).unwrap();
-        store.insert_library_adoption(&make_adoption("a2", "e3", "proj-2")).unwrap();
-        store.insert_library_adoption(&make_adoption("a3", "e2", "proj-3")).unwrap();
+        store
+            .insert_library_adoption(&make_adoption("a1", "e2", "proj-2"))
+            .unwrap();
+        store
+            .insert_library_adoption(&make_adoption("a2", "e3", "proj-2"))
+            .unwrap();
+        store
+            .insert_library_adoption(&make_adoption("a3", "e2", "proj-3"))
+            .unwrap();
 
         let stats = store.library_stats().unwrap();
         assert_eq!(stats.candidates, 1);

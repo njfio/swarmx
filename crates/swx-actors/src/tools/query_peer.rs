@@ -76,10 +76,12 @@ impl Tool for QueryPeerTool {
     }
 
     async fn execute(&self, params: serde_json::Value) -> Result<String, String> {
-        let target_str = params.get("target_agent")
+        let target_str = params
+            .get("target_agent")
             .and_then(|v| v.as_str())
             .ok_or("missing 'target_agent' parameter")?;
-        let question = params.get("question")
+        let question = params
+            .get("question")
             .and_then(|v| v.as_str())
             .ok_or("missing 'question' parameter")?;
 
@@ -127,16 +129,24 @@ impl Tool for QueryPeerTool {
             },
         );
 
-        self.conductor_tx.send(msg).await
+        self.conductor_tx
+            .send(msg)
+            .await
             .map_err(|e| format!("failed to send query to conductor: {}", e))?;
 
         // Wait for response with timeout (30 seconds)
         match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
-            Ok(Ok(answer)) => Ok(format!("Response from @{}:\n\n{}", target_normalized, answer)),
+            Ok(Ok(answer)) => Ok(format!(
+                "Response from @{}:\n\n{}",
+                target_normalized, answer
+            )),
             Ok(Err(_)) => {
                 warn!(agent = %self.agent_id, target = %target, "query response channel dropped");
-                Ok(format!("@{} did not respond (channel closed). They may be busy with another task. \
-                           Continue with your best judgment based on the task description.", target_normalized))
+                Ok(format!(
+                    "@{} did not respond (channel closed). They may be busy with another task. \
+                           Continue with your best judgment based on the task description.",
+                    target_normalized
+                ))
             }
             Err(_) => {
                 // Timeout — clean up the pending entry
@@ -144,8 +154,11 @@ impl Tool for QueryPeerTool {
                     let mut pending = self.pending.lock().await;
                     pending.remove(&(self.task_id.to_string(), target_normalized.clone()));
                 }
-                Ok(format!("@{} did not respond within 30 seconds. They may be busy with another task. \
-                           Continue with your best judgment based on the task description.", target_normalized))
+                Ok(format!(
+                    "@{} did not respond within 30 seconds. They may be busy with another task. \
+                           Continue with your best judgment based on the task description.",
+                    target_normalized
+                ))
             }
         }
     }

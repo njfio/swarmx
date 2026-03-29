@@ -100,11 +100,7 @@ impl OwnershipMap {
     }
 
     /// Check ownership and return a structured violation if blocked.
-    pub fn check_write(
-        &self,
-        agent_id: &str,
-        path: &str,
-    ) -> Result<(), OwnershipViolation> {
+    pub fn check_write(&self, agent_id: &str, path: &str) -> Result<(), OwnershipViolation> {
         if self.can_write(agent_id, path) {
             Ok(())
         } else {
@@ -266,7 +262,10 @@ mod tests {
     #[test]
     fn glob_match_double_star() {
         assert!(glob_match("src/components/**", "src/components/Button.tsx"));
-        assert!(glob_match("src/components/**", "src/components/nested/Deep.tsx"));
+        assert!(glob_match(
+            "src/components/**",
+            "src/components/nested/Deep.tsx"
+        ));
         assert!(!glob_match("src/components/**", "src/pages/Home.tsx"));
     }
 
@@ -362,7 +361,9 @@ fallback_owner = "architect"
 "src/components/**" = "frontend"
 "#;
         let map = OwnershipMap::from_toml(toml).unwrap();
-        let err = map.check_write("backend", "src/components/Button.tsx").unwrap_err();
+        let err = map
+            .check_write("backend", "src/components/Button.tsx")
+            .unwrap_err();
         assert_eq!(err.agent, "backend");
         assert_eq!(err.owner, "frontend");
         assert!(err.to_string().contains("OWNERSHIP VIOLATION"));
@@ -385,7 +386,8 @@ fallback_owner = "architect"
         std::fs::write(
             swx_dir.join("ownership.toml"),
             "[ownership]\n\"src/**\" = \"backend\"\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         let map = OwnershipMap::load(dir.path()).unwrap();
         assert_eq!(map.owner_of("src/main.rs"), "backend");

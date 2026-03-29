@@ -1,5 +1,5 @@
-use rusqlite::Connection;
 use crate::db::StoreResult;
+use rusqlite::Connection;
 
 pub fn get_schema_version(conn: &Connection) -> StoreResult<u32> {
     let version: Option<u32> = conn
@@ -111,7 +111,10 @@ mod tests {
         // We verify that get_schema_version returns a valid u32 (not an error).
         let store = Store::open_in_memory().unwrap();
         let version = get_schema_version(&store.conn).unwrap();
-        assert!(version >= 4, "expected at least 4 migrations applied, got {version}");
+        assert!(
+            version >= 4,
+            "expected at least 4 migrations applied, got {version}"
+        );
     }
 
     #[test]
@@ -127,11 +130,20 @@ mod tests {
     fn test_migration_adds_library_tables() {
         let store = Store::open_in_memory().unwrap();
         run_migrations(&store.conn).unwrap();
-        let count: i64 = store.conn.query_row("SELECT COUNT(*) FROM library_entries", [], |r| r.get(0)).unwrap();
+        let count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM library_entries", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(count, 0);
-        let count: i64 = store.conn.query_row("SELECT COUNT(*) FROM library_adoptions", [], |r| r.get(0)).unwrap();
+        let count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM library_adoptions", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(count, 0);
-        let count: i64 = store.conn.query_row("SELECT COUNT(*) FROM library_principles", [], |r| r.get(0)).unwrap();
+        let count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM library_principles", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(count, 0);
     }
 
@@ -144,7 +156,14 @@ mod tests {
              VALUES ('test', 'skill_edit', 'test', '', '', '[]', 'auto_apply', 'proposed', 0.0, '2026-01-01T00:00:00Z', 'proj-1')",
             [],
         ).unwrap();
-        let project_id: Option<String> = store.conn.query_row("SELECT project_id FROM evolutions WHERE id = 'test'", [], |r| r.get(0)).unwrap();
+        let project_id: Option<String> = store
+            .conn
+            .query_row(
+                "SELECT project_id FROM evolutions WHERE id = 'test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(project_id, Some("proj-1".to_string()));
     }
 }

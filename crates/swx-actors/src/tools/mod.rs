@@ -7,20 +7,20 @@ use swx_core::id::TaskId;
 use swx_core::message::{Handoff, Message, MessageKind, MessagePayload};
 use swx_llm::provider::{ToolDefinition, ToolResult};
 
-pub mod sandbox;
-pub mod read_file;
-pub mod write_file;
-pub mod edit_file;
-pub mod list_files;
-pub mod search;
-pub mod command;
-pub mod git;
-pub mod runner;
-pub mod query_peer;
 pub mod activate_skill;
-pub mod semantic_search;
+pub mod command;
 pub mod complete_review;
+pub mod edit_file;
+pub mod git;
+pub mod list_files;
+pub mod query_peer;
+pub mod read_file;
+pub mod runner;
+pub mod sandbox;
+pub mod search;
+pub mod semantic_search;
 pub mod submit_deliverable;
+pub mod write_file;
 
 /// Directories that should always be skipped when listing or searching files.
 /// These are large generated/vendored dirs that blow up LLM context.
@@ -122,9 +122,8 @@ pub fn compress_tool_result(tool_name: &str, mut result: ToolResult) -> ToolResu
             "head_tail"
         }
         // These tools produce bounded/small output — no compression
-        "read_file" | "write_file" | "edit_file" | "git_status"
-        | "git_commit" | "activate_skill" | "complete_review"
-        | "submit_deliverable" => "passthrough",
+        "read_file" | "write_file" | "edit_file" | "git_status" | "git_commit"
+        | "activate_skill" | "complete_review" | "submit_deliverable" => "passthrough",
         // Generic fallback for query_peer, unknown tools
         _ => {
             result.content = truncate_generic(result.content);
@@ -163,7 +162,10 @@ fn compress_list_files(output: String) -> String {
         }
         let mut dirs: Vec<_> = dir_counts.into_iter().collect();
         dirs.sort_by(|a, b| b.1.cmp(&a.1));
-        let tree: Vec<String> = dirs.iter().map(|(d, c)| format!("  {}/  ({} files)", d, c)).collect();
+        let tree: Vec<String> = dirs
+            .iter()
+            .map(|(d, c)| format!("  {}/  ({} files)", d, c))
+            .collect();
         return format!(
             "{} files total. Directory tree:\n{}\n\n[Use a more specific path to list individual files.]",
             lines.len(),
@@ -211,9 +213,7 @@ fn compress_head_tail(output: String, is_error: bool) -> String {
 
 fn head_tail_split(output: &str, half_budget: usize) -> String {
     let safe_head = utf8_safe_index(output, half_budget);
-    let head_end = output[..safe_head]
-        .rfind('\n')
-        .unwrap_or(safe_head);
+    let head_end = output[..safe_head].rfind('\n').unwrap_or(safe_head);
     let tail_start_search = output.len().saturating_sub(half_budget);
     let safe_tail_search = utf8_safe_index(output, tail_start_search);
     let tail_start = output[safe_tail_search..]
@@ -264,29 +264,35 @@ impl ToolRegistry {
     }
 
     pub fn definitions(&self) -> Vec<ToolDefinition> {
-        self.tools.values().map(|t| ToolDefinition {
-            name: t.name().to_string(),
-            description: t.description().to_string(),
-            input_schema: t.parameters_schema(),
-        }).collect()
+        self.tools
+            .values()
+            .map(|t| ToolDefinition {
+                name: t.name().to_string(),
+                description: t.description().to_string(),
+                input_schema: t.parameters_schema(),
+            })
+            .collect()
     }
 
-    pub async fn execute(&self, name: &str, call_id: &str, params: serde_json::Value) -> ToolResult {
+    pub async fn execute(
+        &self,
+        name: &str,
+        call_id: &str,
+        params: serde_json::Value,
+    ) -> ToolResult {
         match self.tools.get(name) {
-            Some(tool) => {
-                match tool.execute(params).await {
-                    Ok(content) => ToolResult {
-                        tool_use_id: call_id.to_string(),
-                        content,
-                        is_error: false,
-                    },
-                    Err(error) => ToolResult {
-                        tool_use_id: call_id.to_string(),
-                        content: error,
-                        is_error: true,
-                    },
-                }
-            }
+            Some(tool) => match tool.execute(params).await {
+                Ok(content) => ToolResult {
+                    tool_use_id: call_id.to_string(),
+                    content,
+                    is_error: false,
+                },
+                Err(error) => ToolResult {
+                    tool_use_id: call_id.to_string(),
+                    content: error,
+                    is_error: true,
+                },
+            },
             None => ToolResult {
                 tool_use_id: call_id.to_string(),
                 content: format!("unknown tool: {}", name),
@@ -330,9 +336,14 @@ pub fn build_execution_tools(
     registry.register(Arc::new(git::GitStatusTool::new(sandbox.clone())));
     registry.register(Arc::new(git::GitDiffTool::new(sandbox.clone())));
     registry.register(Arc::new(git::GitCommitTool::new(sandbox)));
-    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
+    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(
+        repo_index,
+    )));
     if let Some(sr) = skill_registry {
-        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(
+            sr,
+            skills_tracker.clone(),
+        )));
     }
     (registry, skills_tracker)
 }
@@ -368,10 +379,15 @@ pub fn build_planning_tools(
     registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
-    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
+    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(
+        repo_index,
+    )));
     registry.register(Arc::new(submit_deliverable::SubmitDeliverableTool::new()));
     if let Some(sr) = skill_registry {
-        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(
+            sr,
+            skills_tracker.clone(),
+        )));
     }
     (registry, skills_tracker)
 }
@@ -392,10 +408,15 @@ pub fn build_assurance_tools(
     registry.register(Arc::new(read_file::ReadFileTool::new(sandbox.clone())));
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox)));
-    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
+    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(
+        repo_index,
+    )));
     registry.register(Arc::new(complete_review::CompleteReviewTool::new()));
     if let Some(sr) = skill_registry {
-        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(
+            sr,
+            skills_tracker.clone(),
+        )));
     }
     (registry, skills_tracker)
 }
@@ -413,7 +434,10 @@ pub fn build_qa_tools(
     registry.register(Arc::new(write_file::WriteFileTool::new(sandbox)));
     registry.register(Arc::new(complete_review::CompleteReviewTool::new()));
     if let Some(sr) = skill_registry {
-        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(
+            sr,
+            skills_tracker.clone(),
+        )));
     }
     (registry, skills_tracker)
 }
@@ -431,10 +455,15 @@ pub fn build_tester_tools(
     registry.register(Arc::new(list_files::ListFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(search::SearchFilesTool::new(sandbox.clone())));
     registry.register(Arc::new(command::RunCommandTool::new(sandbox)));
-    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(repo_index)));
+    registry.register(Arc::new(semantic_search::SemanticSearchTool::new(
+        repo_index,
+    )));
     registry.register(Arc::new(complete_review::CompleteReviewTool::new()));
     if let Some(sr) = skill_registry {
-        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(sr, skills_tracker.clone())));
+        registry.register(Arc::new(activate_skill::ActivateSkillTool::new(
+            sr,
+            skills_tracker.clone(),
+        )));
     }
     (registry, skills_tracker)
 }
@@ -468,8 +497,12 @@ mod tests {
 
     #[async_trait]
     impl Tool for EchoTool {
-        fn name(&self) -> &str { "echo" }
-        fn description(&self) -> &str { "Echoes input back" }
+        fn name(&self) -> &str {
+            "echo"
+        }
+        fn description(&self) -> &str {
+            "Echoes input back"
+        }
         fn parameters_schema(&self) -> serde_json::Value {
             serde_json::json!({
                 "type": "object",
@@ -489,7 +522,9 @@ mod tests {
     async fn registry_register_and_dispatch() {
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(EchoTool));
-        let result = registry.execute("echo", "call_1", serde_json::json!({"text": "hello"})).await;
+        let result = registry
+            .execute("echo", "call_1", serde_json::json!({"text": "hello"}))
+            .await;
         assert_eq!(result.tool_use_id, "call_1");
         assert!(!result.is_error);
         assert_eq!(result.content, "hello");
@@ -498,7 +533,9 @@ mod tests {
     #[tokio::test]
     async fn registry_unknown_tool_returns_error() {
         let registry = ToolRegistry::new();
-        let result = registry.execute("nonexistent", "call_1", serde_json::json!({})).await;
+        let result = registry
+            .execute("nonexistent", "call_1", serde_json::json!({}))
+            .await;
         assert!(result.is_error);
         assert!(result.content.contains("unknown tool"));
     }
@@ -535,8 +572,8 @@ mod tests {
 
     #[test]
     fn build_handoff_produces_correct_message() {
-        use swx_core::id::TaskId;
         use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
+        use swx_core::id::TaskId;
 
         let task_id = TaskId::new();
         let result = AgentRunResult {
@@ -640,7 +677,10 @@ mod tests {
     fn compress_list_files_under_threshold() {
         let result = ToolResult {
             tool_use_id: "t1".into(),
-            content: (0..50).map(|i| format!("file_{}.rs", i)).collect::<Vec<_>>().join("\n"),
+            content: (0..50)
+                .map(|i| format!("file_{}.rs", i))
+                .collect::<Vec<_>>()
+                .join("\n"),
             is_error: false,
         };
         let compressed = compress_tool_result("list_files", result);
@@ -651,11 +691,16 @@ mod tests {
     fn compress_list_files_over_threshold() {
         let result = ToolResult {
             tool_use_id: "t1".into(),
-            content: (0..150).map(|i| format!("file_{}.rs", i)).collect::<Vec<_>>().join("\n"),
+            content: (0..150)
+                .map(|i| format!("file_{}.rs", i))
+                .collect::<Vec<_>>()
+                .join("\n"),
             is_error: false,
         };
         let compressed = compress_tool_result("list_files", result);
-        assert!(compressed.content.contains("more files") || compressed.content.contains("total files"));
+        assert!(
+            compressed.content.contains("more files") || compressed.content.contains("total files")
+        );
         // Should keep first 50
         assert!(compressed.content.contains("file_0.rs"));
         assert!(compressed.content.contains("file_49.rs"));
@@ -664,14 +709,19 @@ mod tests {
 
     #[test]
     fn compress_search_files_over_threshold() {
-        let lines: Vec<String> = (0..40).map(|i| format!("src/file_{}.rs:10: match line {}", i, i)).collect();
+        let lines: Vec<String> = (0..40)
+            .map(|i| format!("src/file_{}.rs:10: match line {}", i, i))
+            .collect();
         let result = ToolResult {
             tool_use_id: "t1".into(),
             content: lines.join("\n"),
             is_error: false,
         };
         let compressed = compress_tool_result("search_files", result);
-        assert!(compressed.content.contains("more matches") || compressed.content.contains("total matches"));
+        assert!(
+            compressed.content.contains("more matches")
+                || compressed.content.contains("total matches")
+        );
     }
 
     #[test]
@@ -741,7 +791,9 @@ mod tests {
     #[test]
     fn compress_list_files_tree_summary() {
         // >500 entries should produce directory tree summary
-        let lines: Vec<String> = (0..600).map(|i| format!("src/dir{}/{}.rs", i % 10, i)).collect();
+        let lines: Vec<String> = (0..600)
+            .map(|i| format!("src/dir{}/{}.rs", i % 10, i))
+            .collect();
         let result = ToolResult {
             tool_use_id: "t1".into(),
             content: lines.join("\n"),

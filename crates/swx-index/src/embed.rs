@@ -28,7 +28,9 @@ pub trait EmbeddingProvider: Send + Sync {
     /// Default implementation delegates to `embed()`.
     async fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
         let vecs = self.embed(&[text.to_string()]).await?;
-        vecs.into_iter().next().ok_or_else(|| EmbedError::InvalidResponse("empty result".into()))
+        vecs.into_iter()
+            .next()
+            .ok_or_else(|| EmbedError::InvalidResponse("empty result".into()))
     }
 
     /// Dimensionality of the embedding vectors.
@@ -140,7 +142,8 @@ impl VoyageProvider {
                 tokio::time::sleep(delay).await;
             }
 
-            match self.client
+            match self
+                .client
                 .post(VOYAGE_API_URL)
                 .bearer_auth(&self.api_key)
                 .json(&body)
@@ -149,7 +152,9 @@ impl VoyageProvider {
             {
                 Ok(resp) => {
                     if resp.status().is_success() {
-                        let json: serde_json::Value = resp.json().await
+                        let json: serde_json::Value = resp
+                            .json()
+                            .await
                             .map_err(|e| EmbedError::InvalidResponse(e.to_string()))?;
 
                         return self.parse_response(&json, texts.len());
@@ -176,22 +181,27 @@ impl VoyageProvider {
         json: &serde_json::Value,
         expected_count: usize,
     ) -> Result<Vec<Vec<f32>>, EmbedError> {
-        let data = json.get("data")
+        let data = json
+            .get("data")
             .and_then(|d| d.as_array())
             .ok_or_else(|| EmbedError::InvalidResponse("missing 'data' array".to_string()))?;
 
         if data.len() != expected_count {
-            return Err(EmbedError::InvalidResponse(
-                format!("expected {expected_count} embeddings, got {}", data.len())
-            ));
+            return Err(EmbedError::InvalidResponse(format!(
+                "expected {expected_count} embeddings, got {}",
+                data.len()
+            )));
         }
 
         let mut result: Vec<(usize, Vec<f32>)> = Vec::with_capacity(expected_count);
         for item in data {
-            let index = item.get("index")
+            let index = item
+                .get("index")
                 .and_then(|i| i.as_u64())
-                .ok_or_else(|| EmbedError::InvalidResponse("missing 'index'".to_string()))? as usize;
-            let embedding = item.get("embedding")
+                .ok_or_else(|| EmbedError::InvalidResponse("missing 'index'".to_string()))?
+                as usize;
+            let embedding = item
+                .get("embedding")
                 .and_then(|e| e.as_array())
                 .ok_or_else(|| EmbedError::InvalidResponse("missing 'embedding'".to_string()))?
                 .iter()
@@ -225,7 +235,9 @@ impl EmbeddingProvider for VoyageProvider {
 
     async fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
         let vecs = self.embed_batch(&[text.to_string()], "query").await?;
-        vecs.into_iter().next().ok_or_else(|| EmbedError::InvalidResponse("empty result".into()))
+        vecs.into_iter()
+            .next()
+            .ok_or_else(|| EmbedError::InvalidResponse("empty result".into()))
     }
 
     fn dimensions(&self) -> usize {
@@ -266,10 +278,7 @@ impl OpenRouterEmbeddingProvider {
     }
 
     /// Embed a single batch (up to OPENROUTER_MAX_BATCH texts).
-    async fn embed_batch(
-        &self,
-        texts: &[String],
-    ) -> Result<Vec<Vec<f32>>, EmbedError> {
+    async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
         let body = serde_json::json!({
             "model": OPENROUTER_EMBED_MODEL,
             "input": texts,
@@ -283,7 +292,8 @@ impl OpenRouterEmbeddingProvider {
                 tokio::time::sleep(delay).await;
             }
 
-            match self.client
+            match self
+                .client
                 .post(OPENROUTER_EMBED_URL)
                 .bearer_auth(&self.api_key)
                 .json(&body)
@@ -292,7 +302,9 @@ impl OpenRouterEmbeddingProvider {
             {
                 Ok(resp) => {
                     if resp.status().is_success() {
-                        let json: serde_json::Value = resp.json().await
+                        let json: serde_json::Value = resp
+                            .json()
+                            .await
                             .map_err(|e| EmbedError::InvalidResponse(e.to_string()))?;
 
                         return self.parse_response(&json, texts.len());
@@ -319,22 +331,27 @@ impl OpenRouterEmbeddingProvider {
         json: &serde_json::Value,
         expected_count: usize,
     ) -> Result<Vec<Vec<f32>>, EmbedError> {
-        let data = json.get("data")
+        let data = json
+            .get("data")
             .and_then(|d| d.as_array())
             .ok_or_else(|| EmbedError::InvalidResponse("missing 'data' array".to_string()))?;
 
         if data.len() != expected_count {
-            return Err(EmbedError::InvalidResponse(
-                format!("expected {expected_count} embeddings, got {}", data.len())
-            ));
+            return Err(EmbedError::InvalidResponse(format!(
+                "expected {expected_count} embeddings, got {}",
+                data.len()
+            )));
         }
 
         let mut result: Vec<(usize, Vec<f32>)> = Vec::with_capacity(expected_count);
         for item in data {
-            let index = item.get("index")
+            let index = item
+                .get("index")
                 .and_then(|i| i.as_u64())
-                .ok_or_else(|| EmbedError::InvalidResponse("missing 'index'".to_string()))? as usize;
-            let embedding = item.get("embedding")
+                .ok_or_else(|| EmbedError::InvalidResponse("missing 'index'".to_string()))?
+                as usize;
+            let embedding = item
+                .get("embedding")
                 .and_then(|e| e.as_array())
                 .ok_or_else(|| EmbedError::InvalidResponse("missing 'embedding'".to_string()))?
                 .iter()
@@ -410,7 +427,10 @@ mod tests {
         let provider = MockProvider::new(128);
         let v1 = provider.embed(&["hello".to_string()]).await.unwrap();
         let v2 = provider.embed(&["world".to_string()]).await.unwrap();
-        assert_ne!(v1[0], v2[0], "different inputs should produce different vectors");
+        assert_ne!(
+            v1[0], v2[0],
+            "different inputs should produce different vectors"
+        );
     }
 
     #[tokio::test]
@@ -418,7 +438,10 @@ mod tests {
         let provider = MockProvider::new(128);
         let vectors = provider.embed(&["test".to_string()]).await.unwrap();
         let norm: f32 = vectors[0].iter().map(|x| x * x).sum::<f32>().sqrt();
-        assert!((norm - 1.0).abs() < 0.01, "vector should be unit length, got norm={norm}");
+        assert!(
+            (norm - 1.0).abs() < 0.01,
+            "vector should be unit length, got norm={norm}"
+        );
     }
 
     #[test]
@@ -431,7 +454,7 @@ mod tests {
     #[test]
     fn test_openrouter_provider_construction() {
         let provider = OpenRouterEmbeddingProvider::new("test-key".to_string());
-        assert_eq!(provider.dimensions(), 1024);
+        assert_eq!(provider.dimensions(), 2560);
         assert_eq!(provider.model_name(), "perplexity/pplx-embed-v1-4b");
     }
 }

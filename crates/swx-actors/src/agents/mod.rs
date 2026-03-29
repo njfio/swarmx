@@ -10,12 +10,12 @@ pub mod frontend;
 pub mod i18n;
 pub mod infra;
 pub mod integrator;
-pub mod migrate;
 pub mod merger;
+pub mod migrate;
 pub mod perf;
 pub mod planner;
-pub mod qa;
 pub mod prompts;
+pub mod qa;
 pub mod refactor;
 pub mod resolver;
 pub mod reviewer;
@@ -23,8 +23,8 @@ pub mod security;
 pub mod spec;
 pub mod tester;
 
-use swx_core::message::Message;
 use crate::tools::query_peer::PendingQueries;
+use swx_core::message::Message;
 
 /// Context for inter-agent query support. Passed to execution agents
 /// so they can use the `query_peer` tool to communicate with peers.

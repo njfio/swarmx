@@ -21,6 +21,12 @@ impl SubmitDeliverableTool {
     }
 }
 
+impl Default for SubmitDeliverableTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[async_trait]
 impl Tool for SubmitDeliverableTool {
     fn name(&self) -> &str {
@@ -69,19 +75,26 @@ mod tests {
     #[tokio::test]
     async fn submit_content_returns_it() {
         let tool = SubmitDeliverableTool::new();
-        let result = tool.execute(serde_json::json!({
-            "content": "## Acceptance Criteria\n1. MUST: The system must do X"
-        })).await;
+        let result = tool
+            .execute(serde_json::json!({
+                "content": "## Acceptance Criteria\n1. MUST: The system must do X"
+            }))
+            .await;
         assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "## Acceptance Criteria\n1. MUST: The system must do X");
+        assert_eq!(
+            result.unwrap(),
+            "## Acceptance Criteria\n1. MUST: The system must do X"
+        );
     }
 
     #[tokio::test]
     async fn empty_content_errors() {
         let tool = SubmitDeliverableTool::new();
-        let result = tool.execute(serde_json::json!({
-            "content": "   "
-        })).await;
+        let result = tool
+            .execute(serde_json::json!({
+                "content": "   "
+            }))
+            .await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("must not be empty"));
     }

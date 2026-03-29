@@ -170,7 +170,13 @@ mod tests {
         assert!(matches!(e2, StreamEvent::ToolCall { tool_name, .. } if tool_name == "write_file"));
 
         let e3 = rx.recv().await.unwrap();
-        assert!(matches!(e3, StreamEvent::RunComplete { total_iterations: 2, .. }));
+        assert!(matches!(
+            e3,
+            StreamEvent::RunComplete {
+                total_iterations: 2,
+                ..
+            }
+        ));
     }
 
     #[test]

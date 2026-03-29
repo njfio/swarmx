@@ -1,18 +1,18 @@
 pub mod chunk;
 pub mod embed;
-pub mod store;
 pub mod indexer;
 pub mod search;
+pub mod store;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub use swx_intel::Language;
 pub use chunk::CodeChunk;
-pub use embed::{EmbeddingProvider, EmbedError};
-pub use store::{VectorStore, StoredChunk, SearchHit}; // StoredChunk/SearchHit for advanced use
-pub use indexer::{IndexPipeline, IndexConfig, IndexStats};
+pub use embed::{EmbedError, EmbeddingProvider};
+pub use indexer::{IndexConfig, IndexPipeline, IndexStats};
 pub use search::{SearchEngine, SearchResult, SearchType};
+pub use store::{SearchHit, StoredChunk, VectorStore}; // StoredChunk/SearchHit for advanced use
+pub use swx_intel::Language;
 
 /// Result type for swx-index operations.
 pub type IndexResult<T> = Result<T, IndexError>;
@@ -96,7 +96,8 @@ mod facade_tests {
         std::fs::write(
             src_dir.path().join("lib.rs"),
             "fn compute() {\n    let x = 42;\n}\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         let embedder = Arc::new(embed::MockProvider::new(128));
         let config = indexer::IndexConfig {

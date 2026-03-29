@@ -21,23 +21,28 @@ pub struct AgentShowOutput {
 }
 
 pub async fn list(format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
     let resp = client.agent_list(Empty {}).await?.into_inner();
 
     let output = AgentListOutput {
-        agents: resp.agents.into_iter().map(|a| AgentEntry {
-            agent_id: a.agent_id,
-            pool: a.pool,
-        }).collect(),
+        agents: resp
+            .agents
+            .into_iter()
+            .map(|a| AgentEntry {
+                agent_id: a.agent_id,
+                pool: a.pool,
+            })
+            .collect(),
     };
 
     format.print(&output, |o| {
         if o.agents.is_empty() {
             println!("No agents registered.");
         } else {
-            println!("{:<20}  {}", "AGENT ID", "POOL");
+            println!("{:<20}  POOL", "AGENT ID");
             println!("{}", "-".repeat(40));
             for a in &o.agents {
                 println!("{:<20}  {}", a.agent_id, a.pool);
@@ -49,7 +54,8 @@ pub async fn list(format: OutputFormat) -> anyhow::Result<()> {
 }
 
 pub async fn show(agent_id: &str, format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
     let resp = client.agent_list(Empty {}).await?.into_inner();
@@ -57,9 +63,10 @@ pub async fn show(agent_id: &str, format: OutputFormat) -> anyhow::Result<()> {
     // Normalize agent_id: strip leading '@' for comparison
     let normalized = agent_id.trim_start_matches('@');
 
-    let found = resp.agents.into_iter().find(|a| {
-        a.agent_id.trim_start_matches('@') == normalized
-    });
+    let found = resp
+        .agents
+        .into_iter()
+        .find(|a| a.agent_id.trim_start_matches('@') == normalized);
 
     match found {
         Some(a) => {

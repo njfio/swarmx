@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::sandbox::Sandbox;
-use super::{Tool, path_is_ignored};
+use super::{path_is_ignored, Tool};
 
 pub struct ListFilesTool {
     sandbox: Arc<Sandbox>,
@@ -66,7 +66,8 @@ impl Tool for ListFilesTool {
             for entry in entries {
                 match entry {
                     Ok(path) => {
-                        if path.is_file() && !path_is_ignored(&path) {
+                        let ignore_path = path.strip_prefix(root).unwrap_or(path.as_path());
+                        if path.is_file() && !path_is_ignored(ignore_path) {
                             let rel = path
                                 .strip_prefix(root)
                                 .map(|p| p.to_string_lossy().into_owned())
@@ -96,7 +97,8 @@ impl Tool for ListFilesTool {
                 .map_err(|e| format!("error reading directory entry: {}", e))?
             {
                 let path = entry.path();
-                if path_is_ignored(&path) {
+                let ignore_path = path.strip_prefix(root).unwrap_or(path.as_path());
+                if path_is_ignored(ignore_path) {
                     continue;
                 }
                 let rel = path
@@ -137,14 +139,20 @@ mod tests {
         let sandbox = Arc::new(Sandbox::new(dir.path().to_path_buf()));
         let tool = ListFilesTool::new(sandbox);
 
-        let result = tool
-            .execute(serde_json::json!({ "path": "." }))
-            .await;
+        let result = tool.execute(serde_json::json!({ "path": "." })).await;
 
         assert!(result.is_ok(), "expected Ok, got: {:?}", result);
         let output = result.unwrap();
-        assert!(output.contains("a.txt"), "expected a.txt in output: {}", output);
-        assert!(output.contains("b.txt"), "expected b.txt in output: {}", output);
+        assert!(
+            output.contains("a.txt"),
+            "expected a.txt in output: {}",
+            output
+        );
+        assert!(
+            output.contains("b.txt"),
+            "expected b.txt in output: {}",
+            output
+        );
         assert!(output.contains("src"), "expected src in output: {}", output);
     }
 
@@ -166,8 +174,16 @@ mod tests {
 
         assert!(result.is_ok(), "expected Ok, got: {:?}", result);
         let output = result.unwrap();
-        assert!(output.contains(".rs"), "expected .rs files in output: {}", output);
-        assert!(!output.contains("a.txt"), "did not expect a.txt in output: {}", output);
+        assert!(
+            output.contains(".rs"),
+            "expected .rs files in output: {}",
+            output
+        );
+        assert!(
+            !output.contains("a.txt"),
+            "did not expect a.txt in output: {}",
+            output
+        );
     }
 
     #[tokio::test]
@@ -177,12 +193,36 @@ mod tests {
         let sandbox = Arc::new(Sandbox::new(dir.path().to_path_buf()));
         let tool = ListFilesTool::new(sandbox);
 
-        let result = tool
-            .execute(serde_json::json!({ "path": "." }))
-            .await;
+        let result = tool.execute(serde_json::json!({ "path": "." })).await;
 
         assert!(result.is_ok(), "expected Ok, got: {:?}", result);
         let output = result.unwrap();
-        assert!(output.trim().is_empty(), "expected empty output for empty dir, got: {}", output);
+        assert!(
+            output.trim().is_empty(),
+            "expected empty output for empty dir, got: {}",
+            output
+        );
+    }
+
+    #[tokio::test]
+    async fn list_directory_does_not_ignore_ancestor_named_like_build_dir() {
+        let base = tempdir().unwrap();
+        let repo = base.path().join("build").join("repo");
+        fs::create_dir_all(&repo).await.unwrap();
+        fs::write(repo.join("main.rs"), "fn main() {}\n")
+            .await
+            .unwrap();
+
+        let sandbox = Arc::new(Sandbox::new(repo.clone()));
+        let tool = ListFilesTool::new(sandbox);
+
+        let result = tool.execute(serde_json::json!({ "path": "." })).await;
+        assert!(result.is_ok(), "expected Ok, got: {:?}", result);
+        let output = result.unwrap();
+        assert!(
+            output.contains("main.rs"),
+            "expected main.rs in output even with build ancestor: {}",
+            output
+        );
     }
 }

@@ -174,8 +174,7 @@ impl LlmProvider for OpenRouterProvider {
                             call_type: "function".into(),
                             function: OaiFunction {
                                 name: c.name.clone(),
-                                arguments: serde_json::to_string(&c.input)
-                                    .unwrap_or_default(),
+                                arguments: serde_json::to_string(&c.input).unwrap_or_default(),
                             },
                         })
                         .collect();
@@ -227,7 +226,9 @@ impl LlmProvider for OpenRouterProvider {
                     parameters: t.input_schema.clone(),
                 },
                 cache_control: if i == tools.len() - 1 {
-                    Some(OaiCacheControl { control_type: "ephemeral".into() })
+                    Some(OaiCacheControl {
+                        control_type: "ephemeral".into(),
+                    })
                 } else {
                     None
                 },
@@ -270,19 +271,23 @@ impl LlmProvider for OpenRouterProvider {
                 anyhow::bail!("OpenRouter API error {}: {}", status, body);
             }
 
-            let body_bytes = resp.bytes().await.map_err(|e| {
-                anyhow::anyhow!("Failed to read OpenRouter response body: {}", e)
-            })?;
+            let body_bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to read OpenRouter response body: {}", e))?;
             let body_text = String::from_utf8_lossy(&body_bytes);
-            let parsed: OpenRouterResponse = serde_json::from_str(&body_text)
-                .map_err(|e| {
-                    let preview = if body_text.len() > 500 {
-                        format!("{}...(truncated)", &body_text[..500])
-                    } else {
-                        body_text.to_string()
-                    };
-                    anyhow::anyhow!("Failed to parse OpenRouter response: {}. Body: {}", e, preview)
-                })?;
+            let parsed: OpenRouterResponse = serde_json::from_str(&body_text).map_err(|e| {
+                let preview = if body_text.len() > 500 {
+                    format!("{}...(truncated)", &body_text[..500])
+                } else {
+                    body_text.to_string()
+                };
+                anyhow::anyhow!(
+                    "Failed to parse OpenRouter response: {}. Body: {}",
+                    e,
+                    preview
+                )
+            })?;
 
             if let Some(choices) = parsed.choices {
                 if let Some(first_choice) = choices.into_iter().next() {
@@ -319,7 +324,10 @@ impl LlmProvider for OpenRouterProvider {
         });
         let input_tokens = usage.prompt_tokens;
         if let Some(created) = usage.cache_creation_input_tokens {
-            debug!(cache_creation_tokens = created, "prompt cache: new cache entry created");
+            debug!(
+                cache_creation_tokens = created,
+                "prompt cache: new cache entry created"
+            );
         }
         if let Some(read) = usage.cache_read_input_tokens {
             debug!(cache_read_tokens = read, "prompt cache: cache hit");
@@ -392,7 +400,9 @@ mod tests {
                 description: "Write a file".into(),
                 parameters: serde_json::json!({}),
             },
-            cache_control: Some(OaiCacheControl { control_type: "ephemeral".into() }),
+            cache_control: Some(OaiCacheControl {
+                control_type: "ephemeral".into(),
+            }),
         };
         let json = serde_json::to_value(&tool).unwrap();
         assert_eq!(json["cache_control"]["type"], "ephemeral");

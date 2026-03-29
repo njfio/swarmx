@@ -200,10 +200,13 @@ impl ResponseCache {
             }
         }
 
-        entries.insert(key, CacheEntry {
-            events,
-            created_at: Instant::now(),
-        });
+        entries.insert(
+            key,
+            CacheEntry {
+                events,
+                created_at: Instant::now(),
+            },
+        );
 
         // Update LRU
         order.retain(|k| *k != key);
@@ -378,9 +381,7 @@ mod tests {
         let tools: Vec<ToolDefinition> = vec![];
         let config = ModelConfig::default();
 
-        let error_events = vec![
-            ChatEvent::Error("API error".into()),
-        ];
+        let error_events = vec![ChatEvent::Error("API error".into())];
 
         cache.put(&msgs, &tools, &config, error_events).await;
         assert!(cache.get(&msgs, &tools, &config).await.is_none());

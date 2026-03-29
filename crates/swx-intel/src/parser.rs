@@ -64,14 +64,9 @@ impl Parser {
         // Do not pass old_tree: without providing InputEdit information,
         // incremental parsing can yield byte ranges that exceed the new
         // source length. Always do a full fresh parse.
-        let tree = ts_parser
-            .parse(source, None)
-            .ok_or_else(|| {
-                IntelError::ParseFailed(format!(
-                    "tree-sitter returned None for {}",
-                    path.display()
-                ))
-            })?;
+        let tree = ts_parser.parse(source, None).ok_or_else(|| {
+            IntelError::ParseFailed(format!("tree-sitter returned None for {}", path.display()))
+        })?;
 
         let parsed = ParsedFile {
             tree,

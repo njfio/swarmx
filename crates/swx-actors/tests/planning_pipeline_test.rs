@@ -5,12 +5,10 @@
 //! 2. Planning disabled skips pipeline and routes directly
 //! 3. Gate 1 failure escalates to ArbiterHold
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use swx_actors::actor::Actor;
 use swx_actors::conductor::Conductor;
-use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
@@ -20,21 +18,20 @@ use swx_core::message::{Handoff, Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
+use swx_store::StoreProxy;
 use tokio::sync::{broadcast, mpsc};
 
-fn test_store() -> SharedStore {
-    Arc::new(std::sync::Mutex::new(
-        swx_store::db::Store::open_in_memory().unwrap(),
-    ))
+fn test_store() -> StoreProxy {
+    StoreProxy::new_in_memory().unwrap()
 }
 
-fn mock_gateway() -> Arc<LlmGateway> {
+fn mock_gateway() -> std::sync::Arc<LlmGateway> {
     let mut gw = LlmGateway::new("mock".into(), None);
-    let mock = Arc::new(
+    let mock = std::sync::Arc::new(
         MockProvider::new(vec![MockResponse::text("backend")]).with_cycling(true),
     );
     gw.add_provider("mock", mock);
-    Arc::new(gw)
+    std::sync::Arc::new(gw)
 }
 
 /// Valid spec output that passes Gate 1.
@@ -200,14 +197,12 @@ async fn full_planning_pipeline_flow() {
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     let tmp_repo = tempfile::tempdir().unwrap();
-    std::process::Command::new("git").args(["init"]).current_dir(tmp_repo.path()).output().unwrap();
-    let mut conductor = Conductor::new(
-        conductor_rx,
-        event_tx,
-        store.clone(),
-        gateway,
-        config,
-    );
+    std::process::Command::new("git")
+        .args(["init"])
+        .current_dir(tmp_repo.path())
+        .output()
+        .unwrap();
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
     conductor.set_project_root(tmp_repo.path().to_path_buf());
 
     // Register planning agents with their fixed responses
@@ -246,10 +241,7 @@ async fn full_planning_pipeline_flow() {
     let _ = task.transition(TaskState::Assigned);
     let _ = task.transition(TaskState::InProgress);
     let task_id = task.id;
-    {
-        let s = store.lock().unwrap();
-        s.insert_task(&task).unwrap();
-    }
+    store.insert_task(&task).await.unwrap();
 
     // Forward outbox -> conductor inbox
     let conductor_tx_clone = conductor_tx.clone();
@@ -336,14 +328,12 @@ async fn planning_disabled_skips_pipeline() {
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     let tmp_repo = tempfile::tempdir().unwrap();
-    std::process::Command::new("git").args(["init"]).current_dir(tmp_repo.path()).output().unwrap();
-    let mut conductor = Conductor::new(
-        conductor_rx,
-        event_tx,
-        store.clone(),
-        gateway,
-        config,
-    );
+    std::process::Command::new("git")
+        .args(["init"])
+        .current_dir(tmp_repo.path())
+        .output()
+        .unwrap();
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
     conductor.set_project_root(tmp_repo.path().to_path_buf());
 
     // Register all agents (planning + execution)
@@ -382,10 +372,7 @@ async fn planning_disabled_skips_pipeline() {
     let _ = task.transition(TaskState::Assigned);
     let _ = task.transition(TaskState::InProgress);
     let task_id = task.id;
-    {
-        let s = store.lock().unwrap();
-        s.insert_task(&task).unwrap();
-    }
+    store.insert_task(&task).await.unwrap();
 
     // Forward outbox -> conductor inbox
     let conductor_tx_clone = conductor_tx.clone();
@@ -440,8 +427,14 @@ async fn planning_disabled_skips_pipeline() {
         }
     }
 
-    assert!(backend_handoff, "expected Backend handoff on event bus (direct routing)");
-    assert!(!spec_handoff, "did NOT expect Spec handoff when planning is disabled");
+    assert!(
+        backend_handoff,
+        "expected Backend handoff on event bus (direct routing)"
+    );
+    assert!(
+        !spec_handoff,
+        "did NOT expect Spec handoff when planning is disabled"
+    );
 
     drop(conductor_tx);
     let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
@@ -467,14 +460,12 @@ async fn sub_tasks_skip_planning_pipeline() {
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     let tmp_repo = tempfile::tempdir().unwrap();
-    std::process::Command::new("git").args(["init"]).current_dir(tmp_repo.path()).output().unwrap();
-    let mut conductor = Conductor::new(
-        conductor_rx,
-        event_tx,
-        store.clone(),
-        gateway,
-        config,
-    );
+    std::process::Command::new("git")
+        .args(["init"])
+        .current_dir(tmp_repo.path())
+        .output()
+        .unwrap();
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
     conductor.set_project_root(tmp_repo.path().to_path_buf());
 
     // Register all agents (planning + execution)
@@ -511,10 +502,7 @@ async fn sub_tasks_skip_planning_pipeline() {
         ProjectId::new(),
     );
     let parent_id = parent_task.id;
-    {
-        let s = store.lock().unwrap();
-        s.insert_task(&parent_task).unwrap();
-    }
+    store.insert_task(&parent_task).await.unwrap();
 
     // Insert a sub-task with parent_id set (simulating what the Planner creates)
     let mut sub_task = Task::new(
@@ -526,10 +514,7 @@ async fn sub_tasks_skip_planning_pipeline() {
     let _ = sub_task.transition(TaskState::Assigned);
     let _ = sub_task.transition(TaskState::InProgress);
     let sub_task_id = sub_task.id;
-    {
-        let s = store.lock().unwrap();
-        s.insert_task(&sub_task).unwrap();
-    }
+    store.insert_task(&sub_task).await.unwrap();
 
     // Forward outbox -> conductor inbox
     let conductor_tx_clone = conductor_tx.clone();
@@ -588,10 +573,22 @@ async fn sub_tasks_skip_planning_pipeline() {
         }
     }
 
-    assert!(backend_handoff, "expected Backend handoff — sub-task should route to execution agent");
-    assert!(!spec_handoff, "sub-task must NOT enter planning pipeline (Spec)");
-    assert!(!architect_handoff, "sub-task must NOT enter planning pipeline (Architect)");
-    assert!(!planner_handoff, "sub-task must NOT enter planning pipeline (Planner)");
+    assert!(
+        backend_handoff,
+        "expected Backend handoff — sub-task should route to execution agent"
+    );
+    assert!(
+        !spec_handoff,
+        "sub-task must NOT enter planning pipeline (Spec)"
+    );
+    assert!(
+        !architect_handoff,
+        "sub-task must NOT enter planning pipeline (Architect)"
+    );
+    assert!(
+        !planner_handoff,
+        "sub-task must NOT enter planning pipeline (Planner)"
+    );
 
     drop(conductor_tx);
     let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
@@ -615,14 +612,12 @@ async fn gate1_failure_escalates() {
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     let tmp_repo = tempfile::tempdir().unwrap();
-    std::process::Command::new("git").args(["init"]).current_dir(tmp_repo.path()).output().unwrap();
-    let mut conductor = Conductor::new(
-        conductor_rx,
-        event_tx,
-        store.clone(),
-        gateway,
-        config,
-    );
+    std::process::Command::new("git")
+        .args(["init"])
+        .current_dir(tmp_repo.path())
+        .output()
+        .unwrap();
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
     conductor.set_project_root(tmp_repo.path().to_path_buf());
 
     // Register planning agents — Spec returns invalid output
@@ -661,10 +656,7 @@ async fn gate1_failure_escalates() {
     let _ = task.transition(TaskState::Assigned);
     let _ = task.transition(TaskState::InProgress);
     let task_id = task.id;
-    {
-        let s = store.lock().unwrap();
-        s.insert_task(&task).unwrap();
-    }
+    store.insert_task(&task).await.unwrap();
 
     // Forward outbox -> conductor inbox
     let conductor_tx_clone = conductor_tx.clone();
@@ -695,14 +687,12 @@ async fn gate1_failure_escalates() {
     let mut reached_hold = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
-        let s = store.lock().unwrap();
-        if let Ok(t) = s.get_task(&task_id) {
+        if let Ok(t) = store.get_task(&task_id).await {
             if matches!(t.state, TaskState::ArbiterHold { .. }) {
                 reached_hold = true;
                 break;
             }
         }
-        drop(s);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 

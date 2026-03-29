@@ -20,10 +20,9 @@ use crate::db::{Store, StoreError, StoreResult};
 use crate::episodes::EpisodeRow;
 use crate::events::Event;
 use crate::evolutions::EvolutionRow;
-use crate::library::{
-    LibraryAdoptionRow, LibraryEntryRow, LibraryPrincipleRow, LibraryStats,
-};
+use crate::library::{LibraryAdoptionRow, LibraryEntryRow, LibraryPrincipleRow, LibraryStats};
 use crate::projects::ProjectRecord;
+use crate::skill_invocations::SkillStatRow;
 use crate::tasks::AgentMetrics;
 use crate::tree_nodes::TreeNodeRow;
 
@@ -385,7 +384,7 @@ enum StoreOp {
         reply: oneshot::Sender<StoreResult<()>>,
     },
     GetSkillStats {
-        reply: oneshot::Sender<StoreResult<Vec<(String, u64, u64, Option<String>)>>>,
+        reply: oneshot::Sender<StoreResult<Vec<SkillStatRow>>>,
     },
 }
 
@@ -434,9 +433,7 @@ impl StoreProxy {
                     state_filter,
                     reply,
                 } => {
-                    let _ = reply.send(
-                        store.list_tasks(project.as_ref(), state_filter.as_deref()),
-                    );
+                    let _ = reply.send(store.list_tasks(project.as_ref(), state_filter.as_deref()));
                 }
                 StoreOp::GetAgentMetrics { agent_id, reply } => {
                     let _ = reply.send(store.get_agent_metrics(&agent_id));
@@ -486,9 +483,7 @@ impl StoreProxy {
                     limit,
                     reply,
                 } => {
-                    let _ = reply.send(
-                        store.get_recent_status_events(task_id.as_deref(), limit),
-                    );
+                    let _ = reply.send(store.get_recent_status_events(task_id.as_deref(), limit));
                 }
 
                 // -- gate results --
@@ -701,9 +696,11 @@ impl StoreProxy {
                     adoption_count,
                     reply,
                 } => {
-                    let _ = reply.send(
-                        store.update_library_entry_scores(&id, evidence_score, adoption_count),
-                    );
+                    let _ = reply.send(store.update_library_entry_scores(
+                        &id,
+                        evidence_score,
+                        adoption_count,
+                    ));
                 }
                 StoreOp::UpdateLibraryEntryContextTags {
                     id,
@@ -717,9 +714,7 @@ impl StoreProxy {
                     status,
                     reply,
                 } => {
-                    let _ = reply.send(
-                        store.unadopted_entries_for_project(&project_id, &status),
-                    );
+                    let _ = reply.send(store.unadopted_entries_for_project(&project_id, &status));
                 }
                 StoreOp::FindUnpromotedEvolutions { reply } => {
                     let _ = reply.send(store.find_unpromoted_evolutions());
@@ -821,7 +816,13 @@ impl StoreProxy {
     ) -> StoreResult<Vec<Task>> {
         let project = project.copied();
         let state_filter = state_filter.map(|s| s.to_string());
-        proxy_async!(self, ListTasks { project, state_filter })
+        proxy_async!(
+            self,
+            ListTasks {
+                project,
+                state_filter
+            }
+        )
     }
 
     pub async fn get_agent_metrics(&self, agent_id: &AgentId) -> StoreResult<AgentMetrics> {
@@ -829,10 +830,7 @@ impl StoreProxy {
         proxy_async!(self, GetAgentMetrics { agent_id })
     }
 
-    pub async fn get_agent_message_activity(
-        &self,
-        agent_name: &str,
-    ) -> StoreResult<(u64, u64)> {
+    pub async fn get_agent_message_activity(&self, agent_name: &str) -> StoreResult<(u64, u64)> {
         let agent_name = agent_name.to_string();
         proxy_async!(self, GetAgentMessageActivity { agent_name })
     }
@@ -866,7 +864,15 @@ impl StoreProxy {
         let task_id = task_id.copied();
         let agent_id = agent_id.cloned();
         let data = data.clone();
-        proxy_async!(self, AppendEvent { kind, task_id, agent_id, data })
+        proxy_async!(
+            self,
+            AppendEvent {
+                kind,
+                task_id,
+                agent_id,
+                data
+            }
+        )
     }
 
     pub async fn get_events_for_task(
@@ -936,7 +942,14 @@ impl StoreProxy {
     ) -> StoreResult<Vec<EpisodeRow>> {
         let agent_id = agent_id.to_string();
         let project_id = project_id.to_string();
-        proxy_async!(self, RecentEpisodes { agent_id, project_id, limit })
+        proxy_async!(
+            self,
+            RecentEpisodes {
+                agent_id,
+                project_id,
+                limit
+            }
+        )
     }
 
     pub async fn unconsolidated_episodes(&self) -> StoreResult<Vec<EpisodeRow>> {
@@ -952,6 +965,7 @@ impl StoreProxy {
         proxy_async!(self, CountEpisodes {})
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn browse_episodes(
         &self,
         agent_id: Option<&str>,
@@ -967,7 +981,18 @@ impl StoreProxy {
         let outcome_filter = outcome_filter.map(|s| s.to_string());
         let after = after.map(|s| s.to_string());
         let before = before.map(|s| s.to_string());
-        proxy_async!(self, BrowseEpisodes { agent_id, project_id, outcome_filter, after, before, limit, offset })
+        proxy_async!(
+            self,
+            BrowseEpisodes {
+                agent_id,
+                project_id,
+                outcome_filter,
+                after,
+                before,
+                limit,
+                offset
+            }
+        )
     }
 
     pub async fn archive_old_episodes(&self, cutoff_date: &str) -> StoreResult<usize> {
@@ -997,7 +1022,15 @@ impl StoreProxy {
         let id = id.to_string();
         let status = status.to_string();
         let applied_at = applied_at.map(|s| s.to_string());
-        proxy_async!(self, UpdateEvolutionStatus { id, status, post_score, applied_at })
+        proxy_async!(
+            self,
+            UpdateEvolutionStatus {
+                id,
+                status,
+                post_score,
+                applied_at
+            }
+        )
     }
 
     pub async fn recent_evolutions(
@@ -1055,24 +1088,25 @@ impl StoreProxy {
         let status = status.to_string();
         let summary = summary.map(|s| s.to_string());
         let completed_at = completed_at.map(|s| s.to_string());
-        proxy_async!(self, UpdateTreeNodeResult { id, status, score, summary, completed_at })
+        proxy_async!(
+            self,
+            UpdateTreeNodeResult {
+                id,
+                status,
+                score,
+                summary,
+                completed_at
+            }
+        )
     }
 
-    pub async fn prune_tree_losers(
-        &self,
-        tree_id: &str,
-        winner_id: &str,
-    ) -> StoreResult<usize> {
+    pub async fn prune_tree_losers(&self, tree_id: &str, winner_id: &str) -> StoreResult<usize> {
         let tree_id = tree_id.to_string();
         let winner_id = winner_id.to_string();
         proxy_async!(self, PruneTreeLosers { tree_id, winner_id })
     }
 
-    pub async fn count_nodes_at_depth(
-        &self,
-        tree_id: &str,
-        depth: u32,
-    ) -> StoreResult<usize> {
+    pub async fn count_nodes_at_depth(&self, tree_id: &str, depth: u32) -> StoreResult<usize> {
         let tree_id = tree_id.to_string();
         proxy_async!(self, CountNodesAtDepth { tree_id, depth })
     }
@@ -1093,10 +1127,7 @@ impl StoreProxy {
         proxy_async!(self, GetProject { id })
     }
 
-    pub async fn get_project_by_path(
-        &self,
-        root_path: &str,
-    ) -> StoreResult<Option<ProjectRecord>> {
+    pub async fn get_project_by_path(&self, root_path: &str) -> StoreResult<Option<ProjectRecord>> {
         let root_path = root_path.to_string();
         proxy_async!(self, GetProjectByPath { root_path })
     }
@@ -1115,7 +1146,13 @@ impl StoreProxy {
     ) -> StoreResult<Option<ArtifactRow>> {
         let task_id = task_id.to_string();
         let artifact_type = artifact_type.to_string();
-        proxy_async!(self, GetArtifact { task_id, artifact_type })
+        proxy_async!(
+            self,
+            GetArtifact {
+                task_id,
+                artifact_type
+            }
+        )
     }
 
     pub async fn get_artifacts_for_task(&self, task_id: &str) -> StoreResult<Vec<ArtifactRow>> {
@@ -1130,10 +1167,7 @@ impl StoreProxy {
         proxy_async!(self, InsertLibraryEntry { row })
     }
 
-    pub async fn get_library_entry(
-        &self,
-        id: &str,
-    ) -> StoreResult<Option<LibraryEntryRow>> {
+    pub async fn get_library_entry(&self, id: &str) -> StoreResult<Option<LibraryEntryRow>> {
         let id = id.to_string();
         proxy_async!(self, GetLibraryEntry { id })
     }
@@ -1163,7 +1197,14 @@ impl StoreProxy {
         let id = id.to_string();
         let status = status.to_string();
         let promoted_at = promoted_at.map(|s| s.to_string());
-        proxy_async!(self, UpdateLibraryEntryStatus { id, status, promoted_at })
+        proxy_async!(
+            self,
+            UpdateLibraryEntryStatus {
+                id,
+                status,
+                promoted_at
+            }
+        )
     }
 
     pub async fn update_library_entry_scores(
@@ -1173,7 +1214,14 @@ impl StoreProxy {
         adoption_count: i64,
     ) -> StoreResult<()> {
         let id = id.to_string();
-        proxy_async!(self, UpdateLibraryEntryScores { id, evidence_score, adoption_count })
+        proxy_async!(
+            self,
+            UpdateLibraryEntryScores {
+                id,
+                evidence_score,
+                adoption_count
+            }
+        )
     }
 
     pub async fn update_library_entry_context_tags(
@@ -1230,10 +1278,7 @@ impl StoreProxy {
         proxy_async!(self, ListAdoptionsForProject { project_id })
     }
 
-    pub async fn count_adoptions_for_entry(
-        &self,
-        library_entry_id: &str,
-    ) -> StoreResult<i64> {
+    pub async fn count_adoptions_for_entry(&self, library_entry_id: &str) -> StoreResult<i64> {
         let library_entry_id = library_entry_id.to_string();
         proxy_async!(self, CountAdoptionsForEntry { library_entry_id })
     }
@@ -1245,15 +1290,18 @@ impl StoreProxy {
     ) -> StoreResult<()> {
         let old_entry_id = old_entry_id.to_string();
         let new_entry_id = new_entry_id.to_string();
-        proxy_async!(self, RepointAdoptions { old_entry_id, new_entry_id })
+        proxy_async!(
+            self,
+            RepointAdoptions {
+                old_entry_id,
+                new_entry_id
+            }
+        )
     }
 
     // -- library principles --------------------------------------------------
 
-    pub async fn insert_library_principle(
-        &self,
-        row: &LibraryPrincipleRow,
-    ) -> StoreResult<()> {
+    pub async fn insert_library_principle(&self, row: &LibraryPrincipleRow) -> StoreResult<()> {
         let row = row.clone();
         proxy_async!(self, InsertLibraryPrinciple { row })
     }
@@ -1276,10 +1324,7 @@ impl StoreProxy {
         proxy_async!(self, UpdatePrincipleStatus { id, status })
     }
 
-    pub async fn list_all_principles(
-        &self,
-        limit: usize,
-    ) -> StoreResult<Vec<LibraryPrincipleRow>> {
+    pub async fn list_all_principles(&self, limit: usize) -> StoreResult<Vec<LibraryPrincipleRow>> {
         proxy_async!(self, ListAllPrinciples { limit })
     }
 
@@ -1291,18 +1336,12 @@ impl StoreProxy {
 
     // -- skill invocations ---------------------------------------------------
 
-    pub async fn record_skill_invocation(
-        &self,
-        skill_id: &str,
-        success: bool,
-    ) -> StoreResult<()> {
+    pub async fn record_skill_invocation(&self, skill_id: &str, success: bool) -> StoreResult<()> {
         let skill_id = skill_id.to_string();
         proxy_async!(self, RecordSkillInvocation { skill_id, success })
     }
 
-    pub async fn get_skill_stats(
-        &self,
-    ) -> StoreResult<Vec<(String, u64, u64, Option<String>)>> {
+    pub async fn get_skill_stats(&self) -> StoreResult<Vec<(String, u64, u64, Option<String>)>> {
         proxy_async!(self, GetSkillStats {})
     }
 }
@@ -1332,7 +1371,13 @@ impl StoreProxy {
     ) -> StoreResult<Vec<Task>> {
         let project = project.copied();
         let state_filter = state_filter.map(|s| s.to_string());
-        proxy_blocking!(self, ListTasks { project, state_filter })
+        proxy_blocking!(
+            self,
+            ListTasks {
+                project,
+                state_filter
+            }
+        )
     }
 
     pub fn blocking_get_agent_metrics(&self, agent_id: &AgentId) -> StoreResult<AgentMetrics> {
@@ -1340,10 +1385,7 @@ impl StoreProxy {
         proxy_blocking!(self, GetAgentMetrics { agent_id })
     }
 
-    pub fn blocking_get_agent_message_activity(
-        &self,
-        agent_name: &str,
-    ) -> StoreResult<(u64, u64)> {
+    pub fn blocking_get_agent_message_activity(&self, agent_name: &str) -> StoreResult<(u64, u64)> {
         let agent_name = agent_name.to_string();
         proxy_blocking!(self, GetAgentMessageActivity { agent_name })
     }
@@ -1357,10 +1399,7 @@ impl StoreProxy {
         proxy_blocking!(self, InsertMessage { msg })
     }
 
-    pub fn blocking_get_messages_for_task(
-        &self,
-        task_id: &TaskId,
-    ) -> StoreResult<Vec<Message>> {
+    pub fn blocking_get_messages_for_task(&self, task_id: &TaskId) -> StoreResult<Vec<Message>> {
         let task_id = *task_id;
         proxy_blocking!(self, GetMessagesForTask { task_id })
     }
@@ -1405,7 +1444,14 @@ impl StoreProxy {
     ) -> StoreResult<Vec<EpisodeRow>> {
         let agent_id = agent_id.to_string();
         let project_id = project_id.to_string();
-        proxy_blocking!(self, RecentEpisodes { agent_id, project_id, limit })
+        proxy_blocking!(
+            self,
+            RecentEpisodes {
+                agent_id,
+                project_id,
+                limit
+            }
+        )
     }
 
     pub fn blocking_unconsolidated_episodes(&self) -> StoreResult<Vec<EpisodeRow>> {
@@ -1440,10 +1486,7 @@ impl StoreProxy {
         proxy_blocking!(self, ListEvolutionsByStatus { status, limit })
     }
 
-    pub fn blocking_list_all_evolutions(
-        &self,
-        limit: usize,
-    ) -> StoreResult<Vec<EvolutionRow>> {
+    pub fn blocking_list_all_evolutions(&self, limit: usize) -> StoreResult<Vec<EvolutionRow>> {
         proxy_blocking!(self, ListAllEvolutions { limit })
     }
 
@@ -1458,7 +1501,15 @@ impl StoreProxy {
         let task_id = task_id.copied();
         let agent_id = agent_id.cloned();
         let data = data.clone();
-        proxy_blocking!(self, AppendEvent { kind, task_id, agent_id, data })
+        proxy_blocking!(
+            self,
+            AppendEvent {
+                kind,
+                task_id,
+                agent_id,
+                data
+            }
+        )
     }
 
     pub fn blocking_insert_event_message(&self, msg: &Message) -> StoreResult<i64> {
@@ -1502,24 +1553,25 @@ impl StoreProxy {
         let status = status.to_string();
         let summary = summary.map(|s| s.to_string());
         let completed_at = completed_at.map(|s| s.to_string());
-        proxy_blocking!(self, UpdateTreeNodeResult { id, status, score, summary, completed_at })
+        proxy_blocking!(
+            self,
+            UpdateTreeNodeResult {
+                id,
+                status,
+                score,
+                summary,
+                completed_at
+            }
+        )
     }
 
-    pub fn blocking_prune_tree_losers(
-        &self,
-        tree_id: &str,
-        winner_id: &str,
-    ) -> StoreResult<usize> {
+    pub fn blocking_prune_tree_losers(&self, tree_id: &str, winner_id: &str) -> StoreResult<usize> {
         let tree_id = tree_id.to_string();
         let winner_id = winner_id.to_string();
         proxy_blocking!(self, PruneTreeLosers { tree_id, winner_id })
     }
 
-    pub fn blocking_count_nodes_at_depth(
-        &self,
-        tree_id: &str,
-        depth: u32,
-    ) -> StoreResult<usize> {
+    pub fn blocking_count_nodes_at_depth(&self, tree_id: &str, depth: u32) -> StoreResult<usize> {
         let tree_id = tree_id.to_string();
         proxy_blocking!(self, CountNodesAtDepth { tree_id, depth })
     }
@@ -1533,10 +1585,7 @@ impl StoreProxy {
         proxy_blocking!(self, ListProjects {})
     }
 
-    pub fn blocking_get_project(
-        &self,
-        id: &ProjectId,
-    ) -> StoreResult<Option<ProjectRecord>> {
+    pub fn blocking_get_project(&self, id: &ProjectId) -> StoreResult<Option<ProjectRecord>> {
         let id = *id;
         proxy_blocking!(self, GetProject { id })
     }
@@ -1561,13 +1610,16 @@ impl StoreProxy {
     ) -> StoreResult<Option<ArtifactRow>> {
         let task_id = task_id.to_string();
         let artifact_type = artifact_type.to_string();
-        proxy_blocking!(self, GetArtifact { task_id, artifact_type })
+        proxy_blocking!(
+            self,
+            GetArtifact {
+                task_id,
+                artifact_type
+            }
+        )
     }
 
-    pub fn blocking_get_artifacts_for_task(
-        &self,
-        task_id: &str,
-    ) -> StoreResult<Vec<ArtifactRow>> {
+    pub fn blocking_get_artifacts_for_task(&self, task_id: &str) -> StoreResult<Vec<ArtifactRow>> {
         let task_id = task_id.to_string();
         proxy_blocking!(self, GetArtifactsForTask { task_id })
     }
@@ -1581,9 +1633,7 @@ impl StoreProxy {
         proxy_blocking!(self, RecordSkillInvocation { skill_id, success })
     }
 
-    pub fn blocking_get_skill_stats(
-        &self,
-    ) -> StoreResult<Vec<(String, u64, u64, Option<String>)>> {
+    pub fn blocking_get_skill_stats(&self) -> StoreResult<Vec<SkillStatRow>> {
         proxy_blocking!(self, GetSkillStats {})
     }
 
@@ -1592,10 +1642,7 @@ impl StoreProxy {
         proxy_blocking!(self, InsertLibraryEntry { row })
     }
 
-    pub fn blocking_get_library_entry(
-        &self,
-        id: &str,
-    ) -> StoreResult<Option<LibraryEntryRow>> {
+    pub fn blocking_get_library_entry(&self, id: &str) -> StoreResult<Option<LibraryEntryRow>> {
         let id = id.to_string();
         proxy_blocking!(self, GetLibraryEntry { id })
     }
@@ -1623,10 +1670,7 @@ impl StoreProxy {
         proxy_blocking!(self, MarkEvolutionProjectSpecific { id })
     }
 
-    pub fn blocking_insert_library_adoption(
-        &self,
-        row: &LibraryAdoptionRow,
-    ) -> StoreResult<()> {
+    pub fn blocking_insert_library_adoption(&self, row: &LibraryAdoptionRow) -> StoreResult<()> {
         let row = row.clone();
         proxy_blocking!(self, InsertLibraryAdoption { row })
     }
@@ -1639,10 +1683,7 @@ impl StoreProxy {
         proxy_blocking!(self, ListAdoptionsForProject { project_id })
     }
 
-    pub fn blocking_count_adoptions_for_entry(
-        &self,
-        library_entry_id: &str,
-    ) -> StoreResult<i64> {
+    pub fn blocking_count_adoptions_for_entry(&self, library_entry_id: &str) -> StoreResult<i64> {
         let library_entry_id = library_entry_id.to_string();
         proxy_blocking!(self, CountAdoptionsForEntry { library_entry_id })
     }
@@ -1654,13 +1695,16 @@ impl StoreProxy {
     ) -> StoreResult<()> {
         let old_entry_id = old_entry_id.to_string();
         let new_entry_id = new_entry_id.to_string();
-        proxy_blocking!(self, RepointAdoptions { old_entry_id, new_entry_id })
+        proxy_blocking!(
+            self,
+            RepointAdoptions {
+                old_entry_id,
+                new_entry_id
+            }
+        )
     }
 
-    pub fn blocking_insert_library_principle(
-        &self,
-        row: &LibraryPrincipleRow,
-    ) -> StoreResult<()> {
+    pub fn blocking_insert_library_principle(&self, row: &LibraryPrincipleRow) -> StoreResult<()> {
         let row = row.clone();
         proxy_blocking!(self, InsertLibraryPrinciple { row })
     }
@@ -1677,11 +1721,7 @@ impl StoreProxy {
         proxy_blocking!(self, ListActivePrinciples {})
     }
 
-    pub fn blocking_update_principle_status(
-        &self,
-        id: &str,
-        status: &str,
-    ) -> StoreResult<()> {
+    pub fn blocking_update_principle_status(&self, id: &str, status: &str) -> StoreResult<()> {
         let id = id.to_string();
         let status = status.to_string();
         proxy_blocking!(self, UpdatePrincipleStatus { id, status })
@@ -1704,9 +1744,18 @@ impl StoreProxy {
         let id = id.to_string();
         let status = status.to_string();
         let applied_at = applied_at.map(|s| s.to_string());
-        proxy_blocking!(self, UpdateEvolutionStatus { id, status, post_score, applied_at })
+        proxy_blocking!(
+            self,
+            UpdateEvolutionStatus {
+                id,
+                status,
+                post_score,
+                applied_at
+            }
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn blocking_browse_episodes(
         &self,
         agent_id: Option<&str>,
@@ -1722,7 +1771,18 @@ impl StoreProxy {
         let outcome_filter = outcome_filter.map(|s| s.to_string());
         let after = after.map(|s| s.to_string());
         let before = before.map(|s| s.to_string());
-        proxy_blocking!(self, BrowseEpisodes { agent_id, project_id, outcome_filter, after, before, limit, offset })
+        proxy_blocking!(
+            self,
+            BrowseEpisodes {
+                agent_id,
+                project_id,
+                outcome_filter,
+                after,
+                before,
+                limit,
+                offset
+            }
+        )
     }
 
     pub fn blocking_archive_old_episodes(&self, cutoff_date: &str) -> StoreResult<usize> {
@@ -1764,7 +1824,14 @@ impl StoreProxy {
         let id = id.to_string();
         let status = status.to_string();
         let promoted_at = promoted_at.map(|s| s.to_string());
-        proxy_blocking!(self, UpdateLibraryEntryStatus { id, status, promoted_at })
+        proxy_blocking!(
+            self,
+            UpdateLibraryEntryStatus {
+                id,
+                status,
+                promoted_at
+            }
+        )
     }
 
     pub fn blocking_update_library_entry_scores(
@@ -1774,7 +1841,14 @@ impl StoreProxy {
         adoption_count: i64,
     ) -> StoreResult<()> {
         let id = id.to_string();
-        proxy_blocking!(self, UpdateLibraryEntryScores { id, evidence_score, adoption_count })
+        proxy_blocking!(
+            self,
+            UpdateLibraryEntryScores {
+                id,
+                evidence_score,
+                adoption_count
+            }
+        )
     }
 
     pub fn blocking_update_library_entry_context_tags(

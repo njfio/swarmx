@@ -75,6 +75,9 @@ mod tests {
         assert_eq!(canonical_language(Language::Tsx), Language::TypeScript);
         assert_eq!(canonical_language(Language::Rust), Language::Rust);
         assert_eq!(canonical_language(Language::Python), Language::Python);
-        assert_eq!(canonical_language(Language::TypeScript), Language::TypeScript);
+        assert_eq!(
+            canonical_language(Language::TypeScript),
+            Language::TypeScript
+        );
     }
 }

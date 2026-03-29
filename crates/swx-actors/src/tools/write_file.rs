@@ -36,16 +36,9 @@ fn extract_definition_names(content: &str) -> Vec<String> {
                 if let Some(name) = trimmed
                     .strip_prefix(prefix)
                     .and_then(|rest| rest.split_whitespace().next())
-                    .map(|n| {
-                        n.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_')
-                    })
+                    .map(|n| n.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_'))
                 {
-                    if name.len() > 1
-                        && name
-                            .chars()
-                            .next()
-                            .map_or(false, |c| c.is_uppercase())
-                    {
+                    if name.len() > 1 && name.chars().next().is_some_and(|c| c.is_uppercase()) {
                         names.push(name.to_string());
                     }
                 }
@@ -77,29 +70,17 @@ fn extract_definition_names(content: &str) -> Vec<String> {
                 rest.split(|c: char| !c.is_alphanumeric() && c != '_')
                     .next()
             }) {
-                if name.len() > 1
-                    && name
-                        .chars()
-                        .next()
-                        .map_or(false, |c| c.is_uppercase())
-                {
+                if name.len() > 1 && name.chars().next().is_some_and(|c| c.is_uppercase()) {
                     names.push(name.to_string());
                 }
             }
         }
         // Go
-        if trimmed.starts_with("type ") {
-            let rest = &trimmed["type ".len()..];
+        if let Some(rest) = trimmed.strip_prefix("type ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             if parts.len() >= 2 && (parts[1] == "struct" || parts[1] == "interface") {
-                let name = parts[0]
-                    .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
-                if name.len() > 1
-                    && name
-                        .chars()
-                        .next()
-                        .map_or(false, |c| c.is_uppercase())
-                {
+                let name = parts[0].trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+                if name.len() > 1 && name.chars().next().is_some_and(|c| c.is_uppercase()) {
                     names.push(name.to_string());
                 }
             }
@@ -122,10 +103,7 @@ fn check_duplicate_definitions(
         if warnings.len() >= 5 {
             break;
         }
-        let pattern = format!(
-            r"\b(interface|type|enum|class|struct|trait)\s+{}\b",
-            name
-        );
+        let pattern = format!(r"\b(interface|type|enum|class|struct|trait)\s+{}\b", name);
         let result = Command::new("timeout")
             .args([
                 "2",
@@ -163,9 +141,7 @@ fn check_duplicate_definitions(
                         }
                     }
                     // Make path relative to sandbox root for cleaner output
-                    let display_path = found_path
-                        .strip_prefix(sandbox_root)
-                        .unwrap_or(found_path);
+                    let display_path = found_path.strip_prefix(sandbox_root).unwrap_or(found_path);
                     warnings.push(format!(
                         "WARNING: '{}' is already defined in {}. Import it instead of redefining.",
                         name,
@@ -221,7 +197,9 @@ impl Tool for WriteFileTool {
             .map_err(|e| e.to_string())?;
 
         // Check ownership enforcement (if configured) before the basic write check.
-        self.sandbox.check_write(path_str).map_err(|e| e.to_string())?;
+        self.sandbox
+            .check_write(path_str)
+            .map_err(|e| e.to_string())?;
 
         if let Some(parent) = resolved.parent() {
             tokio::fs::create_dir_all(parent)
@@ -276,7 +254,9 @@ mod tests {
             .await;
 
         assert!(result.is_ok(), "expected Ok, got: {:?}", result);
-        let on_disk = fs::read_to_string(dir.path().join("hello.txt")).await.unwrap();
+        let on_disk = fs::read_to_string(dir.path().join("hello.txt"))
+            .await
+            .unwrap();
         assert_eq!(on_disk, "Hello, world!");
     }
 
@@ -309,7 +289,9 @@ mod tests {
             .await;
 
         assert!(result.is_ok(), "expected Ok, got: {:?}", result);
-        let on_disk = fs::read_to_string(dir.path().join("src/lib.rs")).await.unwrap();
+        let on_disk = fs::read_to_string(dir.path().join("src/lib.rs"))
+            .await
+            .unwrap();
         assert_eq!(on_disk, "// lib");
     }
 

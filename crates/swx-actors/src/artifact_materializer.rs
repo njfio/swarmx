@@ -1,5 +1,5 @@
-use std::path::{Path, PathBuf};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use tracing::info;
 
 const ARTIFACT_FILES: &[(&str, &str)] = &[
@@ -58,7 +58,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut artifacts = HashMap::new();
         artifacts.insert("spec".to_string(), "# Spec\nContent here".to_string());
-        artifacts.insert("architecture".to_string(), "# Arch\nDesign here".to_string());
+        artifacts.insert(
+            "architecture".to_string(),
+            "# Arch\nDesign here".to_string(),
+        );
 
         let written = materialize_artifacts(dir.path(), &artifacts).unwrap();
         assert_eq!(written.len(), 2);
@@ -97,7 +100,8 @@ mod tests {
 
     #[test]
     fn extract_section_works() {
-        let content = "## Approach\nDo X\n\n## Contracts\ninterface Foo { bar: string }\n\n## Risks\nNone";
+        let content =
+            "## Approach\nDo X\n\n## Contracts\ninterface Foo { bar: string }\n\n## Risks\nNone";
         let contracts = extract_section(content, "Contracts").unwrap();
         assert!(contracts.contains("interface Foo"));
         assert!(!contracts.contains("Risks"));

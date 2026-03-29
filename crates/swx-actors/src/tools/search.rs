@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use regex::Regex;
 
 use super::sandbox::Sandbox;
-use super::{Tool, path_is_ignored};
+use super::{path_is_ignored, Tool};
 
 pub struct SearchFilesTool {
     sandbox: Arc<Sandbox>,
@@ -88,7 +88,10 @@ impl Tool for SearchFilesTool {
             for entry in entries {
                 match entry {
                     Ok(path) => {
-                        if path.is_file() && !path_is_ignored(&path) {
+                        let ignore_path = path
+                            .strip_prefix(self.sandbox.root())
+                            .unwrap_or(path.as_path());
+                        if path.is_file() && !path_is_ignored(ignore_path) {
                             // Canonicalize for deduplication
                             let canonical = path.canonicalize().unwrap_or(path.clone());
                             if seen.insert(canonical.clone()) {
@@ -143,9 +146,12 @@ mod tests {
     async fn regex_match() {
         let dir = tempdir().unwrap();
 
-        fs::write(dir.path().join("file.rs"), "fn main() {\n    println!(\"hello\");\n}\n")
-            .await
-            .unwrap();
+        fs::write(
+            dir.path().join("file.rs"),
+            "fn main() {\n    println!(\"hello\");\n}\n",
+        )
+        .await
+        .unwrap();
 
         let sandbox = Arc::new(Sandbox::new(dir.path().to_path_buf()));
         let tool = SearchFilesTool::new(sandbox);
@@ -156,8 +162,16 @@ mod tests {
 
         assert!(result.is_ok(), "expected Ok, got: {:?}", result);
         let output = result.unwrap();
-        assert!(output.contains("file.rs"), "expected file.rs in output: {}", output);
-        assert!(output.contains("fn main"), "expected 'fn main' in output: {}", output);
+        assert!(
+            output.contains("file.rs"),
+            "expected file.rs in output: {}",
+            output
+        );
+        assert!(
+            output.contains("fn main"),
+            "expected 'fn main' in output: {}",
+            output
+        );
     }
 
     #[tokio::test]
@@ -204,7 +218,40 @@ mod tests {
 
         assert!(result.is_ok(), "expected Ok, got: {:?}", result);
         let output = result.unwrap();
-        assert!(output.contains("file.rs"), "expected file.rs in output: {}", output);
-        assert!(!output.contains("file.txt"), "did not expect file.txt in output: {}", output);
+        assert!(
+            output.contains("file.rs"),
+            "expected file.rs in output: {}",
+            output
+        );
+        assert!(
+            !output.contains("file.txt"),
+            "did not expect file.txt in output: {}",
+            output
+        );
+    }
+
+    #[tokio::test]
+    async fn search_does_not_ignore_ancestor_named_like_build_dir() {
+        let base = tempdir().unwrap();
+        let repo = base.path().join("build").join("repo");
+        fs::create_dir_all(&repo).await.unwrap();
+        fs::write(repo.join("main.rs"), "fn main() { println!(\"ok\"); }\n")
+            .await
+            .unwrap();
+
+        let sandbox = Arc::new(Sandbox::new(repo.clone()));
+        let tool = SearchFilesTool::new(sandbox);
+
+        let result = tool
+            .execute(serde_json::json!({ "pattern": "println!" }))
+            .await;
+
+        assert!(result.is_ok(), "expected Ok, got: {:?}", result);
+        let output = result.unwrap();
+        assert!(
+            output.contains("main.rs:1"),
+            "expected main.rs hit even with build ancestor: {}",
+            output
+        );
     }
 }

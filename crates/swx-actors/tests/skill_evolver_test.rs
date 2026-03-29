@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use swx_actors::actor::Actor;
+use swx_actors::evolve::SkillEvolver;
 use swx_core::agent::AgentId;
 use swx_core::config::EvolutionConfig;
 use swx_core::id::TaskId;
@@ -7,21 +9,17 @@ use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
 use swx_memory::EpisodicStore;
-use swx_store::db::Store;
-use swx_actors::actor::Actor;
-use swx_actors::evolve::SkillEvolver;
+use swx_store::StoreProxy;
 
-type SharedStore = Arc<std::sync::Mutex<Store>>;
+type SharedStore = StoreProxy;
 
 fn test_store() -> SharedStore {
-    Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
+    StoreProxy::new_in_memory().unwrap()
 }
 
 fn mock_gateway_with_response(response: &str) -> Arc<LlmGateway> {
     let mut gw = LlmGateway::new("mock".into(), None);
-    let mock = Arc::new(
-        MockProvider::new(vec![MockResponse::text(response)]).with_cycling(true),
-    );
+    let mock = Arc::new(MockProvider::new(vec![MockResponse::text(response)]).with_cycling(true));
     gw.add_provider("mock", mock);
     Arc::new(gw)
 }
@@ -46,14 +44,7 @@ async fn skill_evolver_returns_zero_when_no_failures() {
     let skills_dir = tempfile::tempdir().unwrap();
     let config = EvolutionConfig::default();
 
-    let mut evolver = SkillEvolver::new(
-        gateway,
-        store,
-        skills_dir.path(),
-        None,
-        config,
-    )
-    .unwrap();
+    let mut evolver = SkillEvolver::new(gateway, store, skills_dir.path(), None, config).unwrap();
 
     let task_id = TaskId::new();
     let msgs = evolver.handle(make_evolve_request(task_id)).await.unwrap();
@@ -78,14 +69,7 @@ async fn skill_evolver_ignores_non_evolve_messages() {
     let skills_dir = tempfile::tempdir().unwrap();
     let config = EvolutionConfig::default();
 
-    let mut evolver = SkillEvolver::new(
-        gateway,
-        store,
-        skills_dir.path(),
-        None,
-        config,
-    )
-    .unwrap();
+    let mut evolver = SkillEvolver::new(gateway, store, skills_dir.path(), None, config).unwrap();
 
     let msg = Message::new(
         AgentId::Conductor,
@@ -163,14 +147,8 @@ async fn skill_evolver_proposes_evolution_for_failing_skill() {
         ..EvolutionConfig::default()
     };
 
-    let mut evolver = SkillEvolver::new(
-        gateway,
-        store.clone(),
-        skills_dir.path(),
-        None,
-        config,
-    )
-    .unwrap();
+    let mut evolver =
+        SkillEvolver::new(gateway, store.clone(), skills_dir.path(), None, config).unwrap();
 
     let task_id = TaskId::new();
     let msgs = evolver.handle(make_evolve_request(task_id)).await.unwrap();
@@ -188,13 +166,11 @@ async fn skill_evolver_proposes_evolution_for_failing_skill() {
     }
 
     // Verify evolution was stored
-    let s = store.lock().unwrap();
-    assert_eq!(s.count_evolutions().unwrap(), 1);
-    let evos = s.recent_evolutions("code-verify", 10).unwrap();
+    assert_eq!(store.count_evolutions().await.unwrap(), 1);
+    let evos = store.recent_evolutions("code-verify", 10).await.unwrap();
     assert_eq!(evos.len(), 1);
     assert_eq!(evos[0].status, "applied");
     assert_eq!(evos[0].target, "code-verify");
-    drop(s);
 
     // Verify SKILL.md was modified
     let updated = std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
@@ -238,7 +214,8 @@ async fn skill_evolver_stores_proposed_when_auto_apply_disabled() {
     std::fs::write(
         skill_dir.join("SKILL.md"),
         "---\nname: my-skill\ndescription: test\nowner: any\n---\n\n# Body\nOld text",
-    ).unwrap();
+    )
+    .unwrap();
 
     let llm_response = r#"{
         "analysis": "test",
@@ -258,14 +235,8 @@ async fn skill_evolver_stores_proposed_when_auto_apply_disabled() {
         ..EvolutionConfig::default()
     };
 
-    let mut evolver = SkillEvolver::new(
-        gateway,
-        store.clone(),
-        skills_dir.path(),
-        None,
-        config,
-    )
-    .unwrap();
+    let mut evolver =
+        SkillEvolver::new(gateway, store.clone(), skills_dir.path(), None, config).unwrap();
 
     let task_id = TaskId::new();
     let msgs = evolver.handle(make_evolve_request(task_id)).await.unwrap();
@@ -282,10 +253,8 @@ async fn skill_evolver_stores_proposed_when_auto_apply_disabled() {
     }
 
     // Verify status is "proposed", not "applied"
-    let s = store.lock().unwrap();
-    let evos = s.recent_evolutions("my-skill", 10).unwrap();
+    let evos = store.recent_evolutions("my-skill", 10).await.unwrap();
     assert_eq!(evos[0].status, "proposed");
-    drop(s);
 
     // Verify SKILL.md was NOT modified
     let content = std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();

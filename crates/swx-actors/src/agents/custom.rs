@@ -10,9 +10,9 @@ use tracing::{info, warn};
 use crate::actor::Actor;
 use crate::agents::QueryContext;
 use crate::streaming::StreamFanOut;
-use crate::tools::{build_execution_tools, build_execution_tools_with_queries, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
+use crate::tools::{build_execution_tools, build_execution_tools_with_queries, build_handoff};
 
 /// Configuration parsed from a `.swx/agents/{name}.md` file.
 #[derive(Debug, Clone)]
@@ -278,7 +278,7 @@ pub fn load_custom_agents(dir: &Path) -> Vec<CustomAgentConfig> {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().map_or(false, |ext| ext == "md") {
+        if path.extension().is_some_and(|ext| ext == "md") {
             if let Some(config) = load_custom_agent_config(&path) {
                 info!(
                     name = %config.name,
@@ -316,7 +316,10 @@ You are a shader specialist. You write GLSL/WGSL shaders for game projects."#;
         let (pairs, body) = parse_frontmatter(content).unwrap();
         assert_eq!(pairs.len(), 6);
         assert_eq!(pairs[0], ("name".into(), "shader-author".into()));
-        assert_eq!(pairs[1], ("description".into(), "Writes GLSL/WGSL shaders".into()));
+        assert_eq!(
+            pairs[1],
+            ("description".into(), "Writes GLSL/WGSL shaders".into())
+        );
         assert_eq!(pairs[2], ("pool".into(), "execution".into()));
         assert!(body.contains("shader specialist"));
     }
@@ -368,10 +371,16 @@ Follow these rules:
 
         let config = load_custom_agent_config(&file_path).unwrap();
         assert_eq!(config.name, "shader-author");
-        assert_eq!(config.description, "Writes GLSL/WGSL shaders for game projects");
+        assert_eq!(
+            config.description,
+            "Writes GLSL/WGSL shaders for game projects"
+        );
         assert_eq!(config.pool, AgentPool::Execution);
         assert_eq!(config.tools.len(), 5);
-        assert_eq!(config.model, Some("anthropic/claude-sonnet-4-6".to_string()));
+        assert_eq!(
+            config.model,
+            Some("anthropic/claude-sonnet-4-6".to_string())
+        );
         assert_eq!(config.max_iterations, Some(30));
         assert!(config.system_prompt.contains("shader specialist"));
         assert!(config.system_prompt.contains("mobile GPUs"));

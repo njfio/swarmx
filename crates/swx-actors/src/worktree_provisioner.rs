@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use swx_core::id::{TaskId, WorktreeId};
 use swx_sandbox::pool::{PoolError, WorktreePool};
-use tracing::{info, warn, error};
+use tracing::{error, info, warn};
 
 /// Per-task worktree provisioning per PRD §10.
 ///
@@ -99,15 +99,19 @@ impl WorktreeProvisioner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swx_git::ops;
     use std::fs;
+    use swx_git::ops;
 
     async fn temp_repo() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         ops::git(&path, &["init"]).await.unwrap();
-        ops::git(&path, &["config", "user.email", "t@t.com"]).await.unwrap();
-        ops::git(&path, &["config", "user.name", "T"]).await.unwrap();
+        ops::git(&path, &["config", "user.email", "t@t.com"])
+            .await
+            .unwrap();
+        ops::git(&path, &["config", "user.name", "T"])
+            .await
+            .unwrap();
         fs::write(path.join("f.txt"), "x").unwrap();
         ops::git(&path, &["add", "."]).await.unwrap();
         ops::git(&path, &["commit", "-m", "init"]).await.unwrap();

@@ -27,7 +27,9 @@ fn main() {
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(0);
 
-        if content_length == 0 { continue; }
+        if content_length == 0 {
+            continue;
+        }
 
         let mut body = vec![0u8; content_length];
         reader.read_exact(&mut body).unwrap();
@@ -37,12 +39,20 @@ fn main() {
         let id = msg.get("id");
 
         let response = match method {
-            "initialize" => serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"capabilities":{"definitionProvider":true,"referencesProvider":true,"renameProvider":true}}}),
+            "initialize" => {
+                serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"capabilities":{"definitionProvider":true,"referencesProvider":true,"renameProvider":true}}})
+            }
             "shutdown" => serde_json::json!({"jsonrpc":"2.0","id":id,"result":null}),
-            "textDocument/definition" => serde_json::json!({"jsonrpc":"2.0","id":id,"result":[{"uri":"file:///tmp/mock_target.rs","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}}}]}),
+            "textDocument/definition" => {
+                serde_json::json!({"jsonrpc":"2.0","id":id,"result":[{"uri":"file:///tmp/mock_target.rs","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}}}]})
+            }
             "textDocument/references" => serde_json::json!({"jsonrpc":"2.0","id":id,"result":[]}),
-            "textDocument/rename" => serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"changes":{}}}),
-            "exit" => { return; }
+            "textDocument/rename" => {
+                serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"changes":{}}})
+            }
+            "exit" => {
+                return;
+            }
             _ => {
                 if id.is_some() {
                     serde_json::json!({"jsonrpc":"2.0","id":id,"result":null})

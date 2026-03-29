@@ -37,12 +37,18 @@ mod tests {
 
     #[test]
     fn reviewer_is_readonly() {
-        assert_eq!(SandboxProfile::for_agent(&AgentId::Reviewer), SandboxProfile::ReadOnly);
+        assert_eq!(
+            SandboxProfile::for_agent(&AgentId::Reviewer),
+            SandboxProfile::ReadOnly
+        );
     }
 
     #[test]
     fn backend_is_standard() {
-        assert_eq!(SandboxProfile::for_agent(&AgentId::Backend), SandboxProfile::Standard);
+        assert_eq!(
+            SandboxProfile::for_agent(&AgentId::Backend),
+            SandboxProfile::Standard
+        );
     }
 
     #[test]

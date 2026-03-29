@@ -20,7 +20,9 @@ pub enum SandboxErrorKind {
 impl fmt::Display for SandboxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
-            SandboxErrorKind::PathEscapesRoot => write!(f, "path escapes sandbox root: {}", self.path),
+            SandboxErrorKind::PathEscapesRoot => {
+                write!(f, "path escapes sandbox root: {}", self.path)
+            }
             SandboxErrorKind::NotWritable => write!(f, "sandbox is read-only: {}", self.path),
             SandboxErrorKind::NotReadable => write!(f, "path is not readable: {}", self.path),
             SandboxErrorKind::OwnershipViolation => write!(f, "{}", self.path),
@@ -41,11 +43,21 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, writable: true, agent_id: None, ownership: None }
+        Self {
+            root,
+            writable: true,
+            agent_id: None,
+            ownership: None,
+        }
     }
 
     pub fn read_only(root: PathBuf) -> Self {
-        Self { root, writable: false, agent_id: None, ownership: None }
+        Self {
+            root,
+            writable: false,
+            agent_id: None,
+            ownership: None,
+        }
     }
 
     /// Create a sandbox with file ownership enforcement.
@@ -157,8 +169,8 @@ impl Sandbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
     use std::fs;
+    use tempfile::tempdir;
 
     #[test]
     fn resolve_valid_relative_path() {
@@ -228,13 +240,11 @@ mod tests {
     fn ownership_allows_owned_file() {
         let dir = tempdir().unwrap();
         let ownership = OwnershipMap::from_toml(
-            "[ownership]\n\"src/components/**\" = \"frontend\"\n\"src/api/**\" = \"backend\"\n"
-        ).unwrap();
-        let sandbox = Sandbox::with_ownership(
-            dir.path().to_path_buf(),
-            "frontend".into(),
-            ownership,
-        );
+            "[ownership]\n\"src/components/**\" = \"frontend\"\n\"src/api/**\" = \"backend\"\n",
+        )
+        .unwrap();
+        let sandbox =
+            Sandbox::with_ownership(dir.path().to_path_buf(), "frontend".into(), ownership);
         assert!(sandbox.check_write("src/components/Button.tsx").is_ok());
     }
 
@@ -242,13 +252,11 @@ mod tests {
     fn ownership_blocks_unowned_file() {
         let dir = tempdir().unwrap();
         let ownership = OwnershipMap::from_toml(
-            "[ownership]\n\"src/components/**\" = \"frontend\"\n\"src/api/**\" = \"backend\"\n"
-        ).unwrap();
-        let sandbox = Sandbox::with_ownership(
-            dir.path().to_path_buf(),
-            "backend".into(),
-            ownership,
-        );
+            "[ownership]\n\"src/components/**\" = \"frontend\"\n\"src/api/**\" = \"backend\"\n",
+        )
+        .unwrap();
+        let sandbox =
+            Sandbox::with_ownership(dir.path().to_path_buf(), "backend".into(), ownership);
         let result = sandbox.check_write("src/components/Button.tsx");
         assert!(result.is_err());
         let err = result.unwrap_err();

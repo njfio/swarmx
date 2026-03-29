@@ -1,19 +1,19 @@
 use std::sync::Arc;
 
+use swx_actors::actor::Actor;
+use swx_actors::evolve::ConsolidationAgent;
 use swx_core::agent::AgentId;
 use swx_core::config::EvolutionConfig;
 use swx_core::id::TaskId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_index::embed::MockProvider;
 use swx_memory::{EpisodicMemory, EpisodicStore, MemoryStore, Outcome};
-use swx_store::db::Store;
-use swx_actors::actor::Actor;
-use swx_actors::evolve::ConsolidationAgent;
+use swx_store::StoreProxy;
 
-type SharedStore = Arc<std::sync::Mutex<Store>>;
+type SharedStore = StoreProxy;
 
 fn test_store() -> SharedStore {
-    Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
+    StoreProxy::new_in_memory().unwrap()
 }
 
 /// Keep tempdir handles alive for the duration of each test.
@@ -72,8 +72,7 @@ async fn consolidation_agent_returns_zero_when_no_episodes() {
     let export_dir = tempfile::tempdir().unwrap();
     let config = EvolutionConfig::default();
 
-    let mut agent =
-        ConsolidationAgent::new(memory, config, export_dir.path().to_path_buf());
+    let mut agent = ConsolidationAgent::new(memory, config, export_dir.path().to_path_buf());
 
     let task_id = TaskId::new();
     let msgs = agent.handle(consolidate_request(task_id)).await.unwrap();
@@ -100,8 +99,7 @@ async fn consolidation_agent_ignores_non_consolidate_messages() {
     let export_dir = tempfile::tempdir().unwrap();
     let config = EvolutionConfig::default();
 
-    let mut agent =
-        ConsolidationAgent::new(memory, config, export_dir.path().to_path_buf());
+    let mut agent = ConsolidationAgent::new(memory, config, export_dir.path().to_path_buf());
 
     let msg = Message::new(
         AgentId::Conductor,
@@ -133,8 +131,7 @@ async fn consolidation_agent_runs_full_cycle() {
     let export_dir = tempfile::tempdir().unwrap();
     let config = EvolutionConfig::default();
 
-    let mut agent =
-        ConsolidationAgent::new(memory, config, export_dir.path().to_path_buf());
+    let mut agent = ConsolidationAgent::new(memory, config, export_dir.path().to_path_buf());
 
     let task_id = TaskId::new();
     let msgs = agent.handle(consolidate_request(task_id)).await.unwrap();
@@ -146,7 +143,10 @@ async fn consolidation_agent_runs_full_cycle() {
         episodes_archived,
     } = &msgs[0].payload
     {
-        assert!(*patterns_created > 0, "should create at least one pattern from 3 episodes");
+        assert!(
+            *patterns_created > 0,
+            "should create at least one pattern from 3 episodes"
+        );
         // merged and archived may be 0 — we only assert patterns were created
         let _ = (patterns_merged, episodes_archived);
     } else {
@@ -163,10 +163,7 @@ async fn consolidation_agent_archives_old_episodes() {
     // We need 2+ so that run_consolidation creates a pattern cluster, and then
     // archive_old_episodes catches any remaining unconsolidated old episodes.
     for i in 0..2 {
-        let mut old_ep = make_episode(
-            &format!("ep-old-{i}"),
-            Some("always validate inputs"),
-        );
+        let mut old_ep = make_episode(&format!("ep-old-{i}"), Some("always validate inputs"));
         old_ep.created_at = chrono::Utc::now() - chrono::Duration::days(60);
         episodic.record(&old_ep).await.unwrap();
     }
@@ -178,8 +175,7 @@ async fn consolidation_agent_archives_old_episodes() {
         ..EvolutionConfig::default()
     };
 
-    let mut agent =
-        ConsolidationAgent::new(memory, config, export_dir.path().to_path_buf());
+    let mut agent = ConsolidationAgent::new(memory, config, export_dir.path().to_path_buf());
 
     let task_id = TaskId::new();
     let msgs = agent.handle(consolidate_request(task_id)).await.unwrap();

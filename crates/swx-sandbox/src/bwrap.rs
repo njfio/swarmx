@@ -45,10 +45,7 @@ pub struct SandboxedOutput {
 /// - `--bind <worktree> <worktree>` — writable only in agent's worktree
 /// - `--tmpfs /tmp` — isolated temp
 /// - `--die-with-parent` — auto-kill on agent crash
-pub fn build_bwrap_args(
-    profile: &SandboxProfile,
-    worktree: &Path,
-) -> Vec<String> {
+pub fn build_bwrap_args(profile: &SandboxProfile, worktree: &Path) -> Vec<String> {
     let mut args = Vec::new();
 
     // Die with parent process
@@ -105,9 +102,7 @@ pub fn build_bwrap_args(
 
 /// Check if bwrap is available on the system.
 pub fn bwrap_available(config: &BwrapConfig) -> bool {
-    let bwrap = config.bwrap_path
-        .as_deref()
-        .unwrap_or(Path::new("bwrap"));
+    let bwrap = config.bwrap_path.as_deref().unwrap_or(Path::new("bwrap"));
 
     std::process::Command::new(bwrap)
         .arg("--version")
@@ -138,9 +133,7 @@ pub async fn run_sandboxed(
         return run_bare(cmd, worktree, config.timeout).await;
     }
 
-    let bwrap_path = config.bwrap_path
-        .as_deref()
-        .unwrap_or(Path::new("bwrap"));
+    let bwrap_path = config.bwrap_path.as_deref().unwrap_or(Path::new("bwrap"));
 
     let bwrap_args = build_bwrap_args(profile, worktree);
 
@@ -232,9 +225,12 @@ mod tests {
         assert!(args.contains(&"--tmpfs".to_string()));
 
         // Worktree should be writable (--bind)
-        let bind_idx = args.iter().position(|a| a == "--bind"
-            && args.get(args.iter().position(|a| a == "--bind").unwrap() + 1)
-                .map_or(false, |v| v == "/tmp/test-worktree"));
+        let bind_idx = args.iter().position(|a| {
+            a == "--bind"
+                && args
+                    .get(args.iter().position(|a| a == "--bind").unwrap() + 1)
+                    .map_or(false, |v| v == "/tmp/test-worktree")
+        });
         assert!(bind_idx.is_some());
     }
 
@@ -257,7 +253,10 @@ mod tests {
                 }
             }
         }
-        assert!(found_ro_bind, "worktree should be --ro-bind for ReadOnly profile");
+        assert!(
+            found_ro_bind,
+            "worktree should be --ro-bind for ReadOnly profile"
+        );
     }
 
     #[test]
@@ -299,14 +298,9 @@ mod tests {
             fallback_allowed: true,
         };
         let dir = tempfile::tempdir().unwrap();
-        let result = run_sandboxed(
-            "echo hello",
-            dir.path(),
-            &SandboxProfile::Standard,
-            &config,
-        )
-        .await
-        .unwrap();
+        let result = run_sandboxed("echo hello", dir.path(), &SandboxProfile::Standard, &config)
+            .await
+            .unwrap();
 
         assert_eq!(result.exit_code, 0);
         assert!(result.stdout.contains("hello"));
@@ -322,13 +316,8 @@ mod tests {
             fallback_allowed: true,
         };
         let dir = tempfile::tempdir().unwrap();
-        let result: anyhow::Result<SandboxedOutput> = run_sandboxed(
-            "sleep 30",
-            dir.path(),
-            &SandboxProfile::Standard,
-            &config,
-        )
-        .await;
+        let result: anyhow::Result<SandboxedOutput> =
+            run_sandboxed("sleep 30", dir.path(), &SandboxProfile::Standard, &config).await;
 
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("timed out"));
@@ -363,14 +352,9 @@ mod tests {
             fallback_allowed: true,
         };
         let dir = tempfile::tempdir().unwrap();
-        let result = run_sandboxed(
-            "exit 42",
-            dir.path(),
-            &SandboxProfile::Standard,
-            &config,
-        )
-        .await
-        .unwrap();
+        let result = run_sandboxed("exit 42", dir.path(), &SandboxProfile::Standard, &config)
+            .await
+            .unwrap();
 
         assert_eq!(result.exit_code, 42);
     }

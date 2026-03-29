@@ -123,9 +123,7 @@ mod tests {
 
     #[tokio::test]
     async fn mock_provider_text_response() {
-        let provider = MockProvider::new(vec![
-            MockResponse::text("Hello, I'll implement that."),
-        ]);
+        let provider = MockProvider::new(vec![MockResponse::text("Hello, I'll implement that.")]);
 
         let stream = provider
             .chat(&[], &[], &ModelConfig::default())
@@ -143,18 +141,25 @@ mod tests {
 
     #[tokio::test]
     async fn mock_provider_tool_call() {
-        let provider = MockProvider::new(vec![
-            MockResponse::text("Let me write that file.")
-                .with_tool_call("write_file", serde_json::json!({
+        let provider = MockProvider::new(vec![MockResponse::text("Let me write that file.")
+            .with_tool_call(
+                "write_file",
+                serde_json::json!({
                     "path": "src/main.rs",
                     "content": "fn main() {}"
-                })),
-        ]);
+                }),
+            )]);
 
-        let stream = provider.chat(&[], &[], &ModelConfig::default()).await.unwrap();
+        let stream = provider
+            .chat(&[], &[], &ModelConfig::default())
+            .await
+            .unwrap();
         let events: Vec<ChatEvent> = stream.collect().await;
 
-        let tool_events: Vec<_> = events.iter().filter(|e| matches!(e, ChatEvent::ToolUse(_))).collect();
+        let tool_events: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, ChatEvent::ToolUse(_)))
+            .collect();
         assert_eq!(tool_events.len(), 1);
     }
 
@@ -167,17 +172,22 @@ mod tests {
 
     #[tokio::test]
     async fn mock_provider_cycling() {
-        let provider = MockProvider::new(vec![
-            MockResponse::text("response one"),
-        ]).with_cycling(true);
+        let provider =
+            MockProvider::new(vec![MockResponse::text("response one")]).with_cycling(true);
 
         // First call
-        let stream = provider.chat(&[], &[], &ModelConfig::default()).await.unwrap();
+        let stream = provider
+            .chat(&[], &[], &ModelConfig::default())
+            .await
+            .unwrap();
         let events: Vec<ChatEvent> = stream.collect().await;
         assert_eq!(events.len(), 2);
 
         // Second call should succeed (recycled)
-        let stream = provider.chat(&[], &[], &ModelConfig::default()).await.unwrap();
+        let stream = provider
+            .chat(&[], &[], &ModelConfig::default())
+            .await
+            .unwrap();
         let events: Vec<ChatEvent> = stream.collect().await;
         assert_eq!(events.len(), 2);
 

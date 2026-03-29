@@ -100,7 +100,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         git(&path, &["init"]).await.unwrap();
-        git(&path, &["config", "user.email", "test@test.com"]).await.unwrap();
+        git(&path, &["config", "user.email", "test@test.com"])
+            .await
+            .unwrap();
         git(&path, &["config", "user.name", "Test"]).await.unwrap();
         fs::write(path.join("README.md"), "# test").unwrap();
         git(&path, &["add", "."]).await.unwrap();
@@ -161,8 +163,14 @@ mod tests {
 
         // Get the diff of this branch against the default branch
         let diff = diff_branch(&path, "task/diff-test").await.unwrap();
-        assert!(diff.contains("new_file.txt"), "diff should mention the new file");
-        assert!(diff.contains("hello world"), "diff should contain the new content");
+        assert!(
+            diff.contains("new_file.txt"),
+            "diff should mention the new file"
+        );
+        assert!(
+            diff.contains("hello world"),
+            "diff should contain the new content"
+        );
     }
 
     #[tokio::test]
@@ -175,7 +183,10 @@ mod tests {
         git(&path, &["commit", "-m", "add stats"]).await.unwrap();
 
         let stat = diff_branch_stat(&path, "task/stat-test").await.unwrap();
-        assert!(stat.contains("stats.txt"), "stat should mention the changed file");
+        assert!(
+            stat.contains("stats.txt"),
+            "stat should mention the changed file"
+        );
     }
 
     #[tokio::test]

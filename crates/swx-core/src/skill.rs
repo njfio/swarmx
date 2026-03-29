@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 
 /// Mandatory skill trigger types per PRD §14.3.
 ///
@@ -40,7 +41,7 @@ impl SkillTrigger {
     }
 
     /// Parse a trigger string from SKILL.md frontmatter.
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "code_changed" => Some(Self::CodeChanged),
             "new_file_created" => Some(Self::NewFileCreated),
@@ -55,6 +56,14 @@ impl SkillTrigger {
     }
 }
 
+impl FromStr for SkillTrigger {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or("unknown skill trigger")
+    }
+}
+
 /// Evaluate which triggers fire for a set of changed file paths.
 /// Also accepts artifact actions to detect new file creation.
 pub fn detect_triggers(changed_files: &[String]) -> Vec<SkillTrigger> {
@@ -62,7 +71,10 @@ pub fn detect_triggers(changed_files: &[String]) -> Vec<SkillTrigger> {
 }
 
 /// Extended trigger detection with artifact action info.
-pub fn detect_triggers_with_actions(changed_files: &[String], actions: &[&str]) -> Vec<SkillTrigger> {
+pub fn detect_triggers_with_actions(
+    changed_files: &[String],
+    actions: &[&str],
+) -> Vec<SkillTrigger> {
     let mut triggers = Vec::new();
 
     if !changed_files.is_empty() {
@@ -78,7 +90,7 @@ pub fn detect_triggers_with_actions(changed_files: &[String], actions: &[&str]) 
         let lower = file.to_lowercase();
 
         // Dependency files
-        if lower.ends_with("package.json")
+        if (lower.ends_with("package.json")
             || lower.ends_with("package-lock.json")
             || lower.ends_with("cargo.toml")
             || lower.ends_with("cargo.lock")
@@ -87,39 +99,36 @@ pub fn detect_triggers_with_actions(changed_files: &[String], actions: &[&str]) 
             || lower.ends_with("go.sum")
             || lower.ends_with("pyproject.toml")
             || lower.ends_with("yarn.lock")
-            || lower.ends_with("pnpm-lock.yaml")
+            || lower.ends_with("pnpm-lock.yaml"))
+            && !triggers.contains(&SkillTrigger::DependencyAdded)
         {
-            if !triggers.contains(&SkillTrigger::DependencyAdded) {
-                triggers.push(SkillTrigger::DependencyAdded);
-            }
+            triggers.push(SkillTrigger::DependencyAdded);
         }
 
         // API files
-        if lower.contains("openapi")
+        if (lower.contains("openapi")
             || lower.contains("swagger")
             || lower.contains("routes")
             || lower.contains("router")
             || lower.contains("endpoint")
             || lower.contains("controller")
             || lower.contains("handler")
-            || lower.contains("api/")
+            || lower.contains("api/"))
+            && !triggers.contains(&SkillTrigger::ApiChanged)
         {
-            if !triggers.contains(&SkillTrigger::ApiChanged) {
-                triggers.push(SkillTrigger::ApiChanged);
-            }
+            triggers.push(SkillTrigger::ApiChanged);
         }
 
         // Schema/migration files
-        if lower.contains("migration")
+        if (lower.contains("migration")
             || lower.contains("migrate")
             || lower.ends_with(".sql")
             || lower.contains("schema")
             || lower.contains("model")
-            || lower.contains("entity")
+            || lower.contains("entity"))
+            && !triggers.contains(&SkillTrigger::SchemaChanged)
         {
-            if !triggers.contains(&SkillTrigger::SchemaChanged) {
-                triggers.push(SkillTrigger::SchemaChanged);
-            }
+            triggers.push(SkillTrigger::SchemaChanged);
         }
 
         // Test files
@@ -138,24 +147,26 @@ pub fn detect_triggers_with_actions(changed_files: &[String], actions: &[&str]) 
     // Action-based triggers: fire when specific failure/finding actions are reported
 
     // TestFailure: fires when tests, verification, or build fail
-    if actions.iter().any(|a| *a == "test_failed" || *a == "verification_failed" || *a == "build_failed") {
-        if !triggers.contains(&SkillTrigger::TestFailure) {
-            triggers.push(SkillTrigger::TestFailure);
-        }
+    if actions
+        .iter()
+        .any(|a| *a == "test_failed" || *a == "verification_failed" || *a == "build_failed")
+        && !triggers.contains(&SkillTrigger::TestFailure)
+    {
+        triggers.push(SkillTrigger::TestFailure);
     }
 
     // SecurityFinding: fires when security agent reports a finding or blocker
-    if actions.iter().any(|a| *a == "security_finding" || *a == "security_blocker") {
-        if !triggers.contains(&SkillTrigger::SecurityFinding) {
-            triggers.push(SkillTrigger::SecurityFinding);
-        }
+    if actions
+        .iter()
+        .any(|a| *a == "security_finding" || *a == "security_blocker")
+        && !triggers.contains(&SkillTrigger::SecurityFinding)
+    {
+        triggers.push(SkillTrigger::SecurityFinding);
     }
 
     // PrReady: fires when all gates pass and task is ready for merge
-    if actions.iter().any(|a| *a == "pr_ready") {
-        if !triggers.contains(&SkillTrigger::PrReady) {
-            triggers.push(SkillTrigger::PrReady);
-        }
+    if actions.contains(&"pr_ready") && !triggers.contains(&SkillTrigger::PrReady) {
+        triggers.push(SkillTrigger::PrReady);
     }
 
     triggers
@@ -186,16 +197,35 @@ mod tests {
 
     #[test]
     fn trigger_default_skill_ids() {
-        assert_eq!(SkillTrigger::CodeChanged.default_skill_id(), "code-change-verification");
-        assert_eq!(SkillTrigger::TestFailure.default_skill_id(), "test-failure-analysis");
-        assert_eq!(SkillTrigger::PrReady.default_skill_id(), "pre-merge-checklist");
+        assert_eq!(
+            SkillTrigger::CodeChanged.default_skill_id(),
+            "code-change-verification"
+        );
+        assert_eq!(
+            SkillTrigger::TestFailure.default_skill_id(),
+            "test-failure-analysis"
+        );
+        assert_eq!(
+            SkillTrigger::PrReady.default_skill_id(),
+            "pre-merge-checklist"
+        );
     }
 
     #[test]
     fn trigger_from_str() {
-        assert_eq!(SkillTrigger::from_str("code_changed"), Some(SkillTrigger::CodeChanged));
-        assert_eq!(SkillTrigger::from_str("test_failure"), Some(SkillTrigger::TestFailure));
-        assert_eq!(SkillTrigger::from_str("unknown"), None);
+        assert_eq!(
+            SkillTrigger::parse("code_changed"),
+            Some(SkillTrigger::CodeChanged)
+        );
+        assert_eq!(
+            SkillTrigger::parse("test_failure"),
+            Some(SkillTrigger::TestFailure)
+        );
+        assert_eq!(SkillTrigger::parse("unknown"), None);
+        assert_eq!(
+            "schema_changed".parse::<SkillTrigger>().unwrap(),
+            SkillTrigger::SchemaChanged
+        );
     }
 
     #[test]

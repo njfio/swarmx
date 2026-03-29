@@ -169,7 +169,13 @@ impl Actor for SkillEvolver {
                                 ..
                             } => {
                                 self.gateway
-                                    .record_usage_for_agent(&task_id_str, "skill_evolver", &model_name, input_tokens, output_tokens)
+                                    .record_usage_for_agent(
+                                        &task_id_str,
+                                        "skill_evolver",
+                                        &model_name,
+                                        input_tokens,
+                                        output_tokens,
+                                    )
                                     .await;
                             }
                             ChatEvent::Error(e) => {
@@ -334,7 +340,13 @@ impl Actor for SkillEvolver {
                                 ..
                             } => {
                                 self.gateway
-                                    .record_usage_for_agent(&task_id_str, "skill_evolver", &model_name, input_tokens, output_tokens)
+                                    .record_usage_for_agent(
+                                        &task_id_str,
+                                        "skill_evolver",
+                                        &model_name,
+                                        input_tokens,
+                                        output_tokens,
+                                    )
                                     .await;
                             }
                             ChatEvent::Error(e) => {
@@ -682,9 +694,7 @@ fn find_fuzzy(body: &str, target_text: &str) -> Option<(usize, usize)> {
         let target_end = norm_pos + target_norm.len();
         let mut nc = 0;
         for (i, ch) in body.char_indices() {
-            if !ch.is_whitespace() {
-                nc += 1;
-            } else if nc > 0 {
+            if !ch.is_whitespace() || nc > 0 {
                 nc += 1;
             }
             if nc >= target_end {
@@ -698,12 +708,7 @@ fn find_fuzzy(body: &str, target_text: &str) -> Option<(usize, usize)> {
     None
 }
 
-fn apply_skill_edit(
-    body: &str,
-    action: &str,
-    target_text: &str,
-    new_text: &str,
-) -> Option<String> {
+fn apply_skill_edit(body: &str, action: &str, target_text: &str, new_text: &str) -> Option<String> {
     if target_text.is_empty() {
         // Empty target with insert_after at end of file
         if action == "insert_after" {
@@ -816,10 +821,7 @@ mod tests {
             classify_safety_tier("trigger_rules"),
             SafetyTier::ArbiterApproval
         );
-        assert_eq!(
-            classify_safety_tier("unknown"),
-            SafetyTier::ArbiterApproval
-        );
+        assert_eq!(classify_safety_tier("unknown"), SafetyTier::ArbiterApproval);
     }
 
     #[test]

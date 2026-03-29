@@ -34,14 +34,17 @@ impl EpisodicStore {
         project_id: &str,
         limit: usize,
     ) -> Result<Vec<EpisodicMemory>, MemoryError> {
-        let rows = self.store.recent_episodes(agent_id, project_id, limit).await?;
-        rows.iter().map(|r| from_row(r)).collect()
+        let rows = self
+            .store
+            .recent_episodes(agent_id, project_id, limit)
+            .await?;
+        rows.iter().map(from_row).collect()
     }
 
     /// Find episodes that haven't been consolidated yet.
     pub async fn unconsolidated(&self) -> Result<Vec<EpisodicMemory>, MemoryError> {
         let rows = self.store.unconsolidated_episodes().await?;
-        rows.iter().map(|r| from_row(r)).collect()
+        rows.iter().map(from_row).collect()
     }
 
     /// Mark episodes as consolidated.
@@ -104,7 +107,11 @@ fn from_row(row: &EpisodeRow) -> Result<EpisodicMemory, MemoryError> {
         created_at: DateTime::parse_from_rfc3339(&row.created_at)
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(|e| {
-                tracing::warn!("invalid created_at '{}' for episode '{}': {e}", row.created_at, row.id);
+                tracing::warn!(
+                    "invalid created_at '{}' for episode '{}': {e}",
+                    row.created_at,
+                    row.id
+                );
                 Utc::now()
             }),
     })
@@ -151,7 +158,10 @@ mod tests {
 
         let found = ep_store.get("ep-1").await.unwrap().unwrap();
         assert_eq!(found.id, "ep-1");
-        assert_eq!(found.generalizable_lesson.as_deref(), Some("always validate"));
+        assert_eq!(
+            found.generalizable_lesson.as_deref(),
+            Some("always validate")
+        );
         assert!(matches!(found.outcome, Outcome::Pass));
     }
 
@@ -205,14 +215,23 @@ mod tests {
 
         // Archive episodes older than 30 days
         let archived = ep_store.archive_old_episodes(30).await.unwrap();
-        assert_eq!(archived, 1, "only old episode with lesson should be archived");
+        assert_eq!(
+            archived, 1,
+            "only old episode with lesson should be archived"
+        );
 
         // Verify the old-with-lesson episode is now consolidated
         let found = ep_store.get("ep-old-lesson").await.unwrap().unwrap();
-        assert!(found.consolidated, "old episode with lesson should be consolidated");
+        assert!(
+            found.consolidated,
+            "old episode with lesson should be consolidated"
+        );
 
         // Verify the old-without-lesson episode is still not consolidated
         let found_no_lesson = ep_store.get("ep-old-no-lesson").await.unwrap().unwrap();
-        assert!(!found_no_lesson.consolidated, "old episode without lesson should not be consolidated");
+        assert!(
+            !found_no_lesson.consolidated,
+            "old episode without lesson should not be consolidated"
+        );
     }
 }

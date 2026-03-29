@@ -193,10 +193,7 @@ pub async fn run_quick_check(worktree: &Path) -> Option<String> {
 /// Commands are executed via `sh -c` for shell parsing support.
 /// Each command is subject to the per-command timeout.
 /// On first failure, stops and returns Failed.
-pub async fn run_verification(
-    worktree: &Path,
-    config: &VerificationConfig,
-) -> VerificationResult {
+pub async fn run_verification(worktree: &Path, config: &VerificationConfig) -> VerificationResult {
     if config.order != "strict" {
         warn!(order = %config.order, "unsupported verification order, treating as strict");
     }
@@ -237,8 +234,16 @@ pub async fn run_verification(
                     let fail_output = format!(
                         "=== {} ===\n{}{}\nFAILED: exit code {}\n",
                         cmd,
-                        if stdout.is_empty() { String::new() } else { format!("{}\n", stdout.trim()) },
-                        if stderr.is_empty() { String::new() } else { format!("{}\n", stderr.trim()) },
+                        if stdout.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}\n", stdout.trim())
+                        },
+                        if stderr.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}\n", stderr.trim())
+                        },
                         output.status.code().unwrap_or(-1)
                     );
                     return VerificationResult {

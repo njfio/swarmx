@@ -182,9 +182,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ reason }),
     }),
+  liftVeto: (id: string) =>
+    fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/lift-veto`, {
+      method: 'POST',
+    }),
   approveTask: (id: string) =>
     fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/approve`, {
       method: 'POST',
+    }),
+  rejectTaskReview: (id: string, reason: string) =>
+    fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
     }),
   pauseTask: (id: string) =>
     fetchJson<{ success: boolean; message: string }>(`/tasks/${id}/pause`, {

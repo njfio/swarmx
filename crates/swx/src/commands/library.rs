@@ -100,8 +100,8 @@ pub async fn list(
             return;
         }
         println!(
-            "{:<14} {:<16} {:<10} {:<6} {}",
-            "ID", "KIND", "STATUS", "ADOPT", "TITLE"
+            "{:<14} {:<16} {:<10} {:<6} TITLE",
+            "ID", "KIND", "STATUS", "ADOPT"
         );
         for e in entries {
             println!(
@@ -221,10 +221,7 @@ pub async fn principles(all: bool, format: OutputFormat) -> anyhow::Result<()> {
             println!("No principles found.");
             return;
         }
-        println!(
-            "{:<14} {:<16} {:<6} {}",
-            "ID", "KIND", "ADOPT", "TITLE"
-        );
+        println!("{:<14} {:<16} {:<6} TITLE", "ID", "KIND", "ADOPT");
         for p in principles {
             println!(
                 "{:<14} {:<16} {:<6} {}",
@@ -347,7 +344,7 @@ pub async fn adoptions(project: Option<&str>, format: OutputFormat) -> anyhow::R
             println!("No adoption records found.");
             return;
         }
-        println!("{:<26} {:<14} {}", "PROJECT", "ENTRY", "ADOPTED AT");
+        println!("{:<26} {:<14} ADOPTED AT", "PROJECT", "ENTRY");
         for r in records {
             println!("{:<26} {:<14} {}", r.project_id, r.entry_id, r.adopted_at);
         }

@@ -80,7 +80,8 @@ where
 
                 // Exponential backoff for next attempt
                 backoff = Duration::from_secs_f64(
-                    (backoff.as_secs_f64() * config.backoff_multiplier).min(config.max_backoff.as_secs_f64()),
+                    (backoff.as_secs_f64() * config.backoff_multiplier)
+                        .min(config.max_backoff.as_secs_f64()),
                 );
                 last_err = Some(e);
             }
@@ -219,7 +220,12 @@ impl RateLimiter {
     /// and rate limits are satisfied.
     pub async fn acquire(&self) -> RateLimitGuard {
         // Acquire concurrency permit
-        let permit = self.semaphore.clone().acquire_owned().await.expect("semaphore closed");
+        let permit = self
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("semaphore closed");
 
         // Enforce minimum interval
         let min_interval = Duration::from_millis(self.min_interval_ms.load(Ordering::Relaxed));
@@ -295,12 +301,17 @@ mod tests {
             backoff_multiplier: 2.0,
         };
 
-        let result =
-            with_retry(&config, || async { Err::<i32, _>(anyhow::anyhow!("permanent error")) })
-                .await;
+        let result = with_retry(&config, || async {
+            Err::<i32, _>(anyhow::anyhow!("permanent error"))
+        })
+        .await;
 
         assert!(result.is_err());
-        assert!(result.err().unwrap().to_string().contains("permanent error"));
+        assert!(result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("permanent error"));
     }
 
     #[tokio::test]
@@ -375,6 +386,10 @@ mod tests {
         let elapsed = start.elapsed();
 
         // Second acquire should have waited ~50ms
-        assert!(elapsed >= Duration::from_millis(45), "elapsed: {:?}", elapsed);
+        assert!(
+            elapsed >= Duration::from_millis(45),
+            "elapsed: {:?}",
+            elapsed
+        );
     }
 }

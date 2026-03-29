@@ -26,10 +26,7 @@ pub(crate) struct Transport {
 impl Transport {
     const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-    pub fn new(
-        stdin: tokio::process::ChildStdin,
-        stdout: tokio::process::ChildStdout,
-    ) -> Self {
+    pub fn new(stdin: tokio::process::ChildStdin, stdout: tokio::process::ChildStdout) -> Self {
         let pending: Arc<Mutex<HashMap<i64, oneshot::Sender<serde_json::Value>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let diagnostics: Arc<Mutex<HashMap<PathBuf, Vec<LspDiagnostic>>>> =
@@ -87,14 +84,13 @@ impl Transport {
             return Err(LspError::RequestFailed(msg.to_string()));
         }
 
-        Ok(response.get("result").cloned().unwrap_or(serde_json::Value::Null))
+        Ok(response
+            .get("result")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null))
     }
 
-    pub async fn notify(
-        &self,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<(), LspError> {
+    pub async fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), LspError> {
         let notification = serde_json::json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -156,7 +152,13 @@ impl Transport {
                 }
             };
 
-            debug!("recv: {}", String::from_utf8_lossy(&body).chars().take(200).collect::<String>());
+            debug!(
+                "recv: {}",
+                String::from_utf8_lossy(&body)
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            );
 
             if let Some(id) = msg.get("id").and_then(|v| v.as_i64()) {
                 let mut pending = pending.lock().await;

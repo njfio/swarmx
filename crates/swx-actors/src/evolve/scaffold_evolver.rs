@@ -88,9 +88,7 @@ impl Actor for ScaffoldEvolver {
         // Multi-agent pattern detection happens downstream in classify_pattern().
         let failure_episodes: Vec<&EpisodicMemory> = episodes
             .iter()
-            .filter(|ep| {
-                matches!(ep.outcome, Outcome::Fail { .. }) && ep.skills_invoked.is_empty()
-            })
+            .filter(|ep| matches!(ep.outcome, Outcome::Fail { .. }) && ep.skills_invoked.is_empty())
             .collect();
 
         if failure_episodes.is_empty() {
@@ -142,7 +140,13 @@ impl Actor for ScaffoldEvolver {
                             ..
                         } => {
                             self.gateway
-                                .record_usage_for_agent(&task_id_str, "scaffold_evolver", &model_name, input_tokens, output_tokens)
+                                .record_usage_for_agent(
+                                    &task_id_str,
+                                    "scaffold_evolver",
+                                    &model_name,
+                                    input_tokens,
+                                    output_tokens,
+                                )
                                 .await;
                         }
                         ChatEvent::Error(e) => {
@@ -182,9 +186,12 @@ impl Actor for ScaffoldEvolver {
             } else {
                 parsed.target_id.clone()
             };
-            if let Err(e) =
-                apply_scaffold_edit(&self.scaffolds_path, &target_id, &parsed.action, &parsed.content)
-            {
+            if let Err(e) = apply_scaffold_edit(
+                &self.scaffolds_path,
+                &target_id,
+                &parsed.action,
+                &parsed.content,
+            ) {
                 tracing::warn!(error = %e, "failed to apply scaffold edit");
             } else {
                 status = EvolutionStatus::Applied;
@@ -591,7 +598,14 @@ mod tests {
     #[test]
     fn classify_default_prompt() {
         // Single agent, no tool mentions, no gate failures -> default Prompt
-        let ep1 = make_episode("1", "backend", "err", "build", vec!["compile".into()], vec![]);
+        let ep1 = make_episode(
+            "1",
+            "backend",
+            "err",
+            "build",
+            vec!["compile".into()],
+            vec![],
+        );
         let ep2 = make_episode("2", "backend", "err", "build", vec!["link".into()], vec![]);
         let ep3 = make_episode("3", "backend", "err", "build", vec!["parse".into()], vec![]);
         let episodes: Vec<&EpisodicMemory> = vec![&ep1, &ep2, &ep3];

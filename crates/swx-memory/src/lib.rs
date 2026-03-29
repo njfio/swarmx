@@ -1,7 +1,7 @@
+pub mod consolidate;
 pub mod episodic;
 pub mod semantic;
 pub mod skills;
-pub mod consolidate;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,10 +10,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use swx_index::embed::EmbeddingProvider;
 // Re-exports
+pub use consolidate::Consolidator;
 pub use episodic::EpisodicStore;
 pub use semantic::{PatternHit, SemanticPattern, SemanticStore};
 pub use skills::{SkillMeta, SkillRegistry};
-pub use consolidate::Consolidator;
 
 /// Shared store type alias (matches swx-actors convention).
 /// Backed by a dedicated database thread — no Mutex, no contention.
@@ -98,7 +98,12 @@ impl MemoryStore {
         let skills = SkillRegistry::load(global_skills_path, project_skills_path)?;
         let consolidator = Consolidator::new(embedder);
 
-        Ok(Self { episodic, semantic, skills, consolidator })
+        Ok(Self {
+            episodic,
+            semantic,
+            skills,
+            consolidator,
+        })
     }
 
     /// Assemble memory context for a task.
@@ -110,25 +115,45 @@ impl MemoryStore {
         episode_limit: usize,
         pattern_limit: usize,
     ) -> Result<MemoryContext, MemoryError> {
-        let episodes = self.episodic.recent(agent_id, project_id, episode_limit).await?;
+        let episodes = self
+            .episodic
+            .recent(agent_id, project_id, episode_limit)
+            .await?;
 
-        let query_vec = self.consolidator.embedder()
+        let query_vec = self
+            .consolidator
+            .embedder()
             .embed_query(task_description)
             .await?;
         let filter = format!("projects LIKE '%\"{project_id}\"%'");
-        let patterns = self.semantic.search(&query_vec, pattern_limit, Some(&filter)).await?;
+        let patterns = self
+            .semantic
+            .search(&query_vec, pattern_limit, Some(&filter))
+            .await?;
 
-        let skills = self.skills.for_agent(agent_id)
+        let skills = self
+            .skills
+            .for_agent(agent_id)
             .into_iter()
             .cloned()
             .collect();
 
-        Ok(MemoryContext { episodes, patterns, skills })
+        Ok(MemoryContext {
+            episodes,
+            patterns,
+            skills,
+        })
     }
 
-    pub fn episodic(&self) -> &EpisodicStore { &self.episodic }
-    pub fn semantic(&self) -> &SemanticStore { &self.semantic }
-    pub fn skills(&self) -> &SkillRegistry { &self.skills }
+    pub fn episodic(&self) -> &EpisodicStore {
+        &self.episodic
+    }
+    pub fn semantic(&self) -> &SemanticStore {
+        &self.semantic
+    }
+    pub fn skills(&self) -> &SkillRegistry {
+        &self.skills
+    }
 
     /// Run consolidation: gather unconsolidated episodes, consolidate, store patterns.
     pub async fn run_consolidation(&self) -> Result<usize, MemoryError> {
@@ -204,7 +229,10 @@ impl MemoryStore {
 
     /// Export all semantic patterns as human-readable markdown files.
     /// Returns the number of files written.
-    pub async fn export_patterns_markdown(&self, path: &std::path::Path) -> Result<usize, MemoryError> {
+    pub async fn export_patterns_markdown(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<usize, MemoryError> {
         let patterns = self.semantic.all_patterns().await?;
         if patterns.is_empty() {
             return Ok(0);
@@ -245,7 +273,9 @@ fn mean_vector_owned(a: &[f32], b: &[f32]) -> Vec<f32> {
 
 fn format_pattern_markdown(pattern: &SemanticPattern) -> String {
     let projects = pattern.projects.join(", ");
-    let episodes = pattern.source_episodes.iter()
+    let episodes = pattern
+        .source_episodes
+        .iter()
         .map(|id| format!("- {id}"))
         .collect::<Vec<_>>()
         .join("\n");
@@ -284,9 +314,9 @@ mod facade_tests {
         let db_dir = tempfile::tempdir().unwrap();
         let skills_dir = tempfile::tempdir().unwrap();
 
-        let mem = MemoryStore::new(
-            store, embedder, db_dir.path(), skills_dir.path(), None,
-        ).await.unwrap();
+        let mem = MemoryStore::new(store, embedder, db_dir.path(), skills_dir.path(), None)
+            .await
+            .unwrap();
 
         assert_eq!(mem.episodic().count().await.unwrap(), 0);
         assert_eq!(mem.semantic().count().await.unwrap(), 0);
@@ -301,8 +331,14 @@ mod facade_tests {
         let skills_dir = tempfile::tempdir().unwrap();
 
         let mem = MemoryStore::new(
-            store_arc.clone(), embedder, db_dir.path(), skills_dir.path(), None,
-        ).await.unwrap();
+            store_arc.clone(),
+            embedder,
+            db_dir.path(),
+            skills_dir.path(),
+            None,
+        )
+        .await
+        .unwrap();
 
         // Record 3 episodes with same lesson.
         for i in 0..3 {
@@ -349,8 +385,14 @@ mod facade_tests {
         let skills_dir = tempfile::tempdir().unwrap();
 
         let mem = MemoryStore::new(
-            store_arc.clone(), embedder, db_dir.path(), skills_dir.path(), None,
-        ).await.unwrap();
+            store_arc.clone(),
+            embedder,
+            db_dir.path(),
+            skills_dir.path(),
+            None,
+        )
+        .await
+        .unwrap();
 
         // Record 4 episodes with same lesson -> they'll consolidate into 1 pattern
         for i in 0..4 {
@@ -392,8 +434,14 @@ mod facade_tests {
         let skills_dir = tempfile::tempdir().unwrap();
 
         let mem = MemoryStore::new(
-            store_arc.clone(), embedder, db_dir.path(), skills_dir.path(), None,
-        ).await.unwrap();
+            store_arc.clone(),
+            embedder,
+            db_dir.path(),
+            skills_dir.path(),
+            None,
+        )
+        .await
+        .unwrap();
 
         // Record and consolidate
         for i in 0..3 {
@@ -421,11 +469,15 @@ mod facade_tests {
 
         // Export
         let export_dir = tempfile::tempdir().unwrap();
-        let count = mem.export_patterns_markdown(export_dir.path()).await.unwrap();
+        let count = mem
+            .export_patterns_markdown(export_dir.path())
+            .await
+            .unwrap();
         assert_eq!(count, 1);
 
         // Check file exists and contains expected content
-        let files: Vec<_> = std::fs::read_dir(export_dir.path()).unwrap()
+        let files: Vec<_> = std::fs::read_dir(export_dir.path())
+            .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.path().extension().map_or(false, |ext| ext == "md"))
             .collect();

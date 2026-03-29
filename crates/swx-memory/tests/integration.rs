@@ -2,11 +2,10 @@ use std::sync::Arc;
 
 use swx_index::embed::{EmbeddingProvider, MockProvider};
 use swx_memory::*;
-use swx_store::db::Store;
 
 #[tokio::test]
 async fn test_end_to_end_memory_cycle() {
-    let store = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+    let store = swx_store::StoreProxy::new_in_memory().unwrap();
     let embedder = Arc::new(MockProvider::new(128));
     let db_dir = tempfile::tempdir().unwrap();
     let skills_dir = tempfile::tempdir().unwrap();
@@ -25,7 +24,9 @@ async fn test_end_to_end_memory_cycle() {
         db_dir.path(),
         skills_dir.path(),
         None,
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
 
     // 1. Verify skill loaded.
     assert_eq!(mem.skills().count(), 1);
@@ -39,12 +40,25 @@ async fn test_end_to_end_memory_cycle() {
             task_id: format!("task-{i}"),
             agent_id: "backend".to_string(),
             project_id: "proj-1".to_string(),
-            outcome: if i < 3 { Outcome::Pass } else {
-                Outcome::Fail { reason: "type error".into(), stage: "compile".into() }
+            outcome: if i < 3 {
+                Outcome::Pass
+            } else {
+                Outcome::Fail {
+                    reason: "type error".into(),
+                    stage: "compile".into(),
+                }
             },
             what_worked: vec!["TDD".to_string()],
-            what_failed: if i == 3 { vec!["forgot types".to_string()] } else { vec![] },
-            root_cause: if i == 3 { Some("missing generics".into()) } else { None },
+            what_failed: if i == 3 {
+                vec!["forgot types".to_string()]
+            } else {
+                vec![]
+            },
+            root_cause: if i == 3 {
+                Some("missing generics".into())
+            } else {
+                None
+            },
             strategy_for_next: None,
             generalizable_lesson: Some("always annotate generic types".to_string()),
             tools_used: vec!["write_file".to_string(), "run_command".to_string()],
@@ -72,19 +86,25 @@ async fn test_end_to_end_memory_cycle() {
     assert!(uncons.is_empty());
 
     // 6. Search semantic memory.
-    let query_vec = embedder.embed_query("generic type annotations").await.unwrap();
+    let query_vec = embedder
+        .embed_query("generic type annotations")
+        .await
+        .unwrap();
     let hits = mem.semantic().search(&query_vec, 5, None).await.unwrap();
     assert!(!hits.is_empty(), "should find the consolidated pattern");
     assert!(hits[0].score > 0.0);
 
     // 7. Context assembly.
-    let ctx = mem.context_for_task(
-        "implement a new feature with generics",
-        "backend",
-        "proj-1",
-        3,
-        5,
-    ).await.unwrap();
+    let ctx = mem
+        .context_for_task(
+            "implement a new feature with generics",
+            "backend",
+            "proj-1",
+            3,
+            5,
+        )
+        .await
+        .unwrap();
 
     assert!(!ctx.episodes.is_empty(), "should have recent episodes");
 }

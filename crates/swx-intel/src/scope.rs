@@ -19,12 +19,7 @@ pub struct ScopeInfo {
 /// Analyze the scope at a specific line and column in a parsed file.
 ///
 /// The file must already be parsed via `parser.parse_file(path)`.
-pub fn scope_at(
-    parser: &Parser,
-    path: &Path,
-    line: usize,
-    col: usize,
-) -> IntelResult<ScopeInfo> {
+pub fn scope_at(parser: &Parser, path: &Path, line: usize, col: usize) -> IntelResult<ScopeInfo> {
     let cache = parser.read_cache();
     let parsed = cache
         .get(path)
@@ -37,8 +32,7 @@ pub fn scope_at(
     let visible_symbols = symbols
         .into_iter()
         .filter(|s| {
-            s.range.start_line < line
-                || (s.range.start_line == line && s.range.start_col <= col)
+            s.range.start_line < line || (s.range.start_line == line && s.range.start_col <= col)
         })
         .collect();
 
@@ -56,11 +50,7 @@ pub fn scope_at(
             "class_declaration",
             "method_definition",
         ],
-        Language::Python => &[
-            "function_definition",
-            "class_definition",
-            "module",
-        ],
+        Language::Python => &["function_definition", "class_definition", "module"],
     };
 
     let point = tree_sitter::Point::new(line, col);
@@ -88,8 +78,8 @@ fn find_enclosing_symbol(symbols: &[Symbol], line: usize, col: usize) -> Option<
         .filter(|s| {
             let start_ok = s.range.start_line < line
                 || (s.range.start_line == line && s.range.start_col <= col);
-            let end_ok = s.range.end_line > line
-                || (s.range.end_line == line && s.range.end_col >= col);
+            let end_ok =
+                s.range.end_line > line || (s.range.end_line == line && s.range.end_col >= col);
             start_ok && end_ok
         })
         .min_by_key(|s| {

@@ -42,8 +42,7 @@ pub fn run_query(
             .map_err(|e| IntelError::InvalidQuery(format!("{e}")))?;
 
         let mut cursor = tree_sitter::QueryCursor::new();
-        let mut matches =
-            cursor.matches(&query, parsed.tree.root_node(), parsed.source.as_bytes());
+        let mut matches = cursor.matches(&query, parsed.tree.root_node(), parsed.source.as_bytes());
 
         while let Some(m) = matches.next() {
             for capture in m.captures {
@@ -109,11 +108,7 @@ mod tests {
     #[test]
     fn test_query_python_functions() {
         let mut f = NamedTempFile::with_suffix(".py").unwrap();
-        write!(
-            f,
-            "def hello():\n    pass\n\ndef world(x):\n    return x"
-        )
-        .unwrap();
+        write!(f, "def hello():\n    pass\n\ndef world(x):\n    return x").unwrap();
 
         let parser = Parser::new();
         parser.parse_file(f.path()).unwrap();

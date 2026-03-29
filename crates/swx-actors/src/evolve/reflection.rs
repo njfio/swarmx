@@ -140,7 +140,11 @@ impl Actor for ReflectionAgent {
         let mut full_response = String::new();
         let model_name = self.gateway.model_for_agent(&self.id()).await;
 
-        match self.gateway.chat(&self.id(), &task_id_str, &messages, &[]).await {
+        match self
+            .gateway
+            .chat(&self.id(), &task_id_str, &messages, &[])
+            .await
+        {
             Ok(stream) => {
                 tokio::pin!(stream);
                 while let Some(event) = stream.next().await {
@@ -154,7 +158,13 @@ impl Actor for ReflectionAgent {
                             ..
                         } => {
                             self.gateway
-                                .record_usage_for_agent(&task_id_str, "reflection", &model_name, input_tokens, output_tokens)
+                                .record_usage_for_agent(
+                                    &task_id_str,
+                                    "reflection",
+                                    &model_name,
+                                    input_tokens,
+                                    output_tokens,
+                                )
                                 .await;
                         }
                         ChatEvent::Error(e) => {
@@ -318,7 +328,9 @@ fn extract_lesson_from_raw(raw: &str) -> String {
     // Fallback: first meaningful sentence (skip JSON fragments and short lines)
     raw.lines()
         .map(|l| l.trim())
-        .find(|l| l.len() > 20 && !l.starts_with('{') && !l.starts_with('"') && !l.starts_with('\''))
+        .find(|l| {
+            l.len() > 20 && !l.starts_with('{') && !l.starts_with('"') && !l.starts_with('\'')
+        })
         .unwrap_or("Reflection parse failed — raw output preserved for manual review")
         .to_string()
 }
@@ -397,6 +409,7 @@ const MAX_HISTORY_CHARS: usize = 32_000;
 ///
 /// Includes the task description, agent metadata, execution trace (message
 /// history), encoded outcome, and truncated prior episodic history.
+#[allow(clippy::too_many_arguments)]
 fn build_reflection_prompt(
     task_description: &str,
     agent_id: &str,
@@ -417,8 +430,16 @@ fn build_reflection_prompt(
     prompt.push_str("\n\n## Outcome\n");
     prompt.push_str(&encode_outcome(outcome));
     prompt.push_str(&format!("\nDuration: {duration_ms}ms"));
-    let tools = if tools_used.is_empty() { "none".to_string() } else { tools_used.join(", ") };
-    let skills = if skills_invoked.is_empty() { "none".to_string() } else { skills_invoked.join(", ") };
+    let tools = if tools_used.is_empty() {
+        "none".to_string()
+    } else {
+        tools_used.join(", ")
+    };
+    let skills = if skills_invoked.is_empty() {
+        "none".to_string()
+    } else {
+        skills_invoked.join(", ")
+    };
     prompt.push_str(&format!("\nTools: {tools}\nSkills: {skills}\n"));
 
     if is_retry {
@@ -501,9 +522,13 @@ pub fn format_memory_context(context: &swx_memory::MemoryContext) -> String {
     }
 
     if !context.skills.is_empty() {
-        let mut section = String::from("## Available Skills\nUse activate_skill(\"name\") to load full instructions.\n\n");
+        let mut section = String::from(
+            "## Available Skills\nUse activate_skill(\"name\") to load full instructions.\n\n",
+        );
         for skill in &context.skills {
-            let trigger_info = skill.trigger.as_deref()
+            let trigger_info = skill
+                .trigger
+                .as_deref()
                 .map(|t| format!(" [trigger: {}]", t))
                 .unwrap_or_default();
             section.push_str(&format!(
@@ -534,14 +559,8 @@ mod tests {
         assert_eq!(r.what_worked, vec!["tests passed", "clean code"]);
         assert_eq!(r.what_failed, vec!["slow build"]);
         assert_eq!(r.root_cause.as_deref(), Some("too many deps"));
-        assert_eq!(
-            r.strategy_for_next_attempt.as_deref(),
-            Some("reduce deps")
-        );
-        assert_eq!(
-            r.generalizable_lesson.as_deref(),
-            Some("keep deps minimal")
-        );
+        assert_eq!(r.strategy_for_next_attempt.as_deref(), Some("reduce deps"));
+        assert_eq!(r.generalizable_lesson.as_deref(), Some("keep deps minimal"));
     }
 
     #[test]
@@ -652,10 +671,7 @@ Hope that helps!"#;
         }"#;
         let r = parse_reflection(input);
         assert_eq!(r.what_worked, vec!["clean approach"]);
-        assert_eq!(
-            r.generalizable_lesson.as_deref(),
-            Some("keep it simple")
-        );
+        assert_eq!(r.generalizable_lesson.as_deref(), Some("keep it simple"));
     }
 
     #[test]
@@ -789,8 +805,15 @@ Hope that helps!"#;
     #[test]
     fn build_prompt_basic_pass() {
         let prompt = build_reflection_prompt(
-            "Add auth", "backend", &Outcome::Pass, 5000,
-            &["read_file"], &[], "", &[], false,
+            "Add auth",
+            "backend",
+            &Outcome::Pass,
+            5000,
+            &["read_file"],
+            &[],
+            "",
+            &[],
+            false,
         );
         assert!(prompt.contains("## Task"));
         assert!(prompt.contains("Add auth"));
@@ -807,12 +830,18 @@ Hope that helps!"#;
     #[test]
     fn build_prompt_with_retry() {
         let prompt = build_reflection_prompt(
-            "Fix bug", "backend",
+            "Fix bug",
+            "backend",
             &Outcome::Fail {
                 reason: "timeout".to_string(),
                 stage: "test".to_string(),
             },
-            1000, &[], &[], "", &[], true,
+            1000,
+            &[],
+            &[],
+            "",
+            &[],
+            true,
         );
         assert!(prompt.contains("RETRY"));
         assert!(prompt.contains("fail:timeout:test"));
@@ -822,7 +851,15 @@ Hope that helps!"#;
     fn build_prompt_with_message_history() {
         let history = "[Backend→Conductor] Handoff\n[Conductor→Reviewer] ReviewRequest";
         let prompt = build_reflection_prompt(
-            "Task", "backend", &Outcome::Pass, 0, &[], &[], history, &[], false,
+            "Task",
+            "backend",
+            &Outcome::Pass,
+            0,
+            &[],
+            &[],
+            history,
+            &[],
+            false,
         );
         assert!(prompt.contains("## Execution Trace"));
         assert!(prompt.contains("Backend→Conductor"));
@@ -849,7 +886,15 @@ Hope that helps!"#;
             created_at: chrono::Utc::now(),
         };
         let prompt = build_reflection_prompt(
-            "New task", "backend", &Outcome::Pass, 0, &[], &[], "", &[ep], false,
+            "New task",
+            "backend",
+            &Outcome::Pass,
+            0,
+            &[],
+            &[],
+            "",
+            &[ep],
+            false,
         );
         assert!(prompt.contains("## Prior History"));
         assert!(prompt.contains("backend"));
@@ -880,7 +925,15 @@ Hope that helps!"#;
             })
             .collect();
         let prompt = build_reflection_prompt(
-            "Task X", "backend", &Outcome::Pass, 0, &[], &[], "", &episodes, false,
+            "Task X",
+            "backend",
+            &Outcome::Pass,
+            0,
+            &[],
+            &[],
+            "",
+            &episodes,
+            false,
         );
         assert!(prompt.contains("(history truncated)"));
         let history_start = prompt.find("## Prior History").unwrap();
@@ -946,8 +999,8 @@ Hope that helps!"#;
 
     #[test]
     fn format_memory_context_includes_skills() {
-        use swx_memory::skills::SkillMeta;
         use std::path::PathBuf;
+        use swx_memory::skills::SkillMeta;
 
         let ctx = swx_memory::MemoryContext {
             episodes: vec![],
@@ -983,10 +1036,22 @@ Hope that helps!"#;
         };
 
         let result = format_memory_context(&ctx);
-        assert!(result.contains("## Available Skills"), "should have skills header");
-        assert!(result.contains("code-change-verification"), "should list skill name");
-        assert!(result.contains("[trigger: code_changed]"), "should show trigger");
-        assert!(result.contains("activate_skill"), "should mention activation tool");
+        assert!(
+            result.contains("## Available Skills"),
+            "should have skills header"
+        );
+        assert!(
+            result.contains("code-change-verification"),
+            "should list skill name"
+        );
+        assert!(
+            result.contains("[trigger: code_changed]"),
+            "should show trigger"
+        );
+        assert!(
+            result.contains("activate_skill"),
+            "should mention activation tool"
+        );
     }
 
     #[test]

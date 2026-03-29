@@ -1,5 +1,5 @@
-use rusqlite::params;
 use crate::db::{Store, StoreResult};
+use rusqlite::params;
 
 /// Raw episode row from SQLite.
 #[derive(Debug, Clone)]
@@ -8,18 +8,18 @@ pub struct EpisodeRow {
     pub task_id: String,
     pub agent_id: String,
     pub project_id: String,
-    pub outcome: String,           // JSON
-    pub what_worked: String,       // JSON array
-    pub what_failed: String,       // JSON array
+    pub outcome: String,     // JSON
+    pub what_worked: String, // JSON array
+    pub what_failed: String, // JSON array
     pub root_cause: Option<String>,
     pub strategy_for_next: Option<String>,
     pub generalizable_lesson: Option<String>,
-    pub tools_used: String,        // JSON array
-    pub skills_invoked: String,    // JSON array
+    pub tools_used: String,     // JSON array
+    pub skills_invoked: String, // JSON array
     pub tokens_used: u64,
     pub duration_ms: u64,
     pub consolidated: bool,
-    pub created_at: String,        // RFC 3339
+    pub created_at: String, // RFC 3339
 }
 
 impl Store {
@@ -58,7 +58,7 @@ impl Store {
                     what_worked, what_failed, root_cause, strategy_for_next,
                     generalizable_lesson, tools_used, skills_invoked, tokens_used, duration_ms,
                     consolidated, created_at
-             FROM episodes WHERE id = ?1"
+             FROM episodes WHERE id = ?1",
         )?;
 
         let row = stmt.query_row(params![id], |row| {
@@ -126,27 +126,30 @@ impl Store {
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
-        let params_ref: Vec<&dyn rusqlite::types::ToSql> = param_values.iter().map(|p| p.as_ref()).collect();
-        let rows = stmt.query_map(params_ref.as_slice(), |row| {
-            Ok(EpisodeRow {
-                id: row.get(0)?,
-                task_id: row.get(1)?,
-                agent_id: row.get(2)?,
-                project_id: row.get(3)?,
-                outcome: row.get(4)?,
-                what_worked: row.get(5)?,
-                what_failed: row.get(6)?,
-                root_cause: row.get(7)?,
-                strategy_for_next: row.get(8)?,
-                generalizable_lesson: row.get(9)?,
-                tools_used: row.get(10)?,
-                skills_invoked: row.get(11)?,
-                tokens_used: row.get::<_, i64>(12)? as u64,
-                duration_ms: row.get::<_, i64>(13)? as u64,
-                consolidated: row.get(14)?,
-                created_at: row.get(15)?,
-            })
-        })?.collect::<Result<Vec<_>, _>>()?;
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+            param_values.iter().map(|p| p.as_ref()).collect();
+        let rows = stmt
+            .query_map(params_ref.as_slice(), |row| {
+                Ok(EpisodeRow {
+                    id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    agent_id: row.get(2)?,
+                    project_id: row.get(3)?,
+                    outcome: row.get(4)?,
+                    what_worked: row.get(5)?,
+                    what_failed: row.get(6)?,
+                    root_cause: row.get(7)?,
+                    strategy_for_next: row.get(8)?,
+                    generalizable_lesson: row.get(9)?,
+                    tools_used: row.get(10)?,
+                    skills_invoked: row.get(11)?,
+                    tokens_used: row.get::<_, i64>(12)? as u64,
+                    duration_ms: row.get::<_, i64>(13)? as u64,
+                    consolidated: row.get(14)?,
+                    created_at: row.get(15)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(rows)
     }
@@ -159,29 +162,31 @@ impl Store {
                     consolidated, created_at
              FROM episodes
              WHERE consolidated = 0
-             ORDER BY created_at ASC"
+             ORDER BY created_at ASC",
         )?;
 
-        let rows = stmt.query_map([], |row| {
-            Ok(EpisodeRow {
-                id: row.get(0)?,
-                task_id: row.get(1)?,
-                agent_id: row.get(2)?,
-                project_id: row.get(3)?,
-                outcome: row.get(4)?,
-                what_worked: row.get(5)?,
-                what_failed: row.get(6)?,
-                root_cause: row.get(7)?,
-                strategy_for_next: row.get(8)?,
-                generalizable_lesson: row.get(9)?,
-                tools_used: row.get(10)?,
-                skills_invoked: row.get(11)?,
-                tokens_used: row.get::<_, i64>(12)? as u64,
-                duration_ms: row.get::<_, i64>(13)? as u64,
-                consolidated: row.get(14)?,
-                created_at: row.get(15)?,
-            })
-        })?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(EpisodeRow {
+                    id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    agent_id: row.get(2)?,
+                    project_id: row.get(3)?,
+                    outcome: row.get(4)?,
+                    what_worked: row.get(5)?,
+                    what_failed: row.get(6)?,
+                    root_cause: row.get(7)?,
+                    strategy_for_next: row.get(8)?,
+                    generalizable_lesson: row.get(9)?,
+                    tools_used: row.get(10)?,
+                    skills_invoked: row.get(11)?,
+                    tokens_used: row.get::<_, i64>(12)? as u64,
+                    duration_ms: row.get::<_, i64>(13)? as u64,
+                    consolidated: row.get(14)?,
+                    created_at: row.get(15)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(rows)
     }
@@ -197,16 +202,15 @@ impl Store {
     }
 
     pub fn count_episodes(&self) -> StoreResult<usize> {
-        let count: i64 = self.conn.query_row(
-            "SELECT count(*) FROM episodes",
-            [],
-            |row| row.get(0),
-        )?;
+        let count: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM episodes", [], |row| row.get(0))?;
         Ok(count as usize)
     }
 
     /// Browse episodes with optional filters for agent, project, outcome, and time range.
     /// All filter parameters are optional — `None` means "all".
+    #[allow(clippy::too_many_arguments)]
     pub fn browse_episodes(
         &self,
         agent_id: Option<&str>,
@@ -222,7 +226,7 @@ impl Store {
                     what_worked, what_failed, root_cause, strategy_for_next,
                     generalizable_lesson, tools_used, skills_invoked, tokens_used, duration_ms,
                     consolidated, created_at
-             FROM episodes WHERE 1=1"
+             FROM episodes WHERE 1=1",
         );
         let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
@@ -254,30 +258,36 @@ impl Store {
         let limit_idx = params.len();
         params.push(Box::new(offset as i64));
         let offset_idx = params.len();
-        sql.push_str(&format!(" ORDER BY created_at DESC LIMIT ?{} OFFSET ?{}", limit_idx, offset_idx));
+        sql.push_str(&format!(
+            " ORDER BY created_at DESC LIMIT ?{} OFFSET ?{}",
+            limit_idx, offset_idx
+        ));
 
-        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params.iter().map(|p| p.as_ref()).collect();
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(param_refs.as_slice(), |row| {
-            Ok(EpisodeRow {
-                id: row.get(0)?,
-                task_id: row.get(1)?,
-                agent_id: row.get(2)?,
-                project_id: row.get(3)?,
-                outcome: row.get(4)?,
-                what_worked: row.get(5)?,
-                what_failed: row.get(6)?,
-                root_cause: row.get(7)?,
-                strategy_for_next: row.get(8)?,
-                generalizable_lesson: row.get(9)?,
-                tools_used: row.get(10)?,
-                skills_invoked: row.get(11)?,
-                tokens_used: row.get::<_, i64>(12)? as u64,
-                duration_ms: row.get::<_, i64>(13)? as u64,
-                consolidated: row.get(14)?,
-                created_at: row.get(15)?,
-            })
-        })?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map(param_refs.as_slice(), |row| {
+                Ok(EpisodeRow {
+                    id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    agent_id: row.get(2)?,
+                    project_id: row.get(3)?,
+                    outcome: row.get(4)?,
+                    what_worked: row.get(5)?,
+                    what_failed: row.get(6)?,
+                    root_cause: row.get(7)?,
+                    strategy_for_next: row.get(8)?,
+                    generalizable_lesson: row.get(9)?,
+                    tools_used: row.get(10)?,
+                    skills_invoked: row.get(11)?,
+                    tokens_used: row.get::<_, i64>(12)? as u64,
+                    duration_ms: row.get::<_, i64>(13)? as u64,
+                    consolidated: row.get(14)?,
+                    created_at: row.get(15)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(rows)
     }
@@ -330,7 +340,10 @@ mod tests {
         let found = store.get_episode("ep-1").unwrap().unwrap();
         assert_eq!(found.id, "ep-1");
         assert_eq!(found.agent_id, "backend");
-        assert_eq!(found.generalizable_lesson.as_deref(), Some("always check types"));
+        assert_eq!(
+            found.generalizable_lesson.as_deref(),
+            Some("always check types")
+        );
     }
 
     #[test]
@@ -389,7 +402,9 @@ mod tests {
         let before = store.unconsolidated_episodes().unwrap();
         assert_eq!(before.len(), 1);
 
-        store.mark_episodes_consolidated(&["ep-1".to_string()]).unwrap();
+        store
+            .mark_episodes_consolidated(&["ep-1".to_string()])
+            .unwrap();
 
         let after = store.unconsolidated_episodes().unwrap();
         assert_eq!(after.len(), 0);
@@ -400,8 +415,12 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(store.count_episodes().unwrap(), 0);
 
-        store.insert_episode(&make_episode("ep-1", "backend", "proj-1", None)).unwrap();
-        store.insert_episode(&make_episode("ep-2", "backend", "proj-1", None)).unwrap();
+        store
+            .insert_episode(&make_episode("ep-1", "backend", "proj-1", None))
+            .unwrap();
+        store
+            .insert_episode(&make_episode("ep-2", "backend", "proj-1", None))
+            .unwrap();
 
         assert_eq!(store.count_episodes().unwrap(), 2);
     }
@@ -409,20 +428,32 @@ mod tests {
     #[test]
     fn test_browse_episodes_no_filters() {
         let store = Store::open_in_memory().unwrap();
-        store.insert_episode(&make_episode("ep-1", "backend", "proj-1", None)).unwrap();
-        store.insert_episode(&make_episode("ep-2", "frontend", "proj-2", None)).unwrap();
+        store
+            .insert_episode(&make_episode("ep-1", "backend", "proj-1", None))
+            .unwrap();
+        store
+            .insert_episode(&make_episode("ep-2", "frontend", "proj-2", None))
+            .unwrap();
 
-        let results = store.browse_episodes(None, None, None, None, None, 50, 0).unwrap();
+        let results = store
+            .browse_episodes(None, None, None, None, None, 50, 0)
+            .unwrap();
         assert_eq!(results.len(), 2);
     }
 
     #[test]
     fn test_browse_episodes_filter_by_agent() {
         let store = Store::open_in_memory().unwrap();
-        store.insert_episode(&make_episode("ep-1", "backend", "proj-1", None)).unwrap();
-        store.insert_episode(&make_episode("ep-2", "frontend", "proj-1", None)).unwrap();
+        store
+            .insert_episode(&make_episode("ep-1", "backend", "proj-1", None))
+            .unwrap();
+        store
+            .insert_episode(&make_episode("ep-2", "frontend", "proj-1", None))
+            .unwrap();
 
-        let results = store.browse_episodes(Some("backend"), None, None, None, None, 50, 0).unwrap();
+        let results = store
+            .browse_episodes(Some("backend"), None, None, None, None, 50, 0)
+            .unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].agent_id, "backend");
     }
@@ -430,10 +461,16 @@ mod tests {
     #[test]
     fn test_browse_episodes_filter_by_project() {
         let store = Store::open_in_memory().unwrap();
-        store.insert_episode(&make_episode("ep-1", "backend", "proj-1", None)).unwrap();
-        store.insert_episode(&make_episode("ep-2", "backend", "proj-2", None)).unwrap();
+        store
+            .insert_episode(&make_episode("ep-1", "backend", "proj-1", None))
+            .unwrap();
+        store
+            .insert_episode(&make_episode("ep-2", "backend", "proj-2", None))
+            .unwrap();
 
-        let results = store.browse_episodes(None, Some("proj-2"), None, None, None, 50, 0).unwrap();
+        let results = store
+            .browse_episodes(None, Some("proj-2"), None, None, None, 50, 0)
+            .unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].project_id, "proj-2");
     }
@@ -448,11 +485,15 @@ mod tests {
         store.insert_episode(&pass_ep).unwrap();
         store.insert_episode(&fail_ep).unwrap();
 
-        let pass_results = store.browse_episodes(None, None, Some("pass"), None, None, 50, 0).unwrap();
+        let pass_results = store
+            .browse_episodes(None, None, Some("pass"), None, None, 50, 0)
+            .unwrap();
         assert_eq!(pass_results.len(), 1);
         assert_eq!(pass_results[0].id, "ep-1");
 
-        let fail_results = store.browse_episodes(None, None, Some("fail"), None, None, 50, 0).unwrap();
+        let fail_results = store
+            .browse_episodes(None, None, Some("fail"), None, None, 50, 0)
+            .unwrap();
         assert_eq!(fail_results.len(), 1);
         assert_eq!(fail_results[0].id, "ep-2");
     }
@@ -471,11 +512,17 @@ mod tests {
         store.insert_episode(&ep2).unwrap();
         store.insert_episode(&ep3).unwrap();
 
-        let results = store.browse_episodes(
-            None, None, None,
-            Some("2026-03-01T00:00:00Z"), Some("2026-09-01T00:00:00Z"),
-            50, 0,
-        ).unwrap();
+        let results = store
+            .browse_episodes(
+                None,
+                None,
+                None,
+                Some("2026-03-01T00:00:00Z"),
+                Some("2026-09-01T00:00:00Z"),
+                50,
+                0,
+            )
+            .unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id, "ep-2");
     }
@@ -489,13 +536,19 @@ mod tests {
             store.insert_episode(&ep).unwrap();
         }
 
-        let page1 = store.browse_episodes(None, None, None, None, None, 2, 0).unwrap();
+        let page1 = store
+            .browse_episodes(None, None, None, None, None, 2, 0)
+            .unwrap();
         assert_eq!(page1.len(), 2);
 
-        let page2 = store.browse_episodes(None, None, None, None, None, 2, 2).unwrap();
+        let page2 = store
+            .browse_episodes(None, None, None, None, None, 2, 2)
+            .unwrap();
         assert_eq!(page2.len(), 2);
 
-        let page3 = store.browse_episodes(None, None, None, None, None, 2, 4).unwrap();
+        let page3 = store
+            .browse_episodes(None, None, None, None, None, 2, 4)
+            .unwrap();
         assert_eq!(page3.len(), 1);
     }
 
@@ -524,14 +577,23 @@ mod tests {
 
         // old-with-lesson should now be consolidated
         let found_ep1 = store.get_episode("ep-1").unwrap().unwrap();
-        assert!(found_ep1.consolidated, "ep-1 (old with lesson) should be consolidated");
+        assert!(
+            found_ep1.consolidated,
+            "ep-1 (old with lesson) should be consolidated"
+        );
 
         // recent-with-lesson should still be not consolidated
         let found_ep3 = store.get_episode("ep-3").unwrap().unwrap();
-        assert!(!found_ep3.consolidated, "ep-3 (recent with lesson) should not be consolidated");
+        assert!(
+            !found_ep3.consolidated,
+            "ep-3 (recent with lesson) should not be consolidated"
+        );
 
         // old-without-lesson should still be not consolidated
         let found_ep2 = store.get_episode("ep-2").unwrap().unwrap();
-        assert!(!found_ep2.consolidated, "ep-2 (old without lesson) should not be consolidated");
+        assert!(
+            !found_ep2.consolidated,
+            "ep-2 (old without lesson) should not be consolidated"
+        );
     }
 }

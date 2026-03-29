@@ -47,30 +47,56 @@ pub async fn list(repo: &Path) -> GitResult<Vec<Worktree>> {
 pub async fn create(repo: &Path, worktree_dir: &Path, branch: &str) -> GitResult<Worktree> {
     if !has_commits(repo).await {
         warn!(repo = %repo.display(), "empty repo detected — creating initial commit for worktree support");
-        git(repo, &[
-            "-c", "user.name=swxd",
-            "-c", "user.email=swxd@localhost",
-            "commit", "--allow-empty", "-m", "chore: initial commit (auto-created by swxd)",
-        ]).await?;
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=swxd",
+                "-c",
+                "user.email=swxd@localhost",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "chore: initial commit (auto-created by swxd)",
+            ],
+        )
+        .await?;
     }
 
     // If the repo has existing untracked/modified files (e.g., from a previous run),
     // commit them to the current branch so worktrees inherit the existing codebase.
-    let status = git(repo, &["status", "--porcelain"]).await.unwrap_or_default();
+    let status = git(repo, &["status", "--porcelain"])
+        .await
+        .unwrap_or_default();
     if !status.is_empty() {
         info!(repo = %repo.display(), "existing files detected — committing to current branch before worktree creation");
         let _ = git(repo, &["add", "-A"]).await;
-        let _ = git(repo, &[
-            "-c", "user.name=swxd",
-            "-c", "user.email=swxd@localhost",
-            "commit", "-m", "chore: commit existing project files (auto-created by swxd)",
-        ]).await;
+        let _ = git(
+            repo,
+            &[
+                "-c",
+                "user.name=swxd",
+                "-c",
+                "user.email=swxd@localhost",
+                "commit",
+                "-m",
+                "chore: commit existing project files (auto-created by swxd)",
+            ],
+        )
+        .await;
     }
 
-    git(repo, &[
-        "worktree", "add", "-b", branch,
-        &worktree_dir.to_string_lossy(),
-    ]).await?;
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            branch,
+            &worktree_dir.to_string_lossy(),
+        ],
+    )
+    .await?;
 
     // Ensure .swx directory exists in the worktree so auto-detect verification works
     let swx_dir = worktree_dir.join(".swx");
@@ -88,7 +114,16 @@ pub async fn create(repo: &Path, worktree_dir: &Path, branch: &str) -> GitResult
 
 /// Remove a worktree.
 pub async fn remove(repo: &Path, worktree_dir: &Path) -> GitResult<()> {
-    git(repo, &["worktree", "remove", "--force", &worktree_dir.to_string_lossy()]).await?;
+    git(
+        repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &worktree_dir.to_string_lossy(),
+        ],
+    )
+    .await?;
     info!(path = %worktree_dir.display(), "removed worktree");
     Ok(())
 }
@@ -111,10 +146,7 @@ const STALE_WORKTREE_AGE: Duration = Duration::from_secs(60 * 60); // 1 hour
 /// ArbiterHold, etc.) are **never** removed.
 ///
 /// Returns the number of worktrees removed.
-pub async fn cleanup_stale_worktrees(
-    project_root: &Path,
-    store: &StoreProxy,
-) -> usize {
+pub async fn cleanup_stale_worktrees(project_root: &Path, store: &StoreProxy) -> usize {
     let worktrees_dir = project_root.join(".worktrees");
     if !worktrees_dir.exists() {
         return 0;
@@ -252,8 +284,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         ops::git(&path, &["init"]).await.unwrap();
-        ops::git(&path, &["config", "user.email", "t@t.com"]).await.unwrap();
-        ops::git(&path, &["config", "user.name", "T"]).await.unwrap();
+        ops::git(&path, &["config", "user.email", "t@t.com"])
+            .await
+            .unwrap();
+        ops::git(&path, &["config", "user.name", "T"])
+            .await
+            .unwrap();
         fs::write(path.join("f.txt"), "x").unwrap();
         ops::git(&path, &["add", "."]).await.unwrap();
         ops::git(&path, &["commit", "-m", "init"]).await.unwrap();

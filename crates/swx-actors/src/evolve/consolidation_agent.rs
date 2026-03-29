@@ -17,11 +17,7 @@ pub struct ConsolidationAgent {
 }
 
 impl ConsolidationAgent {
-    pub fn new(
-        memory: Arc<MemoryStore>,
-        config: EvolutionConfig,
-        export_path: PathBuf,
-    ) -> Self {
+    pub fn new(memory: Arc<MemoryStore>, config: EvolutionConfig, export_path: PathBuf) -> Self {
         Self {
             state: AgentState::Idle,
             memory,
@@ -92,7 +88,11 @@ impl Actor for ConsolidationAgent {
         };
 
         // 4. Export patterns as markdown
-        if let Err(e) = self.memory.export_patterns_markdown(&self.export_path).await {
+        if let Err(e) = self
+            .memory
+            .export_patterns_markdown(&self.export_path)
+            .await
+        {
             tracing::warn!(error = %e, "markdown export failed");
         }
 

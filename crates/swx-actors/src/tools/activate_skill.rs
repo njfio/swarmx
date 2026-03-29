@@ -27,7 +27,11 @@ pub struct ActivateSkillTool {
 
 impl ActivateSkillTool {
     pub fn new(registry: Arc<SkillRegistry>, skills_tracker: Arc<Mutex<Vec<String>>>) -> Self {
-        Self { registry, shared_registry: None, skills_tracker }
+        Self {
+            registry,
+            shared_registry: None,
+            skills_tracker,
+        }
     }
 
     pub fn with_shared_registry(mut self, shared: Arc<std::sync::RwLock<SkillRegistry>>) -> Self {
@@ -60,25 +64,35 @@ impl Tool for ActivateSkillTool {
     }
 
     async fn execute(&self, params: serde_json::Value) -> Result<String, String> {
-        let skill_name = params.get("skill_name")
+        let skill_name = params
+            .get("skill_name")
             .and_then(|v| v.as_str())
             .ok_or_else(|| "missing required parameter: skill_name".to_string())?;
 
         // Stage 2: load full SKILL.md body
         let body = self.registry.load_body(skill_name).map_err(|_| {
-            let available: Vec<&str> = self.registry.all()
+            let available: Vec<&str> = self
+                .registry
+                .all()
                 .iter()
                 .map(|s| s.name.as_str())
                 .collect();
             format!(
                 "skill '{}' not found. Available skills: {}",
                 skill_name,
-                if available.is_empty() { "(none loaded)".to_string() } else { available.join(", ") }
+                if available.is_empty() {
+                    "(none loaded)".to_string()
+                } else {
+                    available.join(", ")
+                }
             )
         })?;
 
         // Stage 3: load references
-        let refs = self.registry.load_references(skill_name).unwrap_or_default();
+        let refs = self
+            .registry
+            .load_references(skill_name)
+            .unwrap_or_default();
 
         // Track this activation — AgentRunner drains this into the handoff,
         // and the Conductor records the invocation in the shared RwLock registry.
@@ -87,7 +101,10 @@ impl Tool for ActivateSkillTool {
         }
         // Record invocation in shared registry for dashboard telemetry.
         // Prefer the instance-level shared_registry if set; fall back to the global one.
-        let shared = self.shared_registry.as_ref().or_else(|| SHARED_REGISTRY.get());
+        let shared = self
+            .shared_registry
+            .as_ref()
+            .or_else(|| SHARED_REGISTRY.get());
         if let Some(shared) = shared {
             if let Ok(mut reg) = shared.write() {
                 reg.record_invocation(skill_name, true);
@@ -130,7 +147,9 @@ mod tests {
         let tracker = Arc::new(Mutex::new(Vec::new()));
         let tool = ActivateSkillTool::new(Arc::new(registry), tracker.clone());
 
-        let result = tool.execute(serde_json::json!({"skill_name": "test-skill"})).await;
+        let result = tool
+            .execute(serde_json::json!({"skill_name": "test-skill"}))
+            .await;
         assert!(result.is_ok());
         let text = result.unwrap();
         assert!(text.contains("# Skill: test-skill"));
@@ -149,7 +168,9 @@ mod tests {
         let tracker = Arc::new(Mutex::new(Vec::new()));
         let tool = ActivateSkillTool::new(Arc::new(registry), tracker.clone());
 
-        let result = tool.execute(serde_json::json!({"skill_name": "nope"})).await;
+        let result = tool
+            .execute(serde_json::json!({"skill_name": "nope"}))
+            .await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.contains("not found"));

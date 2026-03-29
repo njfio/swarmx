@@ -4,20 +4,25 @@ use crate::pb::WatchTaskRequest;
 use tokio_stream::StreamExt;
 
 pub async fn watch(target: &str, _format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
     println!("Watching task {}...", target);
     println!("(Ctrl+C to detach)\n");
 
-    let mut stream = client.watch_task(WatchTaskRequest {
-        task_id: target.to_string(),
-    }).await?.into_inner();
+    let mut stream = client
+        .watch_task(WatchTaskRequest {
+            task_id: target.to_string(),
+        })
+        .await?
+        .into_inner();
 
     while let Some(event) = stream.next().await {
         match event {
             Ok(ev) => {
-                println!("[{}] {} | {} | {}",
+                println!(
+                    "[{}] {} | {} | {}",
                     ev.timestamp.chars().take(19).collect::<String>(),
                     ev.agent_id,
                     ev.kind,

@@ -44,16 +44,24 @@ pub struct CancelOutput {
     pub state: String,
 }
 
-pub async fn create(description: &str, project_path: &str, format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+pub async fn create(
+    description: &str,
+    project_path: &str,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
-    let resp = client.create_task(CreateTaskRequest {
-        description: description.to_string(),
-        project_id: String::new(),
-        title: None,
-        project_path: project_path.to_string(),
-    }).await?.into_inner();
+    let resp = client
+        .create_task(CreateTaskRequest {
+            description: description.to_string(),
+            project_id: String::new(),
+            title: None,
+            project_path: project_path.to_string(),
+        })
+        .await?
+        .into_inner();
 
     let output = CreateOutput {
         task_id: resp.task_id,
@@ -71,12 +79,16 @@ pub async fn create(description: &str, project_path: &str, format: OutputFormat)
 }
 
 pub async fn show(task_id: &str, format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
-    let resp = client.get_task(GetTaskRequest {
-        task_id: task_id.to_string(),
-    }).await?.into_inner();
+    let resp = client
+        .get_task(GetTaskRequest {
+            task_id: task_id.to_string(),
+        })
+        .await?
+        .into_inner();
 
     let output = TaskShowOutput {
         id: resp.id,
@@ -96,7 +108,10 @@ pub async fn show(task_id: &str, format: OutputFormat) -> anyhow::Result<()> {
         if let Some(ref reason) = o.state_reason {
             println!("  Reason:      {}", reason);
         }
-        println!("  Agent:       {}", o.agent.as_deref().unwrap_or("unassigned"));
+        println!(
+            "  Agent:       {}",
+            o.agent.as_deref().unwrap_or("unassigned")
+        );
         println!("  Tokens used: {}", o.tokens_used);
         println!("  Created:     {}", o.created_at);
         println!("  Updated:     {}", o.updated_at);
@@ -121,13 +136,17 @@ pub async fn show(task_id: &str, format: OutputFormat) -> anyhow::Result<()> {
 }
 
 pub async fn list(state_filter: Option<String>, format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
-    let mut stream = client.list_tasks(ListTasksRequest {
-        project_id: None,
-        state_filter,
-    }).await?.into_inner();
+    let mut stream = client
+        .list_tasks(ListTasksRequest {
+            project_id: None,
+            state_filter,
+        })
+        .await?
+        .into_inner();
 
     let mut tasks: Vec<TaskShowOutput> = Vec::new();
     while let Some(resp) = stream.next().await {
@@ -150,7 +169,7 @@ pub async fn list(state_filter: Option<String>, format: OutputFormat) -> anyhow:
         if o.tasks.is_empty() {
             println!("No tasks found.");
         } else {
-            println!("{:<26}  {:<20}  {:<16}  {}", "ID", "TITLE", "STATE", "AGENT");
+            println!("{:<26}  {:<20}  {:<16}  AGENT", "ID", "TITLE", "STATE");
             println!("{}", "-".repeat(80));
             for t in &o.tasks {
                 let title = if t.title.chars().count() > 20 {
@@ -199,12 +218,16 @@ pub async fn list(state_filter: Option<String>, format: OutputFormat) -> anyhow:
 }
 
 pub async fn cancel(task_id: &str, format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
-    let resp = client.cancel_task(CancelTaskRequest {
-        task_id: task_id.to_string(),
-    }).await?.into_inner();
+    let resp = client
+        .cancel_task(CancelTaskRequest {
+            task_id: task_id.to_string(),
+        })
+        .await?
+        .into_inner();
 
     let output = CancelOutput {
         id: resp.id,

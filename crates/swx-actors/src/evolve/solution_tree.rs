@@ -155,10 +155,13 @@ impl SolutionTreeAgent {
                 continue;
             }
 
-            self.node_map.insert(node_id.clone(), NodeInfo {
-                _tree_id: tree_id.clone(),
-                _depth: 0,
-            });
+            self.node_map.insert(
+                node_id.clone(),
+                NodeInfo {
+                    _tree_id: tree_id.clone(),
+                    _depth: 0,
+                },
+            );
 
             // Dispatch TaskAssign with strategy-augmented description
             let augmented = format!(
@@ -231,13 +234,17 @@ impl SolutionTreeAgent {
         } else {
             NodeStatus::Failed
         };
-        if let Err(e) = self.store.update_tree_node_result(
-            &node_id,
-            status.as_str(),
-            Some(score),
-            Some(&summary),
-            Some(&now),
-        ).await {
+        if let Err(e) = self
+            .store
+            .update_tree_node_result(
+                &node_id,
+                status.as_str(),
+                Some(score),
+                Some(&summary),
+                Some(&now),
+            )
+            .await
+        {
             tracing::error!(error = %e, "failed to update tree node result");
         }
 
@@ -272,14 +279,15 @@ impl SolutionTreeAgent {
         let nodes = self.store.nodes_by_tree(&tree_id).await?;
 
         // Find best passing branch at current depth
-        let current_nodes: Vec<&TreeNodeRow> = nodes.iter()
-            .filter(|n| n.depth == current_depth)
-            .collect();
+        let current_nodes: Vec<&TreeNodeRow> =
+            nodes.iter().filter(|n| n.depth == current_depth).collect();
 
-        let winner = current_nodes.iter()
+        let winner = current_nodes
+            .iter()
             .filter(|n| n.status == NodeStatus::Passed.as_str())
             .max_by(|a, b| {
-                a.score.unwrap_or(0.0)
+                a.score
+                    .unwrap_or(0.0)
                     .partial_cmp(&b.score.unwrap_or(0.0))
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
@@ -291,10 +299,15 @@ impl SolutionTreeAgent {
             let branches_explored = nodes.len() as u32;
 
             // Mark winner and prune losers
-            self.store.update_tree_node_result(
-                &winner_id, NodeStatus::Winner.as_str(),
-                winner_score, None, None,
-            ).await?;
+            self.store
+                .update_tree_node_result(
+                    &winner_id,
+                    NodeStatus::Winner.as_str(),
+                    winner_score,
+                    None,
+                    None,
+                )
+                .await?;
             self.store.prune_tree_losers(&tree_id, &winner_id).await?;
 
             // Clean up loser worktrees
@@ -327,10 +340,12 @@ impl SolutionTreeAgent {
             tracing::info!(depth = current_depth + 1, "expanding tree to next depth");
 
             // Find best failed branch to expand from
-            let best_failed = current_nodes.iter()
+            let best_failed = current_nodes
+                .iter()
                 .filter(|n| n.status == NodeStatus::Failed.as_str())
                 .max_by(|a, b| {
-                    a.score.unwrap_or(0.0)
+                    a.score
+                        .unwrap_or(0.0)
                         .partial_cmp(&b.score.unwrap_or(0.0))
                         .unwrap_or(std::cmp::Ordering::Equal)
                 });
@@ -341,10 +356,9 @@ impl SolutionTreeAgent {
 
                 // Generate new strategies branching from parent
                 let task_desc = search.task_description.clone();
-                let new_strategies = self.generate_expansion_strategies(
-                    &task_desc,
-                    &parent_strategy,
-                ).await;
+                let new_strategies = self
+                    .generate_expansion_strategies(&task_desc, &parent_strategy)
+                    .await;
 
                 if new_strategies.is_empty() {
                     // Can't expand further
@@ -352,7 +366,11 @@ impl SolutionTreeAgent {
                     self.node_map.clear();
                     self.state = AgentState::Idle;
                     return Ok(vec![complete_message(
-                        task_id, None, nodes.len() as u32, current_depth + 1, None,
+                        task_id,
+                        None,
+                        nodes.len() as u32,
+                        current_depth + 1,
+                        None,
                     )]);
                 }
 
@@ -362,13 +380,12 @@ impl SolutionTreeAgent {
 
                 for (i, strategy) in new_strategies.iter().enumerate() {
                     let node_id = Ulid::new().to_string();
-                    let branch_name = format!("tree-{}-d{}-b{}",
-                        &tree_id[..8], new_depth, i);
+                    let branch_name = format!("tree-{}-d{}-b{}", &tree_id[..8], new_depth, i);
                     let worktree_dir = self.repo_path.join(".worktrees").join(&branch_name);
 
-                    match swx_git::worktree::create(
-                        &self.repo_path, &worktree_dir, &branch_name
-                    ).await {
+                    match swx_git::worktree::create(&self.repo_path, &worktree_dir, &branch_name)
+                        .await
+                    {
                         Ok(_) => {}
                         Err(e) => {
                             tracing::warn!(error = %e, "failed to create worktree for expansion");
@@ -397,10 +414,13 @@ impl SolutionTreeAgent {
                         continue;
                     }
 
-                    self.node_map.insert(node_id.clone(), NodeInfo {
-                        _tree_id: tree_id.clone(),
-                        _depth: new_depth,
-                    });
+                    self.node_map.insert(
+                        node_id.clone(),
+                        NodeInfo {
+                            _tree_id: tree_id.clone(),
+                            _depth: new_depth,
+                        },
+                    );
 
                     let augmented = format!(
                         "[Solution Tree Branch {}/{} — Depth {}]\n\
@@ -434,7 +454,11 @@ impl SolutionTreeAgent {
                     self.node_map.clear();
                     self.state = AgentState::Idle;
                     return Ok(vec![complete_message(
-                        task_id, None, nodes.len() as u32, current_depth + 1, None,
+                        task_id,
+                        None,
+                        nodes.len() as u32,
+                        current_depth + 1,
+                        None,
                     )]);
                 }
                 if let Some(ref mut s) = self.active_search {
@@ -453,7 +477,11 @@ impl SolutionTreeAgent {
         self.state = AgentState::Idle;
 
         Ok(vec![complete_message(
-            task_id, None, branches_explored, current_depth + 1, None,
+            task_id,
+            None,
+            branches_explored,
+            current_depth + 1,
+            None,
         )])
     }
 
@@ -502,19 +530,25 @@ impl SolutionTreeAgent {
         let mut full_response = String::new();
         let model_name = self.gateway.model_for_agent(&self.id()).await;
 
-        match self
-            .gateway
-            .chat(&self.id(), &call_id, messages, &[])
-            .await
-        {
+        match self.gateway.chat(&self.id(), &call_id, messages, &[]).await {
             Ok(stream) => {
                 tokio::pin!(stream);
                 while let Some(event) = stream.next().await {
                     match event {
                         ChatEvent::TextDelta(text) => full_response.push_str(&text),
-                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
+                        ChatEvent::Done {
+                            input_tokens,
+                            output_tokens,
+                            ..
+                        } => {
                             self.gateway
-                                .record_usage_for_agent(&call_id, "solution_tree", &model_name, input_tokens, output_tokens)
+                                .record_usage_for_agent(
+                                    &call_id,
+                                    "solution_tree",
+                                    &model_name,
+                                    input_tokens,
+                                    output_tokens,
+                                )
                                 .await;
                         }
                         ChatEvent::Error(e) => {
@@ -609,10 +643,16 @@ mod tests {
 
     #[test]
     fn node_status_roundtrip() {
-        for status in [NodeStatus::Pending, NodeStatus::Executing, NodeStatus::Passed,
-                       NodeStatus::Failed, NodeStatus::Pruned, NodeStatus::Winner] {
+        for status in [
+            NodeStatus::Pending,
+            NodeStatus::Executing,
+            NodeStatus::Passed,
+            NodeStatus::Failed,
+            NodeStatus::Pruned,
+            NodeStatus::Winner,
+        ] {
             let s = status.as_str();
-            let parsed = NodeStatus::from_str(s);
+            let parsed = NodeStatus::parse(s);
             assert_eq!(parsed, Some(status));
         }
     }

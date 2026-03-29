@@ -29,29 +29,37 @@ pub struct SkillShowOutput {
 }
 
 pub async fn list(agent: Option<&str>, format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
-    let resp = client.list_skills(ListSkillsRequest {
-        agent_id: agent.map(|s| s.to_string()),
-    }).await?.into_inner();
+    let resp = client
+        .list_skills(ListSkillsRequest {
+            agent_id: agent.map(|s| s.to_string()),
+        })
+        .await?
+        .into_inner();
 
     let output = SkillListOutput {
-        skills: resp.skills.into_iter().map(|s| SkillEntryOutput {
-            id: s.id,
-            name: s.name,
-            description: s.description,
-            owner: s.owner,
-            version: s.version,
-            invocation_count: s.invocation_count,
-        }).collect(),
+        skills: resp
+            .skills
+            .into_iter()
+            .map(|s| SkillEntryOutput {
+                id: s.id,
+                name: s.name,
+                description: s.description,
+                owner: s.owner,
+                version: s.version,
+                invocation_count: s.invocation_count,
+            })
+            .collect(),
     };
 
     format.print(&output, |o| {
         if o.skills.is_empty() {
             println!("No skills found.");
         } else {
-            println!("{:<30}  {:<25}  {:<15}  {}", "ID", "NAME", "OWNER", "DESCRIPTION");
+            println!("{:<30}  {:<25}  {:<15}  DESCRIPTION", "ID", "NAME", "OWNER");
             println!("{}", "-".repeat(100));
             for s in &o.skills {
                 let desc = if s.description.len() > 50 {
@@ -68,12 +76,16 @@ pub async fn list(agent: Option<&str>, format: OutputFormat) -> anyhow::Result<(
 }
 
 pub async fn show(skill_id: &str, format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
-    let resp = client.get_skill(GetSkillRequest {
-        skill_id: skill_id.to_string(),
-    }).await?.into_inner();
+    let resp = client
+        .get_skill(GetSkillRequest {
+            skill_id: skill_id.to_string(),
+        })
+        .await?
+        .into_inner();
 
     let output = SkillShowOutput {
         id: resp.id,

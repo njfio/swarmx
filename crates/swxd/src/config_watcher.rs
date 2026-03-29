@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use swx_core::config::{ConductorConfig, EvolutionConfig, ProjectFile};
 use tokio::sync::{mpsc, watch};
-use tracing::{info, warn, error};
+use tracing::{error, info, warn};
 
 /// Events emitted when configuration files change.
 #[derive(Debug, Clone)]
@@ -23,25 +23,21 @@ impl ConfigWatcher {
         let (tx, rx) = mpsc::channel::<ConfigChange>(16);
         let path_for_handler = project_toml.clone();
 
-        let mut watcher = notify::recommended_watcher(
-            move |res: Result<Event, notify::Error>| {
-                match res {
-                    Ok(event) => {
-                        if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
-                            if let Err(e) = Self::reload_and_send(&path_for_handler, &tx) {
-                                warn!(error = %e, "failed to reload config");
-                            }
+        let mut watcher =
+            notify::recommended_watcher(move |res: Result<Event, notify::Error>| match res {
+                Ok(event) => {
+                    if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
+                        if let Err(e) = Self::reload_and_send(&path_for_handler, &tx) {
+                            warn!(error = %e, "failed to reload config");
                         }
                     }
-                    Err(e) => {
-                        error!(error = %e, "config watcher error");
-                    }
                 }
-            },
-        )?;
+                Err(e) => {
+                    error!(error = %e, "config watcher error");
+                }
+            })?;
 
-        let watch_dir = project_toml.parent()
-            .unwrap_or_else(|| Path::new("."));
+        let watch_dir = project_toml.parent().unwrap_or_else(|| Path::new("."));
         watcher.watch(watch_dir, RecursiveMode::NonRecursive)?;
 
         info!(path = %project_toml.display(), "config watcher started");
@@ -52,10 +48,7 @@ impl ConfigWatcher {
         })
     }
 
-    fn reload_and_send(
-        path: &Path,
-        tx: &mpsc::Sender<ConfigChange>,
-    ) -> anyhow::Result<()> {
+    fn reload_and_send(path: &Path, tx: &mpsc::Sender<ConfigChange>) -> anyhow::Result<()> {
         let contents = std::fs::read_to_string(path)?;
         let project_file: ProjectFile = toml::from_str(&contents)?;
 
@@ -129,26 +122,32 @@ mod tests {
         fs::create_dir_all(&swx_dir).unwrap();
         let config_path = swx_dir.join("project.toml");
 
-        fs::write(&config_path, r#"
+        fs::write(
+            &config_path,
+            r#"
 [conductor]
 max_amend_attempts = 3
 planning_enabled = false
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         let mut watcher = ConfigWatcher::start(config_path.clone()).unwrap();
 
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-        fs::write(&config_path, r#"
+        fs::write(
+            &config_path,
+            r#"
 [conductor]
 max_amend_attempts = 7
 planning_enabled = true
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
-        let change = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            watcher.changes.recv(),
-        ).await;
+        let change =
+            tokio::time::timeout(std::time::Duration::from_secs(5), watcher.changes.recv()).await;
 
         match change {
             Ok(Some(ConfigChange::ConductorConfig(cfg))) => {
@@ -168,11 +167,15 @@ planning_enabled = true
         let dir = tempdir().unwrap();
         let config_path = dir.path().join("project.toml");
 
-        fs::write(&config_path, r#"
+        fs::write(
+            &config_path,
+            r#"
 [conductor]
 max_amend_attempts = 10
 planning_enabled = true
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         let (tx, _rx) = mpsc::channel(16);
         ConfigWatcher::reload_and_send(&config_path, &tx).unwrap();

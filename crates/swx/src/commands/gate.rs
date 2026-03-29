@@ -18,21 +18,29 @@ pub struct GateStatusOutput {
 }
 
 pub async fn status(task_id: &str, format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
-    let resp = client.get_gate_status(GetGateStatusRequest {
-        task_id: task_id.to_string(),
-    }).await?.into_inner();
+    let resp = client
+        .get_gate_status(GetGateStatusRequest {
+            task_id: task_id.to_string(),
+        })
+        .await?
+        .into_inner();
 
     let output = GateStatusOutput {
         task_id: resp.task_id,
-        gates: resp.gates.into_iter().map(|entry| GateEntry {
-            gate: entry.gate,
-            status: entry.status,
-            output: entry.output,
-            checked_at: entry.checked_at,
-        }).collect(),
+        gates: resp
+            .gates
+            .into_iter()
+            .map(|entry| GateEntry {
+                gate: entry.gate,
+                status: entry.status,
+                output: entry.output,
+                checked_at: entry.checked_at,
+            })
+            .collect(),
     };
 
     format.print(&output, |o| {

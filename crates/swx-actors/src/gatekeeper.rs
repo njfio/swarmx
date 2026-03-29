@@ -1,7 +1,8 @@
 use std::path::Path;
 
+use swx_core::artifact::ArtifactAction;
 use swx_core::gate::{GateId, GateResult, GateStatus};
-use swx_core::skill::{ScriptResult, SkillInvocationResult, SkillTrigger, detect_triggers};
+use swx_core::skill::{detect_triggers, ScriptResult, SkillInvocationResult, SkillTrigger};
 use swx_core::task::{Task, TaskState};
 use swx_memory::SkillRegistry;
 use swx_sandbox::verification;
@@ -40,11 +41,7 @@ impl GateKeeper {
     /// Conditions:
     /// - Verification stack passes (or skipped if no config)
     /// - Task has at least one artifact in outputs
-    pub async fn check_gate3(
-        &self,
-        task: &Task,
-        worktree_path: &Path,
-    ) -> GateResult {
+    pub async fn check_gate3(&self, task: &Task, worktree_path: &Path) -> GateResult {
         info!(task = %task.id, "checking gate 3: implementation complete");
 
         // Check artifacts
@@ -59,22 +56,39 @@ impl GateKeeper {
             return result;
         }
 
-        // Verify at least one artifact actually exists on disk.
-        // Agents may report write_file calls that silently failed.
-        let files_exist = task.outputs.iter().any(|a| {
-            let path = worktree_path.join(&a.path);
-            path.exists()
-        });
-        if !files_exist {
-            let artifact_paths: Vec<String> = task.outputs.iter()
-                .take(5)
-                .map(|a| a.path.to_string_lossy().to_string())
-                .collect();
+        // Verify every reported artifact matches its expected disk state.
+        let mismatches: Vec<String> = task
+            .outputs
+            .iter()
+            .filter_map(|artifact| {
+                let path = worktree_path.join(&artifact.path);
+                let exists = path.exists();
+                match artifact.action {
+                    ArtifactAction::Created
+                    | ArtifactAction::Modified
+                    | ArtifactAction::Reviewed
+                        if !exists =>
+                    {
+                        Some(format!(
+                            "{:?} missing: {}",
+                            artifact.action,
+                            artifact.path.display()
+                        ))
+                    }
+                    ArtifactAction::Deleted if exists => {
+                        Some(format!("Deleted still exists: {}", artifact.path.display()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if !mismatches.is_empty() {
+            let artifact_paths: Vec<String> = mismatches.into_iter().take(5).collect();
             let result = GateResult::new(
                 GateId::Gate3Implementation,
                 task.id,
                 GateStatus::Failed,
-                format!("artifacts reported but none exist on disk: {:?}", artifact_paths),
+                format!("artifact disk-state mismatch: {:?}", artifact_paths),
             );
             self.record(&result).await;
             return result;
@@ -89,7 +103,10 @@ impl GateKeeper {
             }
             None => {
                 warn!(task = %task.id, "no .swx/verification.toml found — gate 3 verification skipped. Create .swx/verification.toml with [verification] commands = [...] to enable.");
-                (GateStatus::Skipped, "no .swx/verification.toml found".into())
+                (
+                    GateStatus::Skipped,
+                    "no .swx/verification.toml found".into(),
+                )
             }
         };
 
@@ -99,12 +116,7 @@ impl GateKeeper {
             GateStatus::Failed => GateStatus::Failed,
         };
 
-        let result = GateResult::new(
-            GateId::Gate3Implementation,
-            task.id,
-            gate_status,
-            output,
-        );
+        let result = GateResult::new(GateId::Gate3Implementation, task.id, gate_status, output);
         self.record(&result).await;
         result
     }
@@ -118,13 +130,25 @@ impl GateKeeper {
     pub async fn check_gate5(&self, task: &Task) -> GateResult {
         info!(task = %task.id, "checking gate 5: merge ready");
 
-        // Check Gate 3 passed — skip for parent tasks whose sub-tasks each passed Gate 3
-        let is_parent = self.store.list_tasks(None, None).await.ok()
-            .map(|tasks| tasks.iter().any(|t| t.parent_id == Some(task.id)))
-            .unwrap_or(false);
+        // Parent tasks don't have their own implementation artifacts. They are merge-ready
+        // only when every non-cancelled child task has passed Gate 3 and reached a successful
+        // post-execution state.
+        let child_tasks = self
+            .store
+            .list_tasks(None, None)
+            .await
+            .ok()
+            .map(|tasks| {
+                tasks
+                    .into_iter()
+                    .filter(|t| t.parent_id == Some(task.id))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
 
-        if !is_parent {
-            let gate3_passed = self.store
+        if child_tasks.is_empty() {
+            let gate3_passed = self
+                .store
                 .get_latest_gate_result(&task.id, GateId::Gate3Implementation)
                 .await
                 .ok()
@@ -143,7 +167,45 @@ impl GateKeeper {
                 return result;
             }
         } else {
-            info!(task = %task.id, "parent task — skipping gate 3 check (sub-tasks passed individually)");
+            let mut blocking_children = Vec::new();
+            for child in child_tasks
+                .iter()
+                .filter(|t| !matches!(t.state, TaskState::Cancelled))
+            {
+                let child_gate3_passed = self
+                    .store
+                    .get_latest_gate_result(&child.id, GateId::Gate3Implementation)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|r| r.passed())
+                    .unwrap_or(false);
+                let child_merge_ready = matches!(
+                    child.state,
+                    TaskState::Merged | TaskState::Verified | TaskState::Closed
+                );
+
+                if !child_gate3_passed || !child_merge_ready {
+                    blocking_children.push(format!(
+                        "{} ({:?}, gate3={})",
+                        child.id, child.state, child_gate3_passed
+                    ));
+                }
+            }
+
+            if !blocking_children.is_empty() {
+                let result = GateResult::new(
+                    GateId::Gate5MergeReady,
+                    task.id,
+                    GateStatus::Failed,
+                    format!(
+                        "child tasks not ready for parent merge: {:?}",
+                        blocking_children.into_iter().take(5).collect::<Vec<_>>()
+                    ),
+                );
+                self.record(&result).await;
+                return result;
+            }
         }
 
         // Check task state
@@ -189,11 +251,7 @@ impl GateKeeper {
     ///
     /// On pass: task transitions to Verified → Closed.
     /// On fail: task transitions to Reverting (Conductor initiates revert).
-    pub async fn check_gate6(
-        &self,
-        task: &Task,
-        target_worktree: &Path,
-    ) -> GateResult {
+    pub async fn check_gate6(&self, task: &Task, target_worktree: &Path) -> GateResult {
         info!(task = %task.id, "checking gate 6: post-merge verified");
 
         // Must be in Merged state
@@ -209,7 +267,8 @@ impl GateKeeper {
         }
 
         // Gate 5 must have passed
-        let gate5_passed = self.store
+        let gate5_passed = self
+            .store
             .get_latest_gate_result(&task.id, GateId::Gate5MergeReady)
             .await
             .ok()
@@ -238,7 +297,10 @@ impl GateKeeper {
             }
             None => {
                 warn!(task = %task.id, "no .swx/verification.toml found — gate 6 post-merge verification skipped. Create .swx/verification.toml with [verification] commands = [...] to enable.");
-                (GateStatus::Skipped, "no .swx/verification.toml found".into())
+                (
+                    GateStatus::Skipped,
+                    "no .swx/verification.toml found".into(),
+                )
             }
         };
 
@@ -247,12 +309,7 @@ impl GateKeeper {
             GateStatus::Failed => GateStatus::Failed,
         };
 
-        let result = GateResult::new(
-            GateId::Gate6PostMerge,
-            task.id,
-            gate_status,
-            output,
-        );
+        let result = GateResult::new(GateId::Gate6PostMerge, task.id, gate_status, output);
         self.record(&result).await;
         result
     }
@@ -266,7 +323,11 @@ impl GateKeeper {
         self.check_triggers_with_actions(changed_files, &[])
     }
 
-    pub fn check_triggers_with_actions(&self, changed_files: &[String], actions: &[&str]) -> TriggerResult {
+    pub fn check_triggers_with_actions(
+        &self,
+        changed_files: &[String],
+        actions: &[&str],
+    ) -> TriggerResult {
         let triggers = swx_core::skill::detect_triggers_with_actions(changed_files, actions);
         let skills_to_invoke: Vec<String> = triggers
             .iter()
@@ -407,12 +468,12 @@ impl GateKeeper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
     use swx_core::id::ProjectId;
     use swx_core::skill::SkillTrigger;
     use swx_core::task::Task;
     use swx_memory::SkillRegistry;
-    use std::fs;
 
     fn test_store() -> SharedStore {
         StoreProxy::new_in_memory().unwrap()
@@ -488,6 +549,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gate3_fails_when_any_created_artifact_is_missing() {
+        let store = test_store();
+        let mut task = Task::new("test".into(), "desc".into(), ProjectId::new());
+        task.outputs.push(Artifact {
+            path: "src/main.rs".into(),
+            action: ArtifactAction::Created,
+            checksum: Sha256("abc123".into()),
+            description: "present file".into(),
+        });
+        task.outputs.push(Artifact {
+            path: "src/lib.rs".into(),
+            action: ArtifactAction::Created,
+            checksum: Sha256("def456".into()),
+            description: "missing file".into(),
+        });
+        store.insert_task(&task).await.unwrap();
+
+        let gk = GateKeeper::new(store);
+        let dir = tempfile::tempdir().unwrap();
+        let swx_dir = dir.path().join(".swx");
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&swx_dir).unwrap();
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(
+            swx_dir.join("verification.toml"),
+            "[verification]\ncommands = [\"echo ok\"]\n",
+        )
+        .unwrap();
+        fs::write(src_dir.join("main.rs"), "fn main() {}").unwrap();
+
+        let result = gk.check_gate3(&task, dir.path()).await;
+        assert!(!result.passed());
+        assert!(result.output.contains("src/lib.rs"));
+    }
+
+    #[tokio::test]
+    async fn gate3_passes_deleted_artifact_when_file_is_absent() {
+        let store = test_store();
+        let mut task = Task::new("test".into(), "desc".into(), ProjectId::new());
+        task.outputs.push(Artifact {
+            path: "src/old.rs".into(),
+            action: ArtifactAction::Deleted,
+            checksum: Sha256("abc123".into()),
+            description: "deleted file".into(),
+        });
+        store.insert_task(&task).await.unwrap();
+
+        let gk = GateKeeper::new(store);
+        let dir = tempfile::tempdir().unwrap();
+        let swx_dir = dir.path().join(".swx");
+        fs::create_dir_all(&swx_dir).unwrap();
+        fs::write(
+            swx_dir.join("verification.toml"),
+            "[verification]\ncommands = [\"echo ok\"]\n",
+        )
+        .unwrap();
+
+        let result = gk.check_gate3(&task, dir.path()).await;
+        assert!(result.passed());
+    }
+
+    #[tokio::test]
+    async fn gate3_fails_deleted_artifact_when_file_still_exists() {
+        let store = test_store();
+        let mut task = Task::new("test".into(), "desc".into(), ProjectId::new());
+        task.outputs.push(Artifact {
+            path: "src/old.rs".into(),
+            action: ArtifactAction::Deleted,
+            checksum: Sha256("abc123".into()),
+            description: "deleted file".into(),
+        });
+        store.insert_task(&task).await.unwrap();
+
+        let gk = GateKeeper::new(store);
+        let dir = tempfile::tempdir().unwrap();
+        let swx_dir = dir.path().join(".swx");
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&swx_dir).unwrap();
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(
+            swx_dir.join("verification.toml"),
+            "[verification]\ncommands = [\"echo ok\"]\n",
+        )
+        .unwrap();
+        fs::write(src_dir.join("old.rs"), "fn old() {}").unwrap();
+
+        let result = gk.check_gate3(&task, dir.path()).await;
+        assert!(!result.passed());
+        assert!(result.output.contains("Deleted still exists"));
+    }
+
+    #[tokio::test]
     async fn gate5_passes_when_gate3_passed_and_in_review() {
         let store = test_store();
         let mut task = insert_test_task(&store).await;
@@ -526,6 +679,62 @@ mod tests {
         assert!(result.output.contains("gate 3 has not passed"));
     }
 
+    #[tokio::test]
+    async fn parent_gate5_fails_when_child_is_not_gate3_complete() {
+        let store = test_store();
+        let mut parent = Task::new("parent".into(), "parent desc".into(), ProjectId::new());
+        let mut child = Task::new("child".into(), "child desc".into(), parent.project);
+        child.parent_id = Some(parent.id);
+        child.branch = Some(format!("task/{}", child.id));
+        store.insert_task(&parent).await.unwrap();
+        store.insert_task(&child).await.unwrap();
+
+        let _ = parent.transition(TaskState::Assigned);
+        let _ = parent.transition(TaskState::InProgress);
+        let _ = parent.transition(TaskState::InReview);
+
+        let gk = GateKeeper::new(store);
+        let result = gk.check_gate5(&parent).await;
+        assert!(!result.passed());
+        assert!(result.output.contains("child tasks not ready"));
+    }
+
+    #[tokio::test]
+    async fn parent_gate5_passes_when_children_are_terminal_and_gate3_passed() {
+        let store = test_store();
+        let mut parent = Task::new("parent".into(), "parent desc".into(), ProjectId::new());
+        let mut child = Task::new("child".into(), "child desc".into(), parent.project);
+        child.parent_id = Some(parent.id);
+        child.branch = Some(format!("task/{}", child.id));
+        let _ = child.transition(TaskState::Assigned);
+        let _ = child.transition(TaskState::InProgress);
+        let _ = child.transition(TaskState::InReview);
+        let _ = child.transition(TaskState::Approved);
+        let _ = child.transition(TaskState::Merged);
+        let _ = child.transition(TaskState::Verified);
+        let _ = child.transition(TaskState::Closed);
+
+        store.insert_task(&parent).await.unwrap();
+        store.insert_task(&child).await.unwrap();
+        store
+            .insert_gate_result(&GateResult::new(
+                GateId::Gate3Implementation,
+                child.id,
+                GateStatus::Passed,
+                "ok".into(),
+            ))
+            .await
+            .unwrap();
+
+        let _ = parent.transition(TaskState::Assigned);
+        let _ = parent.transition(TaskState::InProgress);
+        let _ = parent.transition(TaskState::InReview);
+
+        let gk = GateKeeper::new(store);
+        let result = gk.check_gate5(&parent).await;
+        assert!(result.passed());
+    }
+
     #[test]
     fn check_triggers_code_changed() {
         let store = test_store();
@@ -534,7 +743,9 @@ mod tests {
         let files = vec!["src/main.rs".to_string()];
         let result = gk.check_triggers(&files);
         assert!(result.triggers.contains(&SkillTrigger::CodeChanged));
-        assert!(result.skills_to_invoke.contains(&"code-change-verification".to_string()));
+        assert!(result
+            .skills_to_invoke
+            .contains(&"code-change-verification".to_string()));
     }
 
     #[test]
@@ -590,7 +801,9 @@ mod tests {
         let gk = GateKeeper::new(store);
 
         let worktree = tempfile::tempdir().unwrap();
-        let result = gk.invoke_skill("test-skill", &registry, worktree.path()).await;
+        let result = gk
+            .invoke_skill("test-skill", &registry, worktree.path())
+            .await;
 
         assert!(result.success);
         assert!(result.body_loaded);
@@ -609,7 +822,8 @@ mod tests {
         fs::write(
             skill_dir.join("SKILL.md"),
             "---\nname: fail-skill\ndescription: A failing skill\nowner: any\n---\n\nBody.",
-        ).unwrap();
+        )
+        .unwrap();
 
         let scripts_dir = skill_dir.join("scripts");
         fs::create_dir_all(&scripts_dir).unwrap();
@@ -620,7 +834,9 @@ mod tests {
         let gk = GateKeeper::new(store);
 
         let worktree = tempfile::tempdir().unwrap();
-        let result = gk.invoke_skill("fail-skill", &registry, worktree.path()).await;
+        let result = gk
+            .invoke_skill("fail-skill", &registry, worktree.path())
+            .await;
 
         assert!(!result.success);
         assert!(result.body_loaded);
@@ -636,14 +852,17 @@ mod tests {
         fs::write(
             skill_dir.join("SKILL.md"),
             "---\nname: simple-skill\ndescription: No scripts\nowner: any\n---\n\nJust body.",
-        ).unwrap();
+        )
+        .unwrap();
 
         let registry = SkillRegistry::load(dir.path(), None).unwrap();
         let store = test_store();
         let gk = GateKeeper::new(store);
 
         let worktree = tempfile::tempdir().unwrap();
-        let result = gk.invoke_skill("simple-skill", &registry, worktree.path()).await;
+        let result = gk
+            .invoke_skill("simple-skill", &registry, worktree.path())
+            .await;
 
         assert!(result.success);
         assert!(result.body_loaded);
@@ -679,7 +898,8 @@ mod tests {
         fs::write(
             swx_dir.join("verification.toml"),
             "[verification]\ncommands = [\"echo ok\"]\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         let result = gk.check_gate6(&task, dir.path()).await;
         assert!(result.passed());
@@ -713,7 +933,8 @@ mod tests {
         fs::write(
             swx_dir.join("verification.toml"),
             "[verification]\ncommands = [\"false\"]\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         let result = gk.check_gate6(&task, dir.path()).await;
         assert!(!result.passed());

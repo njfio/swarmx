@@ -3,8 +3,7 @@ use std::sync::Arc;
 
 use arrow_array::types::Float32Type;
 use arrow_array::{
-    FixedSizeListArray, Float32Array, RecordBatch, RecordBatchIterator,
-    StringArray, UInt32Array,
+    FixedSizeListArray, Float32Array, RecordBatch, RecordBatchIterator, StringArray, UInt32Array,
 };
 use arrow_schema::{DataType, Field, Schema};
 use futures::TryStreamExt;
@@ -60,7 +59,9 @@ impl VectorStore {
         let store = Self { db, dimensions };
 
         // Create table if it doesn't exist.
-        let tables = store.db.table_names()
+        let tables = store
+            .db
+            .table_names()
             .execute()
             .await
             .map_err(|e| IndexError::StoreError(format!("failed to list tables: {e}")))?;
@@ -118,7 +119,9 @@ impl VectorStore {
         let updated = StringArray::from_iter_values(chunks.iter().map(|c| c.updated_at.as_str()));
 
         let vectors = FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
-            chunks.iter().map(|c| Some(c.vector.iter().map(|v| Some(*v)))),
+            chunks
+                .iter()
+                .map(|c| Some(c.vector.iter().map(|v| Some(*v)))),
             dim,
         );
 
@@ -150,17 +153,15 @@ impl VectorStore {
         }
 
         let batch = self.chunks_to_batch(chunks)?;
-        let table = self.db
+        let table = self
+            .db
             .open_table(TABLE_NAME)
             .execute()
             .await
             .map_err(|e| IndexError::StoreError(format!("failed to open table: {e}")))?;
 
         table
-            .add(RecordBatchIterator::new(
-                vec![Ok(batch)],
-                self.schema(),
-            ))
+            .add(RecordBatchIterator::new(vec![Ok(batch)], self.schema()))
             .execute()
             .await
             .map_err(|e| IndexError::StoreError(format!("failed to add records: {e}")))?;
@@ -171,7 +172,8 @@ impl VectorStore {
 
     /// Delete all chunks for a given file path.
     pub async fn delete_by_file(&self, file: &Path) -> Result<(), IndexError> {
-        let table = self.db
+        let table = self
+            .db
             .open_table(TABLE_NAME)
             .execute()
             .await
@@ -195,7 +197,8 @@ impl VectorStore {
         top_k: usize,
         filter: Option<&str>,
     ) -> Result<Vec<SearchHit>, IndexError> {
-        let table = self.db
+        let table = self
+            .db
             .open_table(TABLE_NAME)
             .execute()
             .await
@@ -203,7 +206,8 @@ impl VectorStore {
 
         use lancedb::query::{ExecutableQuery, QueryBase};
 
-        let mut query = table.vector_search(vector)
+        let mut query = table
+            .vector_search(vector)
             .map_err(|e| IndexError::StoreError(format!("vector search failed: {e}")))?;
         query = query.limit(top_k);
         if let Some(f) = filter {
@@ -220,28 +224,53 @@ impl VectorStore {
 
         let mut hits = Vec::new();
         for batch in &batches {
-            let ids = batch.column_by_name("id")
+            let ids = batch
+                .column_by_name("id")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let files = batch.column_by_name("file")
+            let files = batch
+                .column_by_name("file")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let start_lines = batch.column_by_name("start_line")
+            let start_lines = batch
+                .column_by_name("start_line")
                 .and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
-            let end_lines = batch.column_by_name("end_line")
+            let end_lines = batch
+                .column_by_name("end_line")
                 .and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
-            let symbols = batch.column_by_name("symbol")
+            let symbols = batch
+                .column_by_name("symbol")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let kinds = batch.column_by_name("symbol_kind")
+            let kinds = batch
+                .column_by_name("symbol_kind")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let languages = batch.column_by_name("language")
+            let languages = batch
+                .column_by_name("language")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let contents = batch.column_by_name("content")
+            let contents = batch
+                .column_by_name("content")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let distances = batch.column_by_name("_distance")
+            let distances = batch
+                .column_by_name("_distance")
                 .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
 
-            let (Some(ids), Some(files), Some(start_lines), Some(end_lines),
-                 Some(symbols), Some(kinds), Some(languages), Some(contents)) =
-                (ids, files, start_lines, end_lines, symbols, kinds, languages, contents)
+            let (
+                Some(ids),
+                Some(files),
+                Some(start_lines),
+                Some(end_lines),
+                Some(symbols),
+                Some(kinds),
+                Some(languages),
+                Some(contents),
+            ) = (
+                ids,
+                files,
+                start_lines,
+                end_lines,
+                symbols,
+                kinds,
+                languages,
+                contents,
+            )
             else {
                 continue;
             };
@@ -266,7 +295,8 @@ impl VectorStore {
 
     /// Count total rows in the table.
     pub async fn count(&self) -> Result<usize, IndexError> {
-        let table = self.db
+        let table = self
+            .db
             .open_table(TABLE_NAME)
             .execute()
             .await
@@ -309,12 +339,14 @@ mod tests {
 
     fn random_vector(dim: usize, seed: u64) -> Vec<f32> {
         let mut state = seed;
-        (0..dim).map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state as f32 / u64::MAX as f32) * 2.0 - 1.0
-        }).collect()
+        (0..dim)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state as f32 / u64::MAX as f32) * 2.0 - 1.0
+            })
+            .collect()
     }
 
     #[tokio::test]
@@ -366,14 +398,22 @@ mod tests {
         let query_vec = random_vector(128, 42);
         let chunks = vec![
             make_stored_chunk("id1", "/tmp/a.rs", "fn rust_fn() {}", query_vec.clone()),
-            make_stored_chunk("id2", "/tmp/b.py", "def py_fn(): pass", random_vector(128, 2)),
+            make_stored_chunk(
+                "id2",
+                "/tmp/b.py",
+                "def py_fn(): pass",
+                random_vector(128, 2),
+            ),
         ];
         // Set different languages
         let mut chunks = chunks;
         chunks[1].language = "Python".to_string();
         store.insert(&chunks).await.unwrap();
 
-        let results = store.search(&query_vec, 10, Some("language = 'Rust'")).await.unwrap();
+        let results = store
+            .search(&query_vec, 10, Some("language = 'Rust'"))
+            .await
+            .unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].language, "Rust");
     }
@@ -391,7 +431,10 @@ mod tests {
         store.insert(&chunks).await.unwrap();
         assert_eq!(store.count().await.unwrap(), 3);
 
-        store.delete_by_file(std::path::Path::new("/tmp/a.rs")).await.unwrap();
+        store
+            .delete_by_file(std::path::Path::new("/tmp/a.rs"))
+            .await
+            .unwrap();
         assert_eq!(store.count().await.unwrap(), 1);
     }
 
@@ -400,9 +443,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = VectorStore::open(dir.path(), 128).await.unwrap();
 
-        let chunks = vec![
-            make_stored_chunk("id1", "/tmp/a.rs", "fn a() {}", random_vector(128, 1)),
-        ];
+        let chunks = vec![make_stored_chunk(
+            "id1",
+            "/tmp/a.rs",
+            "fn a() {}",
+            random_vector(128, 1),
+        )];
         store.insert(&chunks).await.unwrap();
         assert_eq!(store.count().await.unwrap(), 1);
 

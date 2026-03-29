@@ -17,6 +17,12 @@ impl CompleteReviewTool {
     }
 }
 
+impl Default for CompleteReviewTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[async_trait]
 impl Tool for CompleteReviewTool {
     fn name(&self) -> &str {
@@ -78,14 +84,18 @@ impl Tool for CompleteReviewTool {
             .ok_or_else(|| "missing 'verdict' field".to_string())?;
 
         if verdict != "approved" && verdict != "request_changes" {
-            return Err(format!("invalid verdict '{}': must be 'approved' or 'request_changes'", verdict));
+            return Err(format!(
+                "invalid verdict '{}': must be 'approved' or 'request_changes'",
+                verdict
+            ));
         }
 
         let summary = params["summary"]
             .as_str()
             .ok_or_else(|| "missing 'summary' field".to_string())?;
 
-        let findings = params.get("findings")
+        let findings = params
+            .get("findings")
             .and_then(|f| f.as_array())
             .cloned()
             .unwrap_or_default();
@@ -117,10 +127,12 @@ mod tests {
     #[tokio::test]
     async fn approved_without_findings() {
         let tool = CompleteReviewTool::new();
-        let result = tool.execute(serde_json::json!({
-            "verdict": "approved",
-            "summary": "Code looks good, all criteria met."
-        })).await;
+        let result = tool
+            .execute(serde_json::json!({
+                "verdict": "approved",
+                "summary": "Code looks good, all criteria met."
+            }))
+            .await;
         assert!(result.is_ok());
         let output: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(output["verdict"], "approved");
@@ -131,18 +143,20 @@ mod tests {
     #[tokio::test]
     async fn request_changes_with_findings() {
         let tool = CompleteReviewTool::new();
-        let result = tool.execute(serde_json::json!({
-            "verdict": "request_changes",
-            "summary": "Missing error handling.",
-            "findings": [
-                {
-                    "severity": "major",
-                    "file": "src/auth.rs",
-                    "line": 42,
-                    "description": "No error handling for invalid tokens"
-                }
-            ]
-        })).await;
+        let result = tool
+            .execute(serde_json::json!({
+                "verdict": "request_changes",
+                "summary": "Missing error handling.",
+                "findings": [
+                    {
+                        "severity": "major",
+                        "file": "src/auth.rs",
+                        "line": 42,
+                        "description": "No error handling for invalid tokens"
+                    }
+                ]
+            }))
+            .await;
         assert!(result.is_ok());
         let output: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(output["verdict"], "request_changes");
@@ -152,10 +166,12 @@ mod tests {
     #[tokio::test]
     async fn request_changes_without_findings_errors() {
         let tool = CompleteReviewTool::new();
-        let result = tool.execute(serde_json::json!({
-            "verdict": "request_changes",
-            "summary": "Something is wrong."
-        })).await;
+        let result = tool
+            .execute(serde_json::json!({
+                "verdict": "request_changes",
+                "summary": "Something is wrong."
+            }))
+            .await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("no findings provided"));
     }
@@ -163,10 +179,12 @@ mod tests {
     #[tokio::test]
     async fn invalid_verdict_errors() {
         let tool = CompleteReviewTool::new();
-        let result = tool.execute(serde_json::json!({
-            "verdict": "maybe",
-            "summary": "I'm not sure."
-        })).await;
+        let result = tool
+            .execute(serde_json::json!({
+                "verdict": "maybe",
+                "summary": "I'm not sure."
+            }))
+            .await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("invalid verdict"));
     }
@@ -174,18 +192,22 @@ mod tests {
     #[tokio::test]
     async fn missing_verdict_errors() {
         let tool = CompleteReviewTool::new();
-        let result = tool.execute(serde_json::json!({
-            "summary": "Missing verdict field."
-        })).await;
+        let result = tool
+            .execute(serde_json::json!({
+                "summary": "Missing verdict field."
+            }))
+            .await;
         assert!(result.is_err());
     }
 
     #[tokio::test]
     async fn missing_summary_errors() {
         let tool = CompleteReviewTool::new();
-        let result = tool.execute(serde_json::json!({
-            "verdict": "approved"
-        })).await;
+        let result = tool
+            .execute(serde_json::json!({
+                "verdict": "approved"
+            }))
+            .await;
         assert!(result.is_err());
     }
 
