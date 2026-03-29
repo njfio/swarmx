@@ -3228,70 +3228,116 @@ impl Conductor {
             if let Some(cfg) = config {
                 let result = verification::run_verification(&wt, &cfg).await;
                 if result.status != swx_core::gate::GateStatus::Passed {
-                    warn!(parent = %parent_id, output = %result.output,
-                        "consolidated build failed, holding parent");
+                    // Fix 1: Parent Build Fix Loop — allow up to 3 fix attempts
+                    // before escalating to arbiter hold.
+                    let fix_attempts = parent.gate3_failure_count;
+                    if fix_attempts < 3 {
+                        parent.gate3_failure_count = parent.gate3_failure_count.saturating_add(1);
+                        parent.agent = Some(AgentId::Backend);
+                        if let Err(e) = parent.transition(TaskState::InProgress) {
+                            warn!(parent = %parent_id, error = %e,
+                                "can't transition parent for fix, escalating");
+                            self.escalate_to_arbiter_hold(parent_id,
+                                &format!("consolidated build failed (transition error: {}): {}",
+                                    e, result.output)).await;
+                            return;
+                        }
+                        self.update_task_in_store(&parent).await;
+
+                        warn!(parent = %parent_id, attempt = fix_attempts + 1,
+                            "consolidated build failed, dispatching fix agent");
+                        self.emit_state_change(parent_id, None, "integration_fix",
+                            Some(format!("build failed, dispatching fix (attempt {})",
+                                fix_attempts + 1))).await;
+
+                        let fix_desc = format!(
+                            "INTEGRATION FIX: The complete project fails to build after \
+                            all sub-tasks merged.\nBuild errors:\n{}\n\n\
+                            Fix these compilation/type errors in the worktree. \
+                            Read .swx/docs/architecture.md for type contracts. \
+                            Search for existing type definitions before creating new ones. \
+                            Import types from the shared types file — do NOT redefine them.",
+                            result.output
+                        );
+                        let fix_msg = Message::new(
+                            AgentId::Conductor, AgentId::Backend,
+                            MessageKind::TaskAssign, parent_id,
+                            MessagePayload::TaskAssign {
+                                description: fix_desc,
+                                worktree_path: Some(wt.clone()),
+                            },
+                        );
+                        self.gateway.set_task_budget(
+                            &parent_id.to_string(), self.task_budget_default).await;
+                        self.route_to_agent_nonblocking(&fix_msg);
+                        return;
+                    }
+                    // Max fix attempts exhausted
                     self.escalate_to_arbiter_hold(parent_id,
-                        &format!("consolidated build failed: {}", result.output)).await;
+                        &format!("consolidated build failed after {} fix attempts: {}",
+                            fix_attempts, result.output)).await;
                     return;
                 }
                 info!(parent = %parent_id, "consolidated build verification passed");
             }
         }
 
-        // Transition: Blocked → InProgress → InReview → Approved
-        // (Parent task itself doesn't need re-execution; sub-tasks already did the work)
+        // Fix 2: Final QA Pass — dispatch QA agent for integration check
+        // before advancing to Gate 5. The QA response flows through the
+        // existing assurance pipeline (approve → Gate 5, issues → resolver).
+        info!(parent = %parent_id, "dispatching final integration QA check");
+
+        let sibling_count = {
+            if let Ok(all) = self.store.list_tasks(None, None).await {
+                all.iter().filter(|t| t.parent_id == Some(parent_id)).count()
+            } else { 0 }
+        };
+
+        let qa_desc = format!(
+            "FINAL INTEGRATION QA: All {} sub-tasks merged. Project compiles.\n\
+            Run the FULL application end-to-end:\n\
+            1. Start the application\n\
+            2. Verify it loads completely (not stuck on loading/splash screen)\n\
+            3. Check for console errors, runtime crashes\n\
+            4. Run browser tests if web app\n\
+            5. Report ALL errors found\n\n\
+            Original task: {}",
+            sibling_count, parent.description
+        );
+
+        // Transition: Blocked → InProgress → InReview for QA
         if let Err(e) = parent.transition(TaskState::InProgress) {
-            error!(task = %parent_id, error = %e, "failed to unblock parent");
-            return;
+            error!(task = %parent_id, error = %e, "failed to transition parent for QA");
+            // Try continuing if already past InProgress
         }
         self.update_task_in_store(&parent).await;
-
         if let Err(e) = parent.transition(TaskState::InReview) {
             error!(task = %parent_id, error = %e, "failed to transition parent to InReview");
-            return;
         }
         self.update_task_in_store(&parent).await;
 
-        // Run Gate 5 for parent and record it (so Gate 6 can verify it passed)
-        let gate5_result = self.gatekeeper.check_gate5(&parent).await;
-        if !gate5_result.passed() {
-            warn!(parent = %parent_id, output = %gate5_result.output, "parent gate 5 failed");
-            self.escalate_to_arbiter_hold(parent_id, &format!("parent gate 5 failed: {}", gate5_result.output)).await;
-            return;
-        }
+        // Set up assurance tracking for just QA
+        self.assurance_state.insert(parent_id, AssuranceState {
+            pending: [AgentId::Qa].into_iter().collect(),
+            collected_feedback: Vec::new(),
+        });
 
-        if let Err(e) = parent.transition(TaskState::Approved) {
-            error!(task = %parent_id, error = %e, "failed to transition parent to Approved");
-            return;
-        }
-        self.update_task_in_store(&parent).await;
-        self.emit_state_change(parent_id, parent.agent.clone(), "approved",
-            Some("all sub-tasks completed, parent ready for merge".into())).await;
-
-        // Route to @merger
-        if self.agents.contains_key(&AgentId::Merger) {
-            let merge_msg = Message::new(
-                AgentId::Conductor,
-                AgentId::Merger,
-                MessageKind::MergeRequest,
-                parent_id,
-                MessagePayload::MergeRequest {
-                    branch: parent_branch,
-                    target: self.config.merge_target.clone(),
-                    repo_path,
-                },
-            );
-            info!(task = %parent_id, "routing parent task to @merger for git merge");
-            self.route_to_agent_nonblocking(&merge_msg);
-        } else {
-            if let Err(e) = parent.transition(TaskState::Merged) {
-                error!(task = %parent_id, error = %e, "failed to transition parent to Merged");
-                return;
-            }
-            self.update_task_in_store(&parent).await;
-            self.emit_state_change(parent_id, parent.agent.clone(), "merged", None).await;
-            self.post_merge_actions(&parent).await;
-        }
+        let qa_worktree = self.worktree_paths.get(&parent_id).cloned();
+        let qa_msg = Message::new(
+            AgentId::Conductor, AgentId::Qa,
+            MessageKind::ReviewRequest, parent_id,
+            MessagePayload::ReviewRequest {
+                description: qa_desc,
+                handoff_summary: format!("{} sub-tasks completed", sibling_count),
+                acceptance_criteria: None,
+                worktree_path: qa_worktree,
+            },
+        );
+        self.gateway.set_task_budget(
+            &parent_id.to_string(), self.task_budget_default).await;
+        self.route_to_agent_nonblocking(&qa_msg);
+        // Return here — QA response will flow through the assurance pipeline
+        // which calls advance_through_gate5 on approval.
     }
 
     async fn handle_merge_complete(&mut self, msg: &Message) {
