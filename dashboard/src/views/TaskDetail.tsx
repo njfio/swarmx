@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { useTaskMessages } from '../hooks/useTaskMessages';
 
 interface TaskDetailProps {
   taskId: string;
@@ -122,14 +123,11 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     refetchInterval: 5000,
   });
   const {
-    data: report,
-    isError: reportIsError,
-    error: reportError,
-  } = useQuery({
-    queryKey: ['report', taskId],
-    queryFn: () => api.getTaskReport(taskId),
-    refetchInterval: 10000,
-  });
+    data: messages,
+    isLoading: messagesLoading,
+    isError: messagesIsError,
+    error: messagesError,
+  } = useTaskMessages(taskId);
 
   const invalidateTask = () => {
     queryClient.invalidateQueries({ queryKey: ['task', taskId] });
@@ -571,25 +569,29 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
       )}
 
       {/* Message history */}
-      {reportIsError && (
+      {messagesIsError && (
         <div className="rounded border border-red-800/40 bg-red-950/40 px-3 py-2 text-xs text-red-300">
-          Failed to load message history: {getErrorMessage(reportError, 'Unknown error')}
+          Failed to load message history: {getErrorMessage(messagesError, 'Unknown error')}
         </div>
       )}
 
-      {report && (
+      {!messagesIsError && (
         <div>
           <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-2">
             Message History
-            <span className="text-zinc-600 font-normal ml-1">({report.messages.length})</span>
+            <span className="text-zinc-600 font-normal ml-1">({messages?.length ?? 0})</span>
           </h3>
-          {report.messages.length === 0 ? (
+          {messagesLoading ? (
+            <div className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-500 animate-pulse">
+              Loading message history...
+            </div>
+          ) : !messages || messages.length === 0 ? (
             <div className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-500">
               No message history yet.
             </div>
           ) : (
             <div className="space-y-1.5 max-h-96 overflow-y-auto">
-              {report.messages.map((msg) => (
+              {messages.map((msg) => (
                 <div key={msg.id} className="p-2 bg-zinc-800/60 rounded text-xs border border-zinc-800">
                   <div className="flex justify-between text-zinc-500">
                     <span className="font-mono">
@@ -600,7 +602,9 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                   <div className="text-zinc-300 mt-1">
                     <span className="text-zinc-500">{msg.kind}</span>
                     {msg.payload && (
-                      <span className="text-zinc-400 ml-1">{msg.payload.slice(0, 200)}</span>
+                      <span className="text-zinc-400 ml-1">
+                        {JSON.stringify(msg.payload).slice(0, 200)}
+                      </span>
                     )}
                   </div>
                 </div>
