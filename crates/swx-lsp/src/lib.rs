@@ -1,7 +1,7 @@
-pub mod types;
 pub(crate) mod config;
-pub(crate) mod transport;
 pub(crate) mod server;
+pub(crate) mod transport;
+pub mod types;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -311,7 +311,9 @@ pub fn parse_locations(value: serde_json::Value) -> Vec<LspLocation> {
                 if let Some(target_uri) = item.get("targetUri").and_then(|v| v.as_str()) {
                     // LocationLink
                     let uri = lsp_types::Uri::from_str(target_uri).ok()?;
-                    let range = item.get("targetSelectionRange").or_else(|| item.get("targetRange"))?;
+                    let range = item
+                        .get("targetSelectionRange")
+                        .or_else(|| item.get("targetRange"))?;
                     let start = range.get("start")?;
                     let line = start.get("line")?.as_u64()? as usize;
                     let col = start.get("character")?.as_u64()? as usize;
@@ -328,7 +330,10 @@ pub fn parse_locations(value: serde_json::Value) -> Vec<LspLocation> {
             .collect(),
         single @ serde_json::Value::Object(_) => {
             let lsp_loc: Option<lsp_types::Location> = serde_json::from_value(single).ok();
-            lsp_loc.and_then(|l| LspLocation::from_lsp(&l)).into_iter().collect()
+            lsp_loc
+                .and_then(|l| LspLocation::from_lsp(&l))
+                .into_iter()
+                .collect()
         }
         _ => vec![],
     }
@@ -357,7 +362,8 @@ pub fn parse_workspace_edit(value: serde_json::Value) -> Vec<LspTextEdit> {
             };
             if let Some(arr) = edits_val.as_array() {
                 for edit_val in arr {
-                    if let Ok(te) = serde_json::from_value::<lsp_types::TextEdit>(edit_val.clone()) {
+                    if let Ok(te) = serde_json::from_value::<lsp_types::TextEdit>(edit_val.clone())
+                    {
                         if let Some(lsp_edit) = LspTextEdit::from_lsp(&uri, &te) {
                             edits.push(lsp_edit);
                         }
@@ -384,7 +390,8 @@ pub fn parse_workspace_edit(value: serde_json::Value) -> Vec<LspTextEdit> {
             if let Some(edit_arr) = doc_change.get("edits").and_then(|e| e.as_array()) {
                 for edit_val in edit_arr {
                     // May be TextEdit or AnnotatedTextEdit; both have `range` and `newText`.
-                    if let Ok(te) = serde_json::from_value::<lsp_types::TextEdit>(edit_val.clone()) {
+                    if let Ok(te) = serde_json::from_value::<lsp_types::TextEdit>(edit_val.clone())
+                    {
                         if let Some(lsp_edit) = LspTextEdit::from_lsp(&uri, &te) {
                             edits.push(lsp_edit);
                         }

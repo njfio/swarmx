@@ -7,7 +7,7 @@ use tracing::{debug, info, warn};
 
 use crate::cache::{CacheConfig, CacheStats, ResponseCache};
 use crate::provider::*;
-use crate::resilience::{CircuitBreaker, RateLimiter, RetryConfig, with_retry};
+use crate::resilience::{with_retry, CircuitBreaker, RateLimiter, RetryConfig};
 use swx_core::agent::{AgentId, AgentPool};
 
 /// Cost in microcents (1 microcent = $0.000001). Use u64 to avoid f64 atomics.
@@ -38,7 +38,7 @@ fn price_per_token(model: &str) -> (u64, u64) {
 /// Static 2-tier model assignment: cheap models for planning/assurance, expensive for execution.
 #[derive(Clone, Debug)]
 pub struct ModelTiers {
-    pub cheap: String,    // for planning + assurance agents
+    pub cheap: String,     // for planning + assurance agents
     pub expensive: String, // for execution agents
 }
 
@@ -53,7 +53,7 @@ pub struct LlmGateway {
     session_cost_microcents: AtomicU64,
     session_budget: Option<u64>,
     task_budgets: RwLock<HashMap<String, (u64, u64)>>, // task_id -> (budget, used)
-    agent_tokens: RwLock<HashMap<String, u64>>,          // agent_name -> total tokens used
+    agent_tokens: RwLock<HashMap<String, u64>>,        // agent_name -> total tokens used
     retry_config: RetryConfig,
     circuit_breaker: Arc<CircuitBreaker>,
     rate_limiter: Arc<RateLimiter>,
@@ -123,7 +123,10 @@ impl LlmGateway {
 
     /// Update a single agent's model routing at runtime (hot-reload).
     pub async fn set_agent_model(&self, agent_key: &str, model_id: String) {
-        self.model_routing.write().await.insert(agent_key.to_string(), model_id);
+        self.model_routing
+            .write()
+            .await
+            .insert(agent_key.to_string(), model_id);
     }
 
     /// Get the current model routing table (for API exposure).
@@ -155,7 +158,10 @@ impl LlmGateway {
     }
 
     pub async fn set_task_budget(&self, task_id: &str, budget: u64) {
-        self.task_budgets.write().await.insert(task_id.to_string(), (budget, 0));
+        self.task_budgets
+            .write()
+            .await
+            .insert(task_id.to_string(), (budget, 0));
     }
 
     pub async fn chat(
@@ -173,7 +179,12 @@ impl LlmGateway {
             }
             let threshold = (budget as f64 * 0.8) as u64;
             if used >= threshold {
-                warn!(used, budget, "session token budget at {}%", (used * 100) / budget);
+                warn!(
+                    used,
+                    budget,
+                    "session token budget at {}%",
+                    (used * 100) / budget
+                );
             }
         }
 
@@ -202,14 +213,15 @@ impl LlmGateway {
         // Route gpt-* models to OpenAI OAuth provider when available,
         // otherwise route through OpenRouter (where the credits are).
         // Fall back to other providers only if OpenRouter is not configured.
-        let provider = if model.starts_with("gpt-") && self.providers.contains_key("openai_oauth") {
-            self.providers.get("openai_oauth").cloned()
-        } else if self.providers.contains_key("openrouter") {
-            self.providers.get("openrouter").cloned()
-        } else {
-            self.providers.values().next().cloned()
-        }
-        .ok_or_else(|| anyhow::anyhow!("no LLM provider configured"))?;
+        let provider =
+            if model.starts_with("gpt-") && self.providers.contains_key("openai_oauth") {
+                self.providers.get("openai_oauth").cloned()
+            } else if self.providers.contains_key("openrouter") {
+                self.providers.get("openrouter").cloned()
+            } else {
+                self.providers.values().next().cloned()
+            }
+            .ok_or_else(|| anyhow::anyhow!("no LLM provider configured"))?;
 
         info!(agent = %agent, model = %model, task = %task_id, "LLM request");
 
@@ -232,9 +244,7 @@ impl LlmGateway {
             let model_config = model_config.clone();
             let msgs = msgs.clone();
             let tool_defs = tool_defs.clone();
-            async move {
-                provider.chat(&msgs, &tool_defs, &model_config).await
-            }
+            async move { provider.chat(&msgs, &tool_defs, &model_config).await }
         })
         .await;
 
@@ -264,18 +274,33 @@ impl LlmGateway {
         Ok(Box::pin(wrapped))
     }
 
-    pub async fn record_usage(&self, task_id: &str, model: &str, input_tokens: u64, output_tokens: u64) {
-        self.record_usage_for_agent(task_id, "", model, input_tokens, output_tokens).await;
+    pub async fn record_usage(
+        &self,
+        task_id: &str,
+        model: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) {
+        self.record_usage_for_agent(task_id, "", model, input_tokens, output_tokens)
+            .await;
     }
 
-    pub async fn record_usage_for_agent(&self, task_id: &str, agent_name: &str, model: &str, input_tokens: u64, output_tokens: u64) {
+    pub async fn record_usage_for_agent(
+        &self,
+        task_id: &str,
+        agent_name: &str,
+        model: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) {
         let total = input_tokens + output_tokens;
         self.session_tokens.fetch_add(total, Ordering::Relaxed);
 
         // Accumulate cost in microcents. Prices are per-million tokens.
         let (input_price, output_price) = price_per_token(model);
         let cost = (input_tokens * input_price + output_tokens * output_price) / 1_000_000;
-        self.session_cost_microcents.fetch_add(cost, Ordering::Relaxed);
+        self.session_cost_microcents
+            .fetch_add(cost, Ordering::Relaxed);
 
         let mut budgets = self.task_budgets.write().await;
         if let Some((_budget, used)) = budgets.get_mut(task_id) {
@@ -325,7 +350,10 @@ impl LlmGateway {
         // For runtime updates we'd need interior mutability; for now this is a no-op
         // placeholder that logs the intent. The budget is enforced in chat().
         if let Some(b) = budget {
-            info!(budget = b, "session budget update requested (requires restart to take effect)");
+            info!(
+                budget = b,
+                "session budget update requested (requires restart to take effect)"
+            );
         }
     }
 }
@@ -341,12 +369,10 @@ mod tests {
         let mock = Arc::new(MockProvider::new(vec![MockResponse::done()]));
         gw.add_provider("mock", mock);
 
-        let stream = gw.chat(
-            &AgentId::Backend,
-            "task-1",
-            &[],
-            &[],
-        ).await.unwrap();
+        let stream = gw
+            .chat(&AgentId::Backend, "task-1", &[], &[])
+            .await
+            .unwrap();
 
         let events: Vec<ChatEvent> = tokio_stream::StreamExt::collect(stream).await;
         assert!(!events.is_empty());
@@ -359,8 +385,14 @@ mod tests {
         routing.insert("tester".into(), "claude-sonnet-4-6".into());
         gw.set_model_routing(routing).await;
 
-        assert_eq!(gw.model_for_agent(&AgentId::Tester).await, "claude-sonnet-4-6");
-        assert_eq!(gw.model_for_agent(&AgentId::Backend).await, "claude-opus-4-6");
+        assert_eq!(
+            gw.model_for_agent(&AgentId::Tester).await,
+            "claude-sonnet-4-6"
+        );
+        assert_eq!(
+            gw.model_for_agent(&AgentId::Backend).await,
+            "claude-opus-4-6"
+        );
     }
 
     #[tokio::test]
@@ -388,7 +420,8 @@ mod tests {
         gw.set_model_tiers(ModelTiers {
             cheap: "cheap-model".into(),
             expensive: "expensive-model".into(),
-        }).await;
+        })
+        .await;
 
         // Planning agents → cheap
         assert_eq!(gw.model_for_agent(&AgentId::Spec).await, "cheap-model");
@@ -401,17 +434,32 @@ mod tests {
         assert_eq!(gw.model_for_agent(&AgentId::Security).await, "cheap-model");
 
         // Execution agents → expensive
-        assert_eq!(gw.model_for_agent(&AgentId::Backend).await, "expensive-model");
-        assert_eq!(gw.model_for_agent(&AgentId::Frontend).await, "expensive-model");
+        assert_eq!(
+            gw.model_for_agent(&AgentId::Backend).await,
+            "expensive-model"
+        );
+        assert_eq!(
+            gw.model_for_agent(&AgentId::Frontend).await,
+            "expensive-model"
+        );
 
         // Orchestration → expensive (not planning/assurance)
-        assert_eq!(gw.model_for_agent(&AgentId::Conductor).await, "expensive-model");
+        assert_eq!(
+            gw.model_for_agent(&AgentId::Conductor).await,
+            "expensive-model"
+        );
 
         // Per-agent override takes priority over tiers
         gw.set_agent_model("backend", "override-model".into()).await;
-        assert_eq!(gw.model_for_agent(&AgentId::Backend).await, "override-model");
+        assert_eq!(
+            gw.model_for_agent(&AgentId::Backend).await,
+            "override-model"
+        );
         // Other execution agents still use tier
-        assert_eq!(gw.model_for_agent(&AgentId::Frontend).await, "expensive-model");
+        assert_eq!(
+            gw.model_for_agent(&AgentId::Frontend).await,
+            "expensive-model"
+        );
     }
 
     #[tokio::test]
@@ -425,14 +473,19 @@ mod tests {
 
         let result = gw.chat(&AgentId::Backend, "task-1", &[], &[]).await;
         assert!(result.is_err());
-        assert!(result.err().unwrap().to_string().contains("budget exhausted"));
+        assert!(result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("budget exhausted"));
     }
 
     #[tokio::test]
     async fn gateway_token_tracking() {
         let gw = LlmGateway::new("test".into(), None);
         gw.set_task_budget("task-1", 1000).await;
-        gw.record_usage("task-1", "claude-sonnet-4-6", 200, 100).await;
+        gw.record_usage("task-1", "claude-sonnet-4-6", 200, 100)
+            .await;
         assert_eq!(gw.session_tokens_used(), 300);
     }
 
@@ -441,12 +494,14 @@ mod tests {
         let gw = LlmGateway::new("test".into(), None);
         // 1M input tokens of opus = $15 = 1_500_000_000 microcents
         // 1M output tokens of opus = $75 = 7_500_000_000 microcents
-        gw.record_usage("task-1", "claude-opus-4", 1_000_000, 0).await;
+        gw.record_usage("task-1", "claude-opus-4", 1_000_000, 0)
+            .await;
         // Cost: 1_000_000 * 15_000 / 1_000_000 = 15_000 microcents = $0.00015
         assert_eq!(gw.session_cost_microcents(), 15_000);
 
         // Add some output tokens
-        gw.record_usage("task-1", "claude-opus-4", 0, 1_000_000).await;
+        gw.record_usage("task-1", "claude-opus-4", 0, 1_000_000)
+            .await;
         // Cost: 1_000_000 * 75_000 / 1_000_000 = 75_000 microcents
         assert_eq!(gw.session_cost_microcents(), 15_000 + 75_000);
 
@@ -460,15 +515,18 @@ mod tests {
         let gw = LlmGateway::new("test".into(), None);
 
         // Sonnet: 1M input = 3_000 microcents
-        gw.record_usage("task-1", "claude-sonnet-4", 1_000_000, 0).await;
+        gw.record_usage("task-1", "claude-sonnet-4", 1_000_000, 0)
+            .await;
         assert_eq!(gw.session_cost_microcents(), 3_000);
 
         // Haiku: 1M input = 250 microcents
-        gw.record_usage("task-2", "claude-haiku-3.5", 1_000_000, 0).await;
+        gw.record_usage("task-2", "claude-haiku-3.5", 1_000_000, 0)
+            .await;
         assert_eq!(gw.session_cost_microcents(), 3_000 + 250);
 
         // Unknown model defaults to sonnet pricing
-        gw.record_usage("task-3", "unknown-model", 1_000_000, 0).await;
+        gw.record_usage("task-3", "unknown-model", 1_000_000, 0)
+            .await;
         assert_eq!(gw.session_cost_microcents(), 3_000 + 250 + 3_000);
     }
 }

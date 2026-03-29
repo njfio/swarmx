@@ -25,51 +25,50 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, task_id, gate, status, output, checked_at
              FROM gate_results WHERE task_id = ?1
-             ORDER BY checked_at ASC"
+             ORDER BY checked_at ASC",
         )?;
 
-        let results = stmt.query_map(params![task_id.to_string()], |row| {
-            let gate_str: String = row.get(2)?;
-            let status_str: String = row.get(3)?;
-            let checked_at_str: String = row.get(5)?;
+        let results = stmt
+            .query_map(params![task_id.to_string()], |row| {
+                let gate_str: String = row.get(2)?;
+                let status_str: String = row.get(3)?;
+                let checked_at_str: String = row.get(5)?;
 
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                gate_str,
-                status_str,
-                row.get::<_, String>(4)?,
-                checked_at_str,
-            ))
-        })?
-        .filter_map(|r| r.ok())
-        .filter_map(|(id, task_id_str, gate_str, status_str, output, checked_at_str)| {
-            let gate = match gate_str.as_str() {
-                "gate3_implementation" => GateId::Gate3Implementation,
-                "gate5_merge_ready" => GateId::Gate5MergeReady,
-                _ => return None,
-            };
-            let status = match status_str.as_str() {
-                "passed" => GateStatus::Passed,
-                "failed" => GateStatus::Failed,
-                "skipped" => GateStatus::Skipped,
-                _ => return None,
-            };
-            let task_id = TaskId::from_string(&task_id_str).ok()?;
-            let checked_at = chrono::DateTime::parse_from_rfc3339(&checked_at_str)
-                .ok()?
-                .with_timezone(&chrono::Utc);
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    gate_str,
+                    status_str,
+                    row.get::<_, String>(4)?,
+                    checked_at_str,
+                ))
+            })?
+            .filter_map(|r| r.ok())
+            .filter_map(
+                |(id, task_id_str, gate_str, status_str, output, checked_at_str)| {
+                    let gate: GateId = gate_str.parse().ok()?;
+                    let status = match status_str.as_str() {
+                        "passed" => GateStatus::Passed,
+                        "failed" => GateStatus::Failed,
+                        "skipped" => GateStatus::Skipped,
+                        _ => return None,
+                    };
+                    let task_id = TaskId::from_string(&task_id_str).ok()?;
+                    let checked_at = chrono::DateTime::parse_from_rfc3339(&checked_at_str)
+                        .ok()?
+                        .with_timezone(&chrono::Utc);
 
-            Some(GateResult {
-                id,
-                gate,
-                task_id,
-                status,
-                output,
-                checked_at,
-            })
-        })
-        .collect();
+                    Some(GateResult {
+                        id,
+                        gate,
+                        task_id,
+                        status,
+                        output,
+                        checked_at,
+                    })
+                },
+            )
+            .collect();
 
         Ok(results)
     }
@@ -128,15 +127,47 @@ mod tests {
         let store = test_store();
         let task_id = insert_test_task(&store);
 
-        let r1 = GR::new(GateId::Gate3Implementation, task_id, GateStatus::Failed, "fail".into());
+        let r1 = GR::new(
+            GateId::Gate3Implementation,
+            task_id,
+            GateStatus::Failed,
+            "fail".into(),
+        );
         store.insert_gate_result(&r1).unwrap();
 
-        let r2 = GR::new(GateId::Gate3Implementation, task_id, GateStatus::Passed, "pass".into());
+        let r2 = GR::new(
+            GateId::Gate3Implementation,
+            task_id,
+            GateStatus::Passed,
+            "pass".into(),
+        );
         store.insert_gate_result(&r2).unwrap();
 
-        let latest = store.get_latest_gate_result(&task_id, GateId::Gate3Implementation).unwrap();
+        let latest = store
+            .get_latest_gate_result(&task_id, GateId::Gate3Implementation)
+            .unwrap();
         assert!(latest.is_some());
         assert_eq!(latest.unwrap().status, GateStatus::Passed);
+    }
+
+    #[test]
+    fn get_latest_gate6_result() {
+        let store = test_store();
+        let task_id = insert_test_task(&store);
+
+        let result = GR::new(
+            GateId::Gate6PostMerge,
+            task_id,
+            GateStatus::Passed,
+            "post-merge ok".into(),
+        );
+        store.insert_gate_result(&result).unwrap();
+
+        let latest = store
+            .get_latest_gate_result(&task_id, GateId::Gate6PostMerge)
+            .unwrap();
+        assert!(latest.is_some());
+        assert_eq!(latest.unwrap().gate, GateId::Gate6PostMerge);
     }
 
     #[test]

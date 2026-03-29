@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
-use rmcp::ServiceExt;
 use rmcp::transport::io::stdio;
+use rmcp::ServiceExt;
 use tonic::transport::Channel;
 use tracing::info;
 
@@ -24,8 +24,7 @@ async fn main() -> Result<()> {
 
     info!("swx-mcp starting");
 
-    let addr = std::env::var("SWX_GRPC_ADDR")
-        .unwrap_or_else(|_| "http://[::1]:50051".into());
+    let addr = std::env::var("SWX_GRPC_ADDR").unwrap_or_else(|_| "http://[::1]:50051".into());
 
     let channel = Channel::from_shared(addr.clone())
         .context("invalid gRPC address")?

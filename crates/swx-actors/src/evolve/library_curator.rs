@@ -62,9 +62,10 @@ impl Actor for LibraryCurator {
 
     async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
         let (trigger, project_id) = match &msg.payload {
-            MessagePayload::LibraryCurateRequest { trigger, project_id } => {
-                (trigger.clone(), project_id.clone())
-            }
+            MessagePayload::LibraryCurateRequest {
+                trigger,
+                project_id,
+            } => (trigger.clone(), project_id.clone()),
             _ => {
                 self.state = AgentState::Idle;
                 return Ok(vec![]);
@@ -165,10 +166,7 @@ impl LibraryCurator {
             }
 
             // Score generalizability via LLM
-            let generalizability_score = self
-                .score_generalizability(evo)
-                .await
-                .unwrap_or(0.0);
+            let generalizability_score = self.score_generalizability(evo).await.unwrap_or(0.0);
 
             if generalizability_score < self.config.min_generalizability {
                 tracing::debug!(
@@ -197,7 +195,8 @@ impl LibraryCurator {
 
             // Determine initial status: candidate vs promoted based on cross-project evidence
             let status = {
-                let cross_project_count = self.store
+                let cross_project_count = self
+                    .store
                     .count_cross_project_evolutions(&evo.kind, &evo.target)
                     .await
                     .unwrap_or(0);
@@ -297,7 +296,13 @@ impl LibraryCurator {
                     ..
                 } => {
                     self.gateway
-                        .record_usage_for_agent("library-curate", "library_curator", &model_name, input_tokens, output_tokens)
+                        .record_usage_for_agent(
+                            "library-curate",
+                            "library_curator",
+                            &model_name,
+                            input_tokens,
+                            output_tokens,
+                        )
                         .await;
                 }
                 ChatEvent::Error(e) => {
@@ -318,11 +323,7 @@ impl LibraryCurator {
     }
 
     /// Write a library entry artifact to the filesystem.
-    fn write_library_artifact(
-        &self,
-        entry: &LibraryEntryRow,
-        diff: &str,
-    ) -> anyhow::Result<()> {
+    fn write_library_artifact(&self, entry: &LibraryEntryRow, diff: &str) -> anyhow::Result<()> {
         let entry_dir = self.library_path.join("entries").join(&entry.id);
         std::fs::create_dir_all(&entry_dir)?;
 
@@ -350,17 +351,20 @@ impl LibraryCurator {
     /// Read a library entry artifact from the filesystem.
     /// Returns the "diff" field from the entry.json, or empty string on failure.
     fn read_library_artifact(&self, entry: &LibraryEntryRow) -> String {
-        let entry_path = self.library_path.join("entries").join(&entry.id).join("entry.json");
+        let entry_path = self
+            .library_path
+            .join("entries")
+            .join(&entry.id)
+            .join("entry.json");
         match std::fs::read_to_string(&entry_path) {
-            Ok(content) => {
-                match serde_json::from_str::<serde_json::Value>(&content) {
-                    Ok(v) => v.get("diff")
-                        .and_then(|d| d.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    Err(_) => String::new(),
-                }
-            }
+            Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
+                Ok(v) => v
+                    .get("diff")
+                    .and_then(|d| d.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                Err(_) => String::new(),
+            },
             Err(_) => String::new(),
         }
     }
@@ -370,7 +374,10 @@ impl LibraryCurator {
     /// different content_hash, uses LLM to determine merge vs coexist.
     async fn phase_resolve_conflicts(&self) -> anyhow::Result<u32> {
         // Load all promoted entries
-        let promoted = self.store.list_library_entries_by_status("promoted", 1000).await?;
+        let promoted = self
+            .store
+            .list_library_entries_by_status("promoted", 1000)
+            .await?;
 
         if promoted.is_empty() {
             return Ok(0);
@@ -414,22 +421,33 @@ impl LibraryCurator {
 
             // Ask LLM to determine merge or coexist
             match self.resolve_conflict(kind, target, &contents).await {
-                Ok(ConflictResolution::Merge { merged_content, merged_tags }) => {
+                Ok(ConflictResolution::Merge {
+                    merged_content,
+                    merged_tags,
+                }) => {
                     let now = Utc::now().to_rfc3339();
                     let merged_hash = self.compute_content_hash(&merged_content);
 
                     // Compute merged evidence/generalizability scores (max of all entries)
-                    let merged_evidence = entries.iter().map(|e| e.evidence_score).fold(0.0_f64, f64::max);
-                    let merged_generalizability = entries.iter().map(|e| e.generalizability_score).fold(0.0_f64, f64::max);
+                    let merged_evidence = entries
+                        .iter()
+                        .map(|e| e.evidence_score)
+                        .fold(0.0_f64, f64::max);
+                    let merged_generalizability = entries
+                        .iter()
+                        .map(|e| e.generalizability_score)
+                        .fold(0.0_f64, f64::max);
 
                     // Use source_evolution_ids from all entries
-                    let all_source_ids: Vec<String> = entries.iter()
+                    let all_source_ids: Vec<String> = entries
+                        .iter()
                         .flat_map(|e| {
                             serde_json::from_str::<Vec<String>>(&e.source_evolution_ids)
                                 .unwrap_or_default()
                         })
                         .collect();
-                    let source_evolution_ids = serde_json::to_string(&all_source_ids).unwrap_or_else(|_| "[]".to_string());
+                    let source_evolution_ids =
+                        serde_json::to_string(&all_source_ids).unwrap_or_else(|_| "[]".to_string());
 
                     let merged_entry = LibraryEntryRow {
                         id: Ulid::new().to_string(),
@@ -437,7 +455,10 @@ impl LibraryCurator {
                         target: target.clone(),
                         context_tags: merged_tags.clone(),
                         content_hash: merged_hash,
-                        source_project_id: entries.first().map(|e| e.source_project_id.clone()).unwrap_or_default(),
+                        source_project_id: entries
+                            .first()
+                            .map(|e| e.source_project_id.clone())
+                            .unwrap_or_default(),
                         source_evolution_ids,
                         evidence_score: merged_evidence,
                         generalizability_score: merged_generalizability,
@@ -463,10 +484,18 @@ impl LibraryCurator {
                     // Retire old entries and repoint adoptions
                     for old_entry in entries {
                         {
-                            if let Err(e) = self.store.repoint_adoptions(&old_entry.id, &merged_entry.id).await {
+                            if let Err(e) = self
+                                .store
+                                .repoint_adoptions(&old_entry.id, &merged_entry.id)
+                                .await
+                            {
                                 tracing::warn!(error = %e, old_id = %old_entry.id, "failed to repoint adoptions");
                             }
-                            if let Err(e) = self.store.update_library_entry_status(&old_entry.id, "retired", None).await {
+                            if let Err(e) = self
+                                .store
+                                .update_library_entry_status(&old_entry.id, "retired", None)
+                                .await
+                            {
                                 tracing::warn!(error = %e, old_id = %old_entry.id, "failed to retire old entry");
                             }
                         }
@@ -483,7 +512,11 @@ impl LibraryCurator {
                 Ok(ConflictResolution::Coexist { tags_per_entry }) => {
                     // Update context_tags for each entry so they can coexist
                     for (entry, tags) in entries.iter().zip(tags_per_entry.iter()) {
-                        if let Err(e) = self.store.update_library_entry_context_tags(&entry.id, tags).await {
+                        if let Err(e) = self
+                            .store
+                            .update_library_entry_context_tags(&entry.id, tags)
+                            .await
+                        {
                             tracing::warn!(error = %e, entry_id = %entry.id, "failed to update context tags for coexistence");
                         }
                     }
@@ -542,21 +575,39 @@ impl LibraryCurator {
         let mut full_response = String::new();
         let model_name = self.gateway.model_for_agent(&self.id()).await;
 
-        match self.gateway.chat(&self.id(), task_id_str, &messages, &[]).await {
+        match self
+            .gateway
+            .chat(&self.id(), task_id_str, &messages, &[])
+            .await
+        {
             Ok(stream) => {
                 tokio::pin!(stream);
                 while let Some(event) = stream.next().await {
                     match event {
                         ChatEvent::TextDelta(text) => full_response.push_str(&text),
-                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage_for_agent(task_id_str, "library_curator", &model_name, input_tokens, output_tokens).await;
+                        ChatEvent::Done {
+                            input_tokens,
+                            output_tokens,
+                            ..
+                        } => {
+                            self.gateway
+                                .record_usage_for_agent(
+                                    task_id_str,
+                                    "library_curator",
+                                    &model_name,
+                                    input_tokens,
+                                    output_tokens,
+                                )
+                                .await;
                         }
-                        ChatEvent::Error(e) => tracing::error!(error = %e, "LLM error in conflict resolution"),
+                        ChatEvent::Error(e) => {
+                            tracing::error!(error = %e, "LLM error in conflict resolution")
+                        }
                         _ => {}
                     }
                 }
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e),
         }
 
         parse_conflict_resolution(&full_response, entries.len())
@@ -565,7 +616,10 @@ impl LibraryCurator {
     /// Phase 3: Adopt promoted library entries into a project and distill principles.
     async fn phase_adopt_and_distill(&self, project_id: &str) -> anyhow::Result<(u32, u32)> {
         // Find unadopted promoted entries for this project
-        let unadopted = self.store.unadopted_entries_for_project(project_id, "promoted").await?;
+        let unadopted = self
+            .store
+            .unadopted_entries_for_project(project_id, "promoted")
+            .await?;
 
         let mut adopted_count = 0u32;
         let now = Utc::now().to_rfc3339();
@@ -577,11 +631,19 @@ impl LibraryCurator {
             // Apply the entry based on kind
             let apply_result = match entry.kind.as_str() {
                 "scaffold" | "scaffold_edit" => {
-                    let dest = self.library_path.join(".swx").join("scaffolds").join(&entry.target);
+                    let dest = self
+                        .library_path
+                        .join(".swx")
+                        .join("scaffolds")
+                        .join(&entry.target);
                     self.apply_entry_to_path(&dest, &content)
                 }
                 "pattern" | "pattern_edit" => {
-                    let dest = self.library_path.join(".swx").join("patterns").join(&entry.target);
+                    let dest = self
+                        .library_path
+                        .join(".swx")
+                        .join("patterns")
+                        .join(&entry.target);
                     self.apply_entry_to_path(&dest, &content)
                 }
                 _ => {
@@ -619,12 +681,20 @@ impl LibraryCurator {
                     );
 
                     // Update adoption count on the entry
-                    let adoption_count = self.store.count_adoptions_for_entry(&entry.id).await.unwrap_or(0);
-                    if let Err(e) = self.store.update_library_entry_scores(
-                        &entry.id,
-                        entry.evidence_score,
-                        adoption_count,
-                    ).await {
+                    let adoption_count = self
+                        .store
+                        .count_adoptions_for_entry(&entry.id)
+                        .await
+                        .unwrap_or(0);
+                    if let Err(e) = self
+                        .store
+                        .update_library_entry_scores(
+                            &entry.id,
+                            entry.evidence_score,
+                            adoption_count,
+                        )
+                        .await
+                    {
                         tracing::warn!(error = %e, entry_id = %entry.id, "failed to update adoption count");
                     }
                 }
@@ -657,7 +727,10 @@ impl LibraryCurator {
         let threshold = self.config.principle_distill_threshold as usize;
 
         // Load all promoted entries
-        let promoted = self.store.list_library_entries_by_status("promoted", 1000).await?;
+        let promoted = self
+            .store
+            .list_library_entries_by_status("promoted", 1000)
+            .await?;
 
         if promoted.len() < threshold {
             tracing::debug!(
@@ -671,7 +744,10 @@ impl LibraryCurator {
         // Group by kind for clustering
         let mut kind_groups: HashMap<String, Vec<&LibraryEntryRow>> = HashMap::new();
         for entry in &promoted {
-            kind_groups.entry(entry.kind.clone()).or_default().push(entry);
+            kind_groups
+                .entry(entry.kind.clone())
+                .or_default()
+                .push(entry);
         }
 
         let mut principles_created = 0u32;
@@ -685,7 +761,10 @@ impl LibraryCurator {
             let existing_principles = self.store.list_active_principles().await?;
 
             // Distill a principle from this cluster
-            match self.distill_one_principle(kind, entries, &existing_principles).await {
+            match self
+                .distill_one_principle(kind, entries, &existing_principles)
+                .await
+            {
                 Ok(Some(principle)) => {
                     if let Err(e) = self.store.insert_library_principle(&principle).await {
                         tracing::warn!(error = %e, kind = %kind, "failed to insert principle");
@@ -733,7 +812,8 @@ impl LibraryCurator {
             .join("\n");
 
         let source_ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
-        let source_ids_json = serde_json::to_string(&source_ids).unwrap_or_else(|_| "[]".to_string());
+        let source_ids_json =
+            serde_json::to_string(&source_ids).unwrap_or_else(|_| "[]".to_string());
 
         let prompt = format!(
             "You are distilling a cross-project software engineering principle from a cluster of library entries.\n\n\
@@ -760,21 +840,39 @@ impl LibraryCurator {
         let mut full_response = String::new();
         let model_name = self.gateway.model_for_agent(&self.id()).await;
 
-        match self.gateway.chat(&self.id(), task_id_str, &messages, &[]).await {
+        match self
+            .gateway
+            .chat(&self.id(), task_id_str, &messages, &[])
+            .await
+        {
             Ok(stream) => {
                 tokio::pin!(stream);
                 while let Some(event) = stream.next().await {
                     match event {
                         ChatEvent::TextDelta(text) => full_response.push_str(&text),
-                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage_for_agent(task_id_str, "library_curator", &model_name, input_tokens, output_tokens).await;
+                        ChatEvent::Done {
+                            input_tokens,
+                            output_tokens,
+                            ..
+                        } => {
+                            self.gateway
+                                .record_usage_for_agent(
+                                    task_id_str,
+                                    "library_curator",
+                                    &model_name,
+                                    input_tokens,
+                                    output_tokens,
+                                )
+                                .await;
                         }
-                        ChatEvent::Error(e) => tracing::error!(error = %e, "LLM error in principle distillation"),
+                        ChatEvent::Error(e) => {
+                            tracing::error!(error = %e, "LLM error in principle distillation")
+                        }
                         _ => {}
                     }
                 }
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e),
         }
 
         parse_principle_response(&full_response, &source_ids_json)
@@ -792,9 +890,7 @@ enum ConflictResolution {
         merged_tags: String,
     },
     /// Entries should coexist; update context tags to distinguish them.
-    Coexist {
-        tags_per_entry: Vec<String>,
-    },
+    Coexist { tags_per_entry: Vec<String> },
 }
 
 fn parse_conflict_resolution(text: &str, entry_count: usize) -> anyhow::Result<ConflictResolution> {
@@ -823,7 +919,10 @@ fn parse_conflict_resolution(text: &str, entry_count: usize) -> anyhow::Result<C
                 .get("context_tags")
                 .map(|v| v.to_string())
                 .unwrap_or_else(|| "{}".to_string());
-            Ok(ConflictResolution::Merge { merged_content, merged_tags })
+            Ok(ConflictResolution::Merge {
+                merged_content,
+                merged_tags,
+            })
         }
         _ => {
             // coexist: extract per-entry tags array
@@ -833,10 +932,8 @@ fn parse_conflict_resolution(text: &str, entry_count: usize) -> anyhow::Result<C
                 .cloned()
                 .unwrap_or_default();
 
-            let mut tags_per_entry: Vec<String> = tags_array
-                .into_iter()
-                .map(|v| v.to_string())
-                .collect();
+            let mut tags_per_entry: Vec<String> =
+                tags_array.into_iter().map(|v| v.to_string()).collect();
 
             // Pad with empty objects if the LLM didn't return enough
             while tags_per_entry.len() < entry_count {
@@ -862,7 +959,11 @@ fn parse_principle_response(
     };
 
     // If skip, return None
-    if parsed.get("skip").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if parsed
+        .get("skip")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         return Ok(None);
     }
 
@@ -958,9 +1059,8 @@ mod tests {
     fn mock_gateway() -> Arc<LlmGateway> {
         let json_response = r#"{"score": 0.8, "reasoning": "Generally applicable", "context_tags": {"languages": ["rust"], "frameworks": [], "project_types": ["backend"]}}"#;
         let mut gw = LlmGateway::new("mock".into(), None);
-        let mock = Arc::new(
-            MockProvider::new(vec![MockResponse::text(json_response)]).with_cycling(true),
-        );
+        let mock =
+            Arc::new(MockProvider::new(vec![MockResponse::text(json_response)]).with_cycling(true));
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }
@@ -973,7 +1073,12 @@ mod tests {
         swx_store::StoreProxy::new_in_memory().expect("in-memory store")
     }
 
-    fn make_evolution(id: &str, project_id: Option<&str>, pre_score: f64, post_score: Option<f64>) -> EvolutionRow {
+    fn make_evolution(
+        id: &str,
+        project_id: Option<&str>,
+        pre_score: f64,
+        post_score: Option<f64>,
+    ) -> EvolutionRow {
         EvolutionRow {
             id: id.to_string(),
             kind: "skill_edit".to_string(),
@@ -1031,13 +1136,17 @@ mod tests {
         let evo = make_evolution("evo-test-1", Some("proj-alpha"), 0.6, Some(0.9));
         store.insert_evolution(&evo).await.unwrap();
 
-        let curator = LibraryCurator::new(gw, store.clone(), tmp.path().to_path_buf(), config).unwrap();
+        let curator =
+            LibraryCurator::new(gw, store.clone(), tmp.path().to_path_buf(), config).unwrap();
         let count = curator.phase_promote().await.unwrap();
 
         assert_eq!(count, 1, "one evolution should be promoted");
 
         // Verify the entry was inserted into the store
-        let entries = store.list_library_entries_by_status("candidate", 10).await.unwrap();
+        let entries = store
+            .list_library_entries_by_status("candidate", 10)
+            .await
+            .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].source_project_id, "proj-alpha");
         assert_eq!(entries[0].kind, "skill_edit");
@@ -1084,7 +1193,13 @@ mod tests {
         let store = test_store();
         let gateway = mock_gateway();
         let tmp = tempfile::tempdir().unwrap();
-        let curator = LibraryCurator::new(gateway, store, tmp.path().to_path_buf(), LibraryConfig::default()).unwrap();
+        let curator = LibraryCurator::new(
+            gateway,
+            store,
+            tmp.path().to_path_buf(),
+            LibraryConfig::default(),
+        )
+        .unwrap();
         let count = curator.phase_resolve_conflicts().await.unwrap();
         assert_eq!(count, 0);
     }
@@ -1094,7 +1209,13 @@ mod tests {
         let store = test_store();
         let gateway = mock_gateway();
         let tmp = tempfile::tempdir().unwrap();
-        let curator = LibraryCurator::new(gateway, store, tmp.path().to_path_buf(), LibraryConfig::default()).unwrap();
+        let curator = LibraryCurator::new(
+            gateway,
+            store,
+            tmp.path().to_path_buf(),
+            LibraryConfig::default(),
+        )
+        .unwrap();
         let (adopted, principles) = curator.phase_adopt_and_distill("proj-1").await.unwrap();
         assert_eq!(adopted, 0);
         assert_eq!(principles, 0);

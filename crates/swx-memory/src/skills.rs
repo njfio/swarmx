@@ -35,7 +35,9 @@ struct SkillFrontmatter {
     version: u32,
 }
 
-fn default_version() -> u32 { 1 }
+fn default_version() -> u32 {
+    1
+}
 
 #[derive(Clone)]
 pub struct SkillRegistry {
@@ -45,10 +47,7 @@ pub struct SkillRegistry {
 impl SkillRegistry {
     /// Load skills from global and project skill directories.
     /// Project skills override global skills with the same ID.
-    pub fn load(
-        global_path: &Path,
-        project_path: Option<&Path>,
-    ) -> Result<Self, MemoryError> {
+    pub fn load(global_path: &Path, project_path: Option<&Path>) -> Result<Self, MemoryError> {
         let mut skills = HashMap::new();
 
         // Load global skills first.
@@ -71,8 +70,9 @@ impl SkillRegistry {
         dir: &Path,
         skills: &mut HashMap<String, SkillMeta>,
     ) -> Result<(), MemoryError> {
-        let entries = std::fs::read_dir(dir)
-            .map_err(|e| MemoryError::SkillError(format!("failed to read {}: {e}", dir.display())))?;
+        let entries = std::fs::read_dir(dir).map_err(|e| {
+            MemoryError::SkillError(format!("failed to read {}: {e}", dir.display()))
+        })?;
 
         for entry in entries.flatten() {
             let path = entry.path();
@@ -100,20 +100,20 @@ impl SkillRegistry {
     }
 
     fn parse_skill_md(path: &Path) -> Result<SkillMeta, MemoryError> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| MemoryError::SkillError(format!("failed to read {}: {e}", path.display())))?;
+        let content = std::fs::read_to_string(path).map_err(|e| {
+            MemoryError::SkillError(format!("failed to read {}: {e}", path.display()))
+        })?;
 
         // Extract YAML frontmatter between --- delimiters.
-        let frontmatter = Self::extract_frontmatter(&content)
-            .ok_or_else(|| MemoryError::SkillError(
-                format!("no YAML frontmatter in {}", path.display())
-            ))?;
+        let frontmatter = Self::extract_frontmatter(&content).ok_or_else(|| {
+            MemoryError::SkillError(format!("no YAML frontmatter in {}", path.display()))
+        })?;
 
         let fm: SkillFrontmatter = serde_json::from_value(
-            serde_json::to_value(
-                Self::parse_simple_yaml(&frontmatter)
-            ).map_err(|e| MemoryError::SkillError(format!("frontmatter error: {e}")))?
-        ).map_err(|e| MemoryError::SkillError(format!("frontmatter parse error: {e}")))?;
+            serde_json::to_value(Self::parse_simple_yaml(&frontmatter))
+                .map_err(|e| MemoryError::SkillError(format!("frontmatter error: {e}")))?,
+        )
+        .map_err(|e| MemoryError::SkillError(format!("frontmatter parse error: {e}")))?;
 
         // Skill ID is the directory name.
         let skill_dir = path.parent().unwrap_or(Path::new("."));
@@ -198,18 +198,22 @@ impl SkillRegistry {
     }
 
     pub fn for_agent(&self, agent_id: &str) -> Vec<&SkillMeta> {
-        self.skills.values()
+        self.skills
+            .values()
             .filter(|s| s.owner == agent_id || s.owner == "any")
             .collect()
     }
 
     /// Load the full SKILL.md body (Stage 2: Activation).
     pub fn load_body(&self, id: &str) -> Result<String, MemoryError> {
-        let meta = self.skills.get(id)
+        let meta = self
+            .skills
+            .get(id)
             .ok_or_else(|| MemoryError::SkillError(format!("skill not found: {id}")))?;
 
-        let content = std::fs::read_to_string(&meta.path)
-            .map_err(|e| MemoryError::SkillError(format!("failed to read {}: {e}", meta.path.display())))?;
+        let content = std::fs::read_to_string(&meta.path).map_err(|e| {
+            MemoryError::SkillError(format!("failed to read {}: {e}", meta.path.display()))
+        })?;
 
         // Return everything after the closing --- of frontmatter.
         if let Some(pos) = content.find("---") {
@@ -237,14 +241,17 @@ impl SkillRegistry {
 
     /// Load all reference file contents for a skill (Stage 3: Execution).
     pub fn load_references(&self, id: &str) -> Result<Vec<(String, String)>, MemoryError> {
-        let meta = self.skills.get(id)
+        let meta = self
+            .skills
+            .get(id)
             .ok_or_else(|| MemoryError::SkillError(format!("skill not found: {id}")))?;
 
         let mut refs = Vec::new();
         for path in &meta.references {
             match std::fs::read_to_string(path) {
                 Ok(content) => {
-                    let name = path.file_name()
+                    let name = path
+                        .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("unknown")
                         .to_string();
@@ -260,14 +267,16 @@ impl SkillRegistry {
 
     /// Get script paths for a skill (Stage 3: Execution).
     pub fn script_paths(&self, id: &str) -> Vec<PathBuf> {
-        self.skills.get(id)
+        self.skills
+            .get(id)
             .map(|m| m.scripts.clone())
             .unwrap_or_default()
     }
 
     /// Find skills that match a given trigger string.
     pub fn for_trigger(&self, trigger: &str) -> Vec<&SkillMeta> {
-        self.skills.values()
+        self.skills
+            .values()
             .filter(|s| s.trigger.as_deref() == Some(trigger))
             .collect()
     }
@@ -293,7 +302,8 @@ mod tests {
             "# Verification\nRun all checks.",
         );
         create_skill_dir(
-            dir.path(), "docs-sync",
+            dir.path(),
+            "docs-sync",
             "name: docs-sync\ndescription: Sync documentation\nowner: docs",
             "# Docs Sync\nAudit docs.",
         );
@@ -314,27 +324,47 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
 
         create_skill_dir(
-            global.path(), "code-verify",
+            global.path(),
+            "code-verify",
             "name: code-verify-global\ndescription: Global version\nowner: tester",
             "Global body",
         );
         create_skill_dir(
-            project.path(), "code-verify",
+            project.path(),
+            "code-verify",
             "name: code-verify-project\ndescription: Project version\nowner: tester",
             "Project body",
         );
 
         let registry = SkillRegistry::load(global.path(), Some(project.path())).unwrap();
         assert_eq!(registry.count(), 1);
-        assert_eq!(registry.get("code-verify").unwrap().name, "code-verify-project");
+        assert_eq!(
+            registry.get("code-verify").unwrap().name,
+            "code-verify-project"
+        );
     }
 
     #[test]
     fn test_for_agent() {
         let dir = tempfile::tempdir().unwrap();
-        create_skill_dir(dir.path(), "s1", "name: s1\ndescription: d1\nowner: tester", "");
-        create_skill_dir(dir.path(), "s2", "name: s2\ndescription: d2\nowner: backend", "");
-        create_skill_dir(dir.path(), "s3", "name: s3\ndescription: d3\nowner: any", "");
+        create_skill_dir(
+            dir.path(),
+            "s1",
+            "name: s1\ndescription: d1\nowner: tester",
+            "",
+        );
+        create_skill_dir(
+            dir.path(),
+            "s2",
+            "name: s2\ndescription: d2\nowner: backend",
+            "",
+        );
+        create_skill_dir(
+            dir.path(),
+            "s3",
+            "name: s3\ndescription: d3\nowner: any",
+            "",
+        );
 
         let registry = SkillRegistry::load(dir.path(), None).unwrap();
         let tester_skills = registry.for_agent("tester");
@@ -345,7 +375,12 @@ mod tests {
     #[test]
     fn test_load_body() {
         let dir = tempfile::tempdir().unwrap();
-        create_skill_dir(dir.path(), "my-skill", "name: my-skill\ndescription: test", "This is the body content.");
+        create_skill_dir(
+            dir.path(),
+            "my-skill",
+            "name: my-skill\ndescription: test",
+            "This is the body content.",
+        );
 
         let registry = SkillRegistry::load(dir.path(), None).unwrap();
         let body = registry.load_body("my-skill").unwrap();
@@ -390,7 +425,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let skill_dir = dir.path().join("my-skill");
         std::fs::create_dir_all(&skill_dir).unwrap();
-        std::fs::write(skill_dir.join("SKILL.md"), "---\nname: my-skill\ndescription: test\nowner: any\n---\n\nBody.").unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: my-skill\ndescription: test\nowner: any\n---\n\nBody.",
+        )
+        .unwrap();
 
         // Create scripts/ and references/ dirs with files.
         let scripts_dir = skill_dir.join("scripts");

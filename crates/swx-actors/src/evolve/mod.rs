@@ -7,8 +7,8 @@ pub mod solution_tree;
 
 pub use consolidation_agent::ConsolidationAgent;
 pub use library_curator::LibraryCurator;
-pub use reflection::ReflectionAgent;
 pub use reflection::format_memory_context;
+pub use reflection::ReflectionAgent;
 pub use scaffold_evolver::ScaffoldEvolver;
 pub use skill_evolver::SkillEvolver;
 pub use solution_tree::SolutionTreeAgent;

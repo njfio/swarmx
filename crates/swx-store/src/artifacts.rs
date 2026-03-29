@@ -1,5 +1,5 @@
-use rusqlite::params;
 use crate::db::{Store, StoreResult};
+use rusqlite::params;
 
 #[derive(Debug, Clone)]
 pub struct ArtifactRow {
@@ -21,10 +21,14 @@ impl Store {
         Ok(())
     }
 
-    pub fn get_artifact(&self, task_id: &str, artifact_type: &str) -> StoreResult<Option<ArtifactRow>> {
+    pub fn get_artifact(
+        &self,
+        task_id: &str,
+        artifact_type: &str,
+    ) -> StoreResult<Option<ArtifactRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, task_id, artifact_type, content, created_at, updated_at
-             FROM planning_artifacts WHERE task_id = ?1 AND artifact_type = ?2"
+             FROM planning_artifacts WHERE task_id = ?1 AND artifact_type = ?2",
         )?;
         let mut rows = stmt.query_map(params![task_id, artifact_type], |row| {
             Ok(ArtifactRow {
@@ -46,7 +50,7 @@ impl Store {
     pub fn get_artifacts_for_task(&self, task_id: &str) -> StoreResult<Vec<ArtifactRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, task_id, artifact_type, content, created_at, updated_at
-             FROM planning_artifacts WHERE task_id = ?1 ORDER BY created_at"
+             FROM planning_artifacts WHERE task_id = ?1 ORDER BY created_at",
         )?;
         let rows = stmt.query_map(params![task_id], |row| {
             Ok(ArtifactRow {
@@ -97,18 +101,36 @@ mod tests {
     fn get_all_artifacts_for_task() {
         let store = Store::open_in_memory().unwrap();
         let now = "2026-03-14T00:00:00Z";
-        store.insert_artifact(&ArtifactRow {
-            id: "a1".into(), task_id: "t1".into(), artifact_type: "spec".into(),
-            content: "spec content".into(), created_at: now.into(), updated_at: now.into(),
-        }).unwrap();
-        store.insert_artifact(&ArtifactRow {
-            id: "a2".into(), task_id: "t1".into(), artifact_type: "architecture".into(),
-            content: "arch content".into(), created_at: now.into(), updated_at: now.into(),
-        }).unwrap();
-        store.insert_artifact(&ArtifactRow {
-            id: "a3".into(), task_id: "t2".into(), artifact_type: "spec".into(),
-            content: "other task".into(), created_at: now.into(), updated_at: now.into(),
-        }).unwrap();
+        store
+            .insert_artifact(&ArtifactRow {
+                id: "a1".into(),
+                task_id: "t1".into(),
+                artifact_type: "spec".into(),
+                content: "spec content".into(),
+                created_at: now.into(),
+                updated_at: now.into(),
+            })
+            .unwrap();
+        store
+            .insert_artifact(&ArtifactRow {
+                id: "a2".into(),
+                task_id: "t1".into(),
+                artifact_type: "architecture".into(),
+                content: "arch content".into(),
+                created_at: now.into(),
+                updated_at: now.into(),
+            })
+            .unwrap();
+        store
+            .insert_artifact(&ArtifactRow {
+                id: "a3".into(),
+                task_id: "t2".into(),
+                artifact_type: "spec".into(),
+                content: "other task".into(),
+                created_at: now.into(),
+                updated_at: now.into(),
+            })
+            .unwrap();
         let artifacts = store.get_artifacts_for_task("t1").unwrap();
         assert_eq!(artifacts.len(), 2);
     }
@@ -117,14 +139,26 @@ mod tests {
     fn upsert_replaces_existing() {
         let store = Store::open_in_memory().unwrap();
         let now = "2026-03-14T00:00:00Z";
-        store.insert_artifact(&ArtifactRow {
-            id: "a1".into(), task_id: "t1".into(), artifact_type: "spec".into(),
-            content: "v1".into(), created_at: now.into(), updated_at: now.into(),
-        }).unwrap();
-        store.insert_artifact(&ArtifactRow {
-            id: "a1".into(), task_id: "t1".into(), artifact_type: "spec".into(),
-            content: "v2".into(), created_at: now.into(), updated_at: now.into(),
-        }).unwrap();
+        store
+            .insert_artifact(&ArtifactRow {
+                id: "a1".into(),
+                task_id: "t1".into(),
+                artifact_type: "spec".into(),
+                content: "v1".into(),
+                created_at: now.into(),
+                updated_at: now.into(),
+            })
+            .unwrap();
+        store
+            .insert_artifact(&ArtifactRow {
+                id: "a1".into(),
+                task_id: "t1".into(),
+                artifact_type: "spec".into(),
+                content: "v2".into(),
+                created_at: now.into(),
+                updated_at: now.into(),
+            })
+            .unwrap();
         let got = store.get_artifact("t1", "spec").unwrap().unwrap();
         assert_eq!(got.content, "v2");
     }

@@ -39,8 +39,15 @@ pub struct IndexStats {
 }
 
 const EXCLUDED_DIRS: &[&str] = &[
-    ".git", ".svn", ".hg",
-    "target", "node_modules", "__pycache__", ".tox", "dist", "build",
+    ".git",
+    ".svn",
+    ".hg",
+    "target",
+    "node_modules",
+    "__pycache__",
+    ".tox",
+    "dist",
+    "build",
     ".worktrees",
 ];
 const MAX_FILE_SIZE: u64 = 100 * 1024;
@@ -211,27 +218,33 @@ impl IndexPipeline {
 
     /// Chunk a file into StoredChunks (without vectors yet).
     /// Returns (stored_chunks, total_token_count).
-    async fn chunk_and_prepare(&self, path: &Path) -> Result<(Vec<StoredChunk>, usize), IndexError> {
+    async fn chunk_and_prepare(
+        &self,
+        path: &Path,
+    ) -> Result<(Vec<StoredChunk>, usize), IndexError> {
         let symbols = self.intel.symbols(path).unwrap_or_default();
         let source = tokio::fs::read_to_string(path).await?;
         let chunks = self.chunker.chunk_file(path, &symbols, &source);
 
         let total_tokens: usize = chunks.iter().map(|c| c.token_count).sum();
         let now = chrono::Utc::now().to_rfc3339();
-        let stored: Vec<StoredChunk> = chunks.into_iter().map(|c| {
-            StoredChunk {
-                id: ulid::Ulid::new().to_string(),
-                file: path.display().to_string(),
-                start_line: c.start_line as u32,
-                end_line: c.end_line as u32,
-                symbol: c.symbol_name.unwrap_or_default(),
-                symbol_kind: c.symbol_kind.map(|k| format!("{k:?}")).unwrap_or_default(),
-                language: format!("{:?}", c.language),
-                content: c.content,
-                vector: Vec::new(), // filled in embed_and_store
-                updated_at: now.clone(),
-            }
-        }).collect();
+        let stored: Vec<StoredChunk> = chunks
+            .into_iter()
+            .map(|c| {
+                StoredChunk {
+                    id: ulid::Ulid::new().to_string(),
+                    file: path.display().to_string(),
+                    start_line: c.start_line as u32,
+                    end_line: c.end_line as u32,
+                    symbol: c.symbol_name.unwrap_or_default(),
+                    symbol_kind: c.symbol_kind.map(|k| format!("{k:?}")).unwrap_or_default(),
+                    language: format!("{:?}", c.language),
+                    content: c.content,
+                    vector: Vec::new(), // filled in embed_and_store
+                    updated_at: now.clone(),
+                }
+            })
+            .collect();
 
         Ok((stored, total_tokens))
     }
@@ -274,11 +287,13 @@ mod tests {
         std::fs::write(
             dir.path().join("main.rs"),
             "fn main() {\n    println!(\"hello\");\n}\n\nfn helper() {\n    let x = 1;\n}\n",
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(
             dir.path().join("lib.py"),
             "def foo():\n    return 42\n\ndef bar():\n    return 99\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         let embedder = Arc::new(MockProvider::new(128));
         let config = IndexConfig {
@@ -287,12 +302,26 @@ mod tests {
             db_path: db_dir.path().to_path_buf(),
         };
 
-        let pipeline = IndexPipeline::new(dir.path(), embedder, config).await.unwrap();
+        let pipeline = IndexPipeline::new(dir.path(), embedder, config)
+            .await
+            .unwrap();
         let stats = pipeline.index_full().await.unwrap();
 
-        assert!(stats.files_indexed >= 2, "expected at least 2 files indexed, got {}", stats.files_indexed);
-        assert!(stats.chunks_created >= 2, "expected at least 2 chunks, got {}", stats.chunks_created);
-        assert!(stats.errors.is_empty(), "expected no errors: {:?}", stats.errors);
+        assert!(
+            stats.files_indexed >= 2,
+            "expected at least 2 files indexed, got {}",
+            stats.files_indexed
+        );
+        assert!(
+            stats.chunks_created >= 2,
+            "expected at least 2 chunks, got {}",
+            stats.chunks_created
+        );
+        assert!(
+            stats.errors.is_empty(),
+            "expected no errors: {:?}",
+            stats.errors
+        );
     }
 
     #[tokio::test]
@@ -309,7 +338,9 @@ mod tests {
             db_path: db_dir.path().to_path_buf(),
         };
 
-        let pipeline = IndexPipeline::new(dir.path(), embedder, config).await.unwrap();
+        let pipeline = IndexPipeline::new(dir.path(), embedder, config)
+            .await
+            .unwrap();
         pipeline.index_full().await.unwrap();
 
         let count_before = pipeline.store().count().await.unwrap();
@@ -340,13 +371,18 @@ mod tests {
             db_path: db_dir.path().to_path_buf(),
         };
 
-        let pipeline = IndexPipeline::new(dir.path(), embedder, config).await.unwrap();
+        let pipeline = IndexPipeline::new(dir.path(), embedder, config)
+            .await
+            .unwrap();
         pipeline.index_full().await.unwrap();
 
         let count_before = pipeline.store().count().await.unwrap();
         assert!(count_before >= 2);
 
-        pipeline.remove_file(&dir.path().join("a.rs")).await.unwrap();
+        pipeline
+            .remove_file(&dir.path().join("a.rs"))
+            .await
+            .unwrap();
 
         let count_after = pipeline.store().count().await.unwrap();
         assert!(count_after < count_before);

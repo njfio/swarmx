@@ -23,31 +23,40 @@ pub async fn status(format: OutputFormat) -> anyhow::Result<()> {
         .await?
         .into_inner();
 
-    let mut all: Vec<_> = proposed.evolutions.into_iter()
+    let mut all: Vec<_> = proposed
+        .evolutions
+        .into_iter()
         .chain(testing.evolutions.into_iter())
         .collect();
     all.sort_by(|a, b| b.created_at.cmp(&a.created_at));
 
-    let entries: Vec<EvolutionListEntry> = all.iter().map(|e| EvolutionListEntry {
-        id: &e.id,
-        kind: &e.kind,
-        target: &e.target,
-        safety_tier: &e.safety_tier,
-        status: &e.status,
-        pre_score: e.pre_score,
-        created_at: &e.created_at,
-    }).collect();
+    let entries: Vec<EvolutionListEntry> = all
+        .iter()
+        .map(|e| EvolutionListEntry {
+            id: &e.id,
+            kind: &e.kind,
+            target: &e.target,
+            safety_tier: &e.safety_tier,
+            status: &e.status,
+            pre_score: e.pre_score,
+            created_at: &e.created_at,
+        })
+        .collect();
 
     format.print(&entries, |entries| {
         if entries.is_empty() {
             println!("No pending evolutions.");
             return;
         }
-        println!("{:<14} {:<16} {:<20} {:<18} {:<10} {:<6} {}",
-            "ID", "KIND", "TARGET", "SAFETY", "STATUS", "SCORE", "CREATED");
+        println!(
+            "{:<14} {:<16} {:<20} {:<18} {:<10} {:<6} CREATED",
+            "ID", "KIND", "TARGET", "SAFETY", "STATUS", "SCORE"
+        );
         for e in entries {
-            println!("{:<14} {:<16} {:<20} {:<18} {:<10} {:<6.2} {}",
-                e.id, e.kind, e.target, e.safety_tier, e.status, e.pre_score, e.created_at);
+            println!(
+                "{:<14} {:<16} {:<20} {:<18} {:<10} {:<6.2} {}",
+                e.id, e.kind, e.target, e.safety_tier, e.status, e.pre_score, e.created_at
+            );
         }
     });
 
@@ -84,8 +93,13 @@ pub async fn show(evolution_id: &str, format: OutputFormat) -> anyhow::Result<()
         println!("Target:    {}", d.target);
         println!("Status:    {}", d.status);
         println!("Safety:    {}", d.safety_tier);
-        println!("Score:     {:.2}{}", d.pre_score,
-            d.post_score.map(|s| format!(" → {:.2}", s)).unwrap_or_default());
+        println!(
+            "Score:     {:.2}{}",
+            d.pre_score,
+            d.post_score
+                .map(|s| format!(" → {:.2}", s))
+                .unwrap_or_default()
+        );
         println!("Reason:    {}", d.reason);
         println!("Episodes:  {}", d.source_episodes);
         println!("Created:   {}", d.created_at);
@@ -108,9 +122,15 @@ pub async fn approve(evolution_id: &str, format: OutputFormat) -> anyhow::Result
         .await?
         .into_inner();
 
-    format.print(&AckResult { success: resp.success, message: &resp.message }, |r| {
-        println!("{}", r.message);
-    });
+    format.print(
+        &AckResult {
+            success: resp.success,
+            message: &resp.message,
+        },
+        |r| {
+            println!("{}", r.message);
+        },
+    );
 
     Ok(())
 }
@@ -125,9 +145,15 @@ pub async fn reject(evolution_id: &str, reason: &str, format: OutputFormat) -> a
         .await?
         .into_inner();
 
-    format.print(&AckResult { success: resp.success, message: &resp.message }, |r| {
-        println!("{}", r.message);
-    });
+    format.print(
+        &AckResult {
+            success: resp.success,
+            message: &resp.message,
+        },
+        |r| {
+            println!("{}", r.message);
+        },
+    );
 
     Ok(())
 }
@@ -141,9 +167,15 @@ pub async fn rollback(evolution_id: &str, format: OutputFormat) -> anyhow::Resul
         .await?
         .into_inner();
 
-    format.print(&AckResult { success: resp.success, message: &resp.message }, |r| {
-        println!("{}", r.message);
-    });
+    format.print(
+        &AckResult {
+            success: resp.success,
+            message: &resp.message,
+        },
+        |r| {
+            println!("{}", r.message);
+        },
+    );
 
     Ok(())
 }
@@ -158,26 +190,34 @@ pub async fn history(limit: u32, format: OutputFormat) -> anyhow::Result<()> {
         .await?
         .into_inner();
 
-    let entries: Vec<EvolutionListEntry> = resp.evolutions.iter().map(|e| EvolutionListEntry {
-        id: &e.id,
-        kind: &e.kind,
-        target: &e.target,
-        safety_tier: &e.safety_tier,
-        status: &e.status,
-        pre_score: e.pre_score,
-        created_at: &e.created_at,
-    }).collect();
+    let entries: Vec<EvolutionListEntry> = resp
+        .evolutions
+        .iter()
+        .map(|e| EvolutionListEntry {
+            id: &e.id,
+            kind: &e.kind,
+            target: &e.target,
+            safety_tier: &e.safety_tier,
+            status: &e.status,
+            pre_score: e.pre_score,
+            created_at: &e.created_at,
+        })
+        .collect();
 
     format.print(&entries, |entries| {
         if entries.is_empty() {
             println!("No evolutions recorded.");
             return;
         }
-        println!("{:<14} {:<16} {:<20} {:<18} {:<12} {:<6} {}",
-            "ID", "KIND", "TARGET", "SAFETY", "STATUS", "SCORE", "CREATED");
+        println!(
+            "{:<14} {:<16} {:<20} {:<18} {:<12} {:<6} CREATED",
+            "ID", "KIND", "TARGET", "SAFETY", "STATUS", "SCORE"
+        );
         for e in entries {
-            println!("{:<14} {:<16} {:<20} {:<18} {:<12} {:<6.2} {}",
-                e.id, e.kind, e.target, e.safety_tier, e.status, e.pre_score, e.created_at);
+            println!(
+                "{:<14} {:<16} {:<20} {:<18} {:<12} {:<6.2} {}",
+                e.id, e.kind, e.target, e.safety_tier, e.status, e.pre_score, e.created_at
+            );
         }
     });
 

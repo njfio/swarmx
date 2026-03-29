@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize, Serializer, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -208,16 +208,25 @@ impl AgentId {
         match self {
             Self::Conductor => AgentPool::Orchestration,
             Self::Spec | Self::Architect | Self::Planner => AgentPool::Planning,
-            Self::Frontend | Self::Backend | Self::Api
-            | Self::Data | Self::Infra | Self::Integrator => AgentPool::Execution,
-            Self::Refactor | Self::Debug | Self::Migrate
-            | Self::A11y | Self::I18n => AgentPool::Specialist,
-            Self::Tester | Self::Reviewer | Self::Security
-            | Self::Perf | Self::Docs | Self::Qa => AgentPool::Assurance,
+            Self::Frontend
+            | Self::Backend
+            | Self::Api
+            | Self::Data
+            | Self::Infra
+            | Self::Integrator => AgentPool::Execution,
+            Self::Refactor | Self::Debug | Self::Migrate | Self::A11y | Self::I18n => {
+                AgentPool::Specialist
+            }
+            Self::Tester | Self::Reviewer | Self::Security | Self::Perf | Self::Docs | Self::Qa => {
+                AgentPool::Assurance
+            }
             Self::Merger | Self::Resolver => AgentPool::Delivery,
-            Self::Reflection | Self::SkillEvolver
-            | Self::ScaffoldEvolver | Self::MemoryConsolidator
-            | Self::SolutionTree | Self::LibraryCurator
+            Self::Reflection
+            | Self::SkillEvolver
+            | Self::ScaffoldEvolver
+            | Self::MemoryConsolidator
+            | Self::SolutionTree
+            | Self::LibraryCurator
             | Self::Summarizer => AgentPool::Evolve,
             // Custom agents default to Execution pool; callers can override via
             // CustomAgentConfig.pool after loading the frontmatter.
@@ -284,7 +293,10 @@ mod tests {
         assert_eq!("backend".parse::<AgentId>().unwrap(), AgentId::Backend);
         assert_eq!("@frontend".parse::<AgentId>().unwrap(), AgentId::Frontend);
         assert_eq!("Backend".parse::<AgentId>().unwrap(), AgentId::Backend);
-        assert_eq!("skill_evolver".parse::<AgentId>().unwrap(), AgentId::SkillEvolver);
+        assert_eq!(
+            "skill_evolver".parse::<AgentId>().unwrap(),
+            AgentId::SkillEvolver
+        );
         assert!("nonexistent".parse::<AgentId>().is_err());
     }
 
@@ -318,6 +330,9 @@ mod tests {
         assert_eq!(id.pool(), AgentPool::Execution); // default
         assert_eq!(id.pool_or(Some(AgentPool::Assurance)), AgentPool::Assurance);
         // Built-in agent ignores override
-        assert_eq!(AgentId::Backend.pool_or(Some(AgentPool::Assurance)), AgentPool::Execution);
+        assert_eq!(
+            AgentId::Backend.pool_or(Some(AgentPool::Assurance)),
+            AgentPool::Execution
+        );
     }
 }

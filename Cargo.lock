@@ -6020,6 +6020,8 @@ dependencies = [
  "anyhow",
  "async-stream",
  "async-trait",
+ "base64",
+ "chrono",
  "futures",
  "reqwest 0.12.28",
  "serde",
@@ -6113,6 +6115,7 @@ dependencies = [
  "serde_json",
  "swx-core",
  "thiserror 2.0.18",
+ "tokio",
  "tracing",
 ]
 

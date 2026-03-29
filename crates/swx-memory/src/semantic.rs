@@ -3,8 +3,7 @@ use std::sync::Arc;
 
 use arrow_array::types::Float32Type;
 use arrow_array::{
-    FixedSizeListArray, Float32Array, RecordBatch, RecordBatchIterator,
-    StringArray, UInt32Array,
+    FixedSizeListArray, Float32Array, RecordBatch, RecordBatchIterator, StringArray, UInt32Array,
 };
 use arrow_schema::{DataType, Field, Schema};
 use futures::TryStreamExt;
@@ -46,7 +45,8 @@ pub struct SemanticStore {
 impl SemanticStore {
     /// Open (or create) the LanceDB semantic_patterns table.
     pub async fn open(db_path: &Path, dimensions: usize) -> Result<Self, MemoryError> {
-        let path_str = db_path.to_str()
+        let path_str = db_path
+            .to_str()
             .ok_or_else(|| MemoryError::StoreError("non-UTF8 database path".into()))?;
         let db = lancedb::connect(path_str)
             .execute()
@@ -55,7 +55,9 @@ impl SemanticStore {
 
         let store = Self { db, dimensions };
 
-        let tables = store.db.table_names()
+        let tables = store
+            .db
+            .table_names()
             .execute()
             .await
             .map_err(|e| MemoryError::StoreError(format!("failed to list tables: {e}")))?;
@@ -134,7 +136,8 @@ impl SemanticStore {
     /// Insert a new semantic pattern.
     pub async fn store(&self, pattern: &SemanticPattern) -> Result<(), MemoryError> {
         let batch = self.pattern_to_batch(pattern)?;
-        let table = self.db
+        let table = self
+            .db
             .open_table(TABLE_NAME)
             .execute()
             .await
@@ -152,7 +155,8 @@ impl SemanticStore {
 
     /// Update an existing pattern by deleting and re-inserting.
     pub async fn update(&self, pattern: &SemanticPattern) -> Result<(), MemoryError> {
-        let table = self.db
+        let table = self
+            .db
             .open_table(TABLE_NAME)
             .execute()
             .await
@@ -169,7 +173,8 @@ impl SemanticStore {
 
     /// Get a pattern by ID.
     pub async fn get(&self, id: &str) -> Result<Option<SemanticPattern>, MemoryError> {
-        let table = self.db
+        let table = self
+            .db
             .open_table(TABLE_NAME)
             .execute()
             .await
@@ -193,26 +198,68 @@ impl SemanticStore {
             if batch.num_rows() == 0 {
                 continue;
             }
-            let ids = batch.column_by_name("id").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let names = batch.column_by_name("pattern_name").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let descs = batch.column_by_name("description").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let rules = batch.column_by_name("rule").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let confs = batch.column_by_name("confidence").and_then(|c| c.as_any().downcast_ref::<Float32Array>());
-            let counts = batch.column_by_name("observation_count").and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
-            let episodes_col = batch.column_by_name("source_episodes").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let projects_col = batch.column_by_name("projects").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let created = batch.column_by_name("created_at").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let confirmed = batch.column_by_name("last_confirmed").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let ids = batch
+                .column_by_name("id")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let names = batch
+                .column_by_name("pattern_name")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let descs = batch
+                .column_by_name("description")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let rules = batch
+                .column_by_name("rule")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confs = batch
+                .column_by_name("confidence")
+                .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
+            let counts = batch
+                .column_by_name("observation_count")
+                .and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
+            let episodes_col = batch
+                .column_by_name("source_episodes")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let projects_col = batch
+                .column_by_name("projects")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let created = batch
+                .column_by_name("created_at")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confirmed = batch
+                .column_by_name("last_confirmed")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
 
-            let (Some(ids), Some(names), Some(descs), Some(rules), Some(confs),
-                 Some(counts), Some(episodes_col), Some(projects_col), Some(created), Some(confirmed)) =
-                (ids, names, descs, rules, confs, counts, episodes_col, projects_col, created, confirmed)
+            let (
+                Some(ids),
+                Some(names),
+                Some(descs),
+                Some(rules),
+                Some(confs),
+                Some(counts),
+                Some(episodes_col),
+                Some(projects_col),
+                Some(created),
+                Some(confirmed),
+            ) = (
+                ids,
+                names,
+                descs,
+                rules,
+                confs,
+                counts,
+                episodes_col,
+                projects_col,
+                created,
+                confirmed,
+            )
             else {
                 continue;
             };
 
-            let source_episodes: Vec<String> = serde_json::from_str(episodes_col.value(0)).unwrap_or_default();
-            let projects: Vec<String> = serde_json::from_str(projects_col.value(0)).unwrap_or_default();
+            let source_episodes: Vec<String> =
+                serde_json::from_str(episodes_col.value(0)).unwrap_or_default();
+            let projects: Vec<String> =
+                serde_json::from_str(projects_col.value(0)).unwrap_or_default();
 
             return Ok(Some(SemanticPattern {
                 id: ids.value(0).to_string(),
@@ -239,7 +286,8 @@ impl SemanticStore {
         top_k: usize,
         project_filter: Option<&str>,
     ) -> Result<Vec<PatternHit>, MemoryError> {
-        let table = self.db
+        let table = self
+            .db
             .open_table(TABLE_NAME)
             .execute()
             .await
@@ -247,7 +295,8 @@ impl SemanticStore {
 
         use lancedb::query::{ExecutableQuery, QueryBase};
 
-        let mut query = table.vector_search(vector)
+        let mut query = table
+            .vector_search(vector)
             .map_err(|e| MemoryError::StoreError(format!("vector search failed: {e}")))?;
         query = query.limit(top_k);
         if let Some(f) = project_filter {
@@ -264,28 +313,72 @@ impl SemanticStore {
 
         let mut hits = Vec::new();
         for batch in &batches {
-            let ids = batch.column_by_name("id").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let names = batch.column_by_name("pattern_name").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let descs = batch.column_by_name("description").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let rules = batch.column_by_name("rule").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let confs = batch.column_by_name("confidence").and_then(|c| c.as_any().downcast_ref::<Float32Array>());
-            let counts = batch.column_by_name("observation_count").and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
-            let episodes_col = batch.column_by_name("source_episodes").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let projects_col = batch.column_by_name("projects").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let created = batch.column_by_name("created_at").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let confirmed = batch.column_by_name("last_confirmed").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let distances = batch.column_by_name("_distance").and_then(|c| c.as_any().downcast_ref::<Float32Array>());
+            let ids = batch
+                .column_by_name("id")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let names = batch
+                .column_by_name("pattern_name")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let descs = batch
+                .column_by_name("description")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let rules = batch
+                .column_by_name("rule")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confs = batch
+                .column_by_name("confidence")
+                .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
+            let counts = batch
+                .column_by_name("observation_count")
+                .and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
+            let episodes_col = batch
+                .column_by_name("source_episodes")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let projects_col = batch
+                .column_by_name("projects")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let created = batch
+                .column_by_name("created_at")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confirmed = batch
+                .column_by_name("last_confirmed")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let distances = batch
+                .column_by_name("_distance")
+                .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
 
-            let (Some(ids), Some(names), Some(descs), Some(rules), Some(confs),
-                 Some(counts), Some(episodes_col), Some(projects_col), Some(created), Some(confirmed)) =
-                (ids, names, descs, rules, confs, counts, episodes_col, projects_col, created, confirmed)
+            let (
+                Some(ids),
+                Some(names),
+                Some(descs),
+                Some(rules),
+                Some(confs),
+                Some(counts),
+                Some(episodes_col),
+                Some(projects_col),
+                Some(created),
+                Some(confirmed),
+            ) = (
+                ids,
+                names,
+                descs,
+                rules,
+                confs,
+                counts,
+                episodes_col,
+                projects_col,
+                created,
+                confirmed,
+            )
             else {
                 continue;
             };
 
             for i in 0..batch.num_rows() {
-                let source_episodes: Vec<String> = serde_json::from_str(episodes_col.value(i)).unwrap_or_default();
-                let projects: Vec<String> = serde_json::from_str(projects_col.value(i)).unwrap_or_default();
+                let source_episodes: Vec<String> =
+                    serde_json::from_str(episodes_col.value(i)).unwrap_or_default();
+                let projects: Vec<String> =
+                    serde_json::from_str(projects_col.value(i)).unwrap_or_default();
                 let distance = distances.map(|d| d.value(i)).unwrap_or(0.0);
 
                 hits.push(PatternHit {
@@ -312,34 +405,47 @@ impl SemanticStore {
 
     /// Count total patterns.
     pub async fn count(&self) -> Result<usize, MemoryError> {
-        let table = self.db
+        let table = self
+            .db
             .open_table(TABLE_NAME)
             .execute()
             .await
             .map_err(|e| MemoryError::StoreError(format!("failed to open table: {e}")))?;
-        table.count_rows(None)
+        table
+            .count_rows(None)
             .await
             .map_err(|e| MemoryError::StoreError(format!("count failed: {e}")))
     }
 
     /// Delete a pattern by ID.
     pub async fn delete(&self, id: &str) -> Result<(), MemoryError> {
-        let table = self.db.open_table(TABLE_NAME).execute().await
+        let table = self
+            .db
+            .open_table(TABLE_NAME)
+            .execute()
+            .await
             .map_err(|e| MemoryError::StoreError(format!("failed to open table: {e}")))?;
         let escaped_id = id.replace('\'', "''");
-        table.delete(&format!("id = '{escaped_id}'")).await
+        table
+            .delete(&format!("id = '{escaped_id}'"))
+            .await
             .map_err(|e| MemoryError::StoreError(format!("failed to delete pattern: {e}")))?;
         Ok(())
     }
 
     /// Retrieve all patterns including their vectors.
     pub async fn all_patterns(&self) -> Result<Vec<SemanticPattern>, MemoryError> {
-        let table = self.db.open_table(TABLE_NAME).execute().await
+        let table = self
+            .db
+            .open_table(TABLE_NAME)
+            .execute()
+            .await
             .map_err(|e| MemoryError::StoreError(format!("failed to open table: {e}")))?;
 
         use lancedb::query::ExecutableQuery;
 
-        let batches: Vec<RecordBatch> = table.query()
+        let batches: Vec<RecordBatch> = table
+            .query()
             .execute()
             .await
             .map_err(|e| MemoryError::StoreError(format!("query failed: {e}")))?
@@ -349,33 +455,80 @@ impl SemanticStore {
 
         let mut patterns = Vec::new();
         for batch in &batches {
-            let ids = batch.column_by_name("id").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let names = batch.column_by_name("pattern_name").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let descs = batch.column_by_name("description").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let rules = batch.column_by_name("rule").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let confs = batch.column_by_name("confidence").and_then(|c| c.as_any().downcast_ref::<Float32Array>());
-            let counts = batch.column_by_name("observation_count").and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
-            let episodes_col = batch.column_by_name("source_episodes").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let projects_col = batch.column_by_name("projects").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let vectors_col = batch.column_by_name("vector").and_then(|c| c.as_any().downcast_ref::<FixedSizeListArray>());
-            let created = batch.column_by_name("created_at").and_then(|c| c.as_any().downcast_ref::<StringArray>());
-            let confirmed = batch.column_by_name("last_confirmed").and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let ids = batch
+                .column_by_name("id")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let names = batch
+                .column_by_name("pattern_name")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let descs = batch
+                .column_by_name("description")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let rules = batch
+                .column_by_name("rule")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confs = batch
+                .column_by_name("confidence")
+                .and_then(|c| c.as_any().downcast_ref::<Float32Array>());
+            let counts = batch
+                .column_by_name("observation_count")
+                .and_then(|c| c.as_any().downcast_ref::<UInt32Array>());
+            let episodes_col = batch
+                .column_by_name("source_episodes")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let projects_col = batch
+                .column_by_name("projects")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let vectors_col = batch
+                .column_by_name("vector")
+                .and_then(|c| c.as_any().downcast_ref::<FixedSizeListArray>());
+            let created = batch
+                .column_by_name("created_at")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
+            let confirmed = batch
+                .column_by_name("last_confirmed")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>());
 
-            let (Some(ids), Some(names), Some(descs), Some(rules), Some(confs),
-                 Some(counts), Some(episodes_col), Some(projects_col), Some(vectors_col),
-                 Some(created), Some(confirmed)) =
-                (ids, names, descs, rules, confs, counts, episodes_col, projects_col, vectors_col, created, confirmed)
+            let (
+                Some(ids),
+                Some(names),
+                Some(descs),
+                Some(rules),
+                Some(confs),
+                Some(counts),
+                Some(episodes_col),
+                Some(projects_col),
+                Some(vectors_col),
+                Some(created),
+                Some(confirmed),
+            ) = (
+                ids,
+                names,
+                descs,
+                rules,
+                confs,
+                counts,
+                episodes_col,
+                projects_col,
+                vectors_col,
+                created,
+                confirmed,
+            )
             else {
                 continue;
             };
 
             for i in 0..batch.num_rows() {
-                let source_episodes: Vec<String> = serde_json::from_str(episodes_col.value(i)).unwrap_or_default();
-                let projects: Vec<String> = serde_json::from_str(projects_col.value(i)).unwrap_or_default();
+                let source_episodes: Vec<String> =
+                    serde_json::from_str(episodes_col.value(i)).unwrap_or_default();
+                let projects: Vec<String> =
+                    serde_json::from_str(projects_col.value(i)).unwrap_or_default();
 
                 // Extract vector from FixedSizeListArray
                 let vector_array = vectors_col.value(i);
-                let float_array = vector_array.as_any().downcast_ref::<Float32Array>()
+                let float_array = vector_array
+                    .as_any()
+                    .downcast_ref::<Float32Array>()
                     .map(|a| a.values().to_vec())
                     .unwrap_or_default();
 
@@ -413,12 +566,14 @@ mod tests {
 
     fn random_vector(dim: usize, seed: u64) -> Vec<f32> {
         let mut state = seed;
-        (0..dim).map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state as f32 / u64::MAX as f32) * 2.0 - 1.0
-        }).collect()
+        (0..dim)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state as f32 / u64::MAX as f32) * 2.0 - 1.0
+            })
+            .collect()
     }
 
     fn make_pattern(id: &str, name: &str, vector: Vec<f32>) -> SemanticPattern {
@@ -529,7 +684,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SemanticStore::open(dir.path(), 128).await.unwrap();
 
-        store.store(&make_pattern("p1", "test", random_vector(128, 1))).await.unwrap();
+        store
+            .store(&make_pattern("p1", "test", random_vector(128, 1)))
+            .await
+            .unwrap();
         assert_eq!(store.count().await.unwrap(), 1);
 
         store.reset().await.unwrap();

@@ -57,12 +57,15 @@ impl WorktreePool {
 
         info!(id = %id, branch = branch_name, "acquired worktree from pool");
 
-        entries.insert(id, PoolEntry {
+        entries.insert(
             id,
-            path: wt_path.clone(),
-            branch: branch_name.to_string(),
-            in_use: true,
-        });
+            PoolEntry {
+                id,
+                path: wt_path.clone(),
+                branch: branch_name.to_string(),
+                in_use: true,
+            },
+        );
 
         Ok((id, wt_path))
     }
@@ -70,8 +73,7 @@ impl WorktreePool {
     /// Release a worktree back to the pool (removes it).
     pub async fn release(&self, id: &WorktreeId) -> Result<(), PoolError> {
         let mut entries = self.entries.lock().await;
-        let entry = entries.remove(id)
-            .ok_or(PoolError::NotFound(*id))?;
+        let entry = entries.remove(id).ok_or(PoolError::NotFound(*id))?;
 
         worktree::remove(&self.repo, &entry.path).await?;
         info!(id = %id, "released worktree to pool");
@@ -79,22 +81,31 @@ impl WorktreePool {
     }
 
     pub async fn active_count(&self) -> usize {
-        self.entries.lock().await.values().filter(|e| e.in_use).count()
+        self.entries
+            .lock()
+            .await
+            .values()
+            .filter(|e| e.in_use)
+            .count()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swx_git::ops;
     use std::fs;
+    use swx_git::ops;
 
     async fn temp_repo() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         ops::git(&path, &["init"]).await.unwrap();
-        ops::git(&path, &["config", "user.email", "t@t.com"]).await.unwrap();
-        ops::git(&path, &["config", "user.name", "T"]).await.unwrap();
+        ops::git(&path, &["config", "user.email", "t@t.com"])
+            .await
+            .unwrap();
+        ops::git(&path, &["config", "user.name", "T"])
+            .await
+            .unwrap();
         fs::write(path.join("f.txt"), "x").unwrap();
         ops::git(&path, &["add", "."]).await.unwrap();
         ops::git(&path, &["commit", "-m", "init"]).await.unwrap();

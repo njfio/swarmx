@@ -69,9 +69,7 @@ pub enum SupervisorEvent {
         total_restarts: u32,
     },
     /// Actor health check found it running normally.
-    ActorHealthy {
-        agent_id: AgentId,
-    },
+    ActorHealthy { agent_id: AgentId },
 }
 
 /// Supervisor monitors and restarts crashed actors per PRD §4.1-4.2.
@@ -112,12 +110,15 @@ impl Supervisor {
         info!(agent = %agent_id, "supervisor: actor registered");
 
         let key = agent_id.clone();
-        self.actors.insert(agent_id, ActorEntry {
-            handle,
-            factory,
-            restart_count: 0,
-            circuit_open: false,
-        });
+        self.actors.insert(
+            agent_id,
+            ActorEntry {
+                handle,
+                factory,
+                restart_count: 0,
+                circuit_open: false,
+            },
+        );
         &self.actors[&key].handle
     }
 
@@ -154,7 +155,9 @@ impl Supervisor {
         let mut circuit_opened = Vec::new();
 
         // Collect IDs of crashed actors
-        let crashed: Vec<AgentId> = self.actors.iter()
+        let crashed: Vec<AgentId> = self
+            .actors
+            .iter()
             .filter(|(_, entry)| !entry.handle.is_alive() && !entry.circuit_open)
             .map(|(id, _)| id.clone())
             .collect();
@@ -174,10 +177,12 @@ impl Supervisor {
                 circuit_opened.push(agent_id.clone());
 
                 if let Some(tx) = &self.event_tx {
-                    let _ = tx.send(SupervisorEvent::CircuitBreakerOpened {
-                        agent_id,
-                        total_restarts: entry.restart_count,
-                    }).await;
+                    let _ = tx
+                        .send(SupervisorEvent::CircuitBreakerOpened {
+                            agent_id,
+                            total_restarts: entry.restart_count,
+                        })
+                        .await;
                 }
             } else {
                 // Restart the actor
@@ -196,10 +201,12 @@ impl Supervisor {
                 restarted.push(agent_id.clone());
 
                 if let Some(tx) = &self.event_tx {
-                    let _ = tx.send(SupervisorEvent::ActorRestarted {
-                        agent_id: agent_id.clone(),
-                        restart_count: entry.restart_count,
-                    }).await;
+                    let _ = tx
+                        .send(SupervisorEvent::ActorRestarted {
+                            agent_id: agent_id.clone(),
+                            restart_count: entry.restart_count,
+                        })
+                        .await;
                 }
 
                 info!(
@@ -274,9 +281,9 @@ mod tests {
     use super::*;
     use crate::actor::Actor;
     use async_trait::async_trait;
-    use swx_core::agent::AgentId;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
+    use swx_core::agent::AgentId;
 
     /// Actor that crashes on the first N messages.
     struct CrashingActor {
@@ -288,7 +295,9 @@ mod tests {
 
     #[async_trait]
     impl Actor for CrashingActor {
-        fn id(&self) -> AgentId { self.id.clone() }
+        fn id(&self) -> AgentId {
+            self.id.clone()
+        }
 
         async fn handle(&mut self, _msg: Message) -> anyhow::Result<Vec<Message>> {
             self.msgs_handled += 1;
@@ -299,7 +308,9 @@ mod tests {
             Ok(vec![])
         }
 
-        fn state(&self) -> AgentState { AgentState::Idle }
+        fn state(&self) -> AgentState {
+            AgentState::Idle
+        }
     }
 
     /// Factory that creates CrashingActor instances.
@@ -319,7 +330,9 @@ mod tests {
             })
         }
 
-        fn agent_id(&self) -> AgentId { self.id.clone() }
+        fn agent_id(&self) -> AgentId {
+            self.id.clone()
+        }
     }
 
     /// Simple healthy actor for testing.
@@ -329,13 +342,17 @@ mod tests {
 
     #[async_trait]
     impl Actor for HealthyActor {
-        fn id(&self) -> AgentId { self.id.clone() }
+        fn id(&self) -> AgentId {
+            self.id.clone()
+        }
 
         async fn handle(&mut self, _msg: Message) -> anyhow::Result<Vec<Message>> {
             Ok(vec![])
         }
 
-        fn state(&self) -> AgentState { AgentState::Idle }
+        fn state(&self) -> AgentState {
+            AgentState::Idle
+        }
     }
 
     struct HealthyFactory {
@@ -344,9 +361,13 @@ mod tests {
 
     impl ActorFactory for HealthyFactory {
         fn create(&self) -> Box<dyn Actor> {
-            Box::new(HealthyActor { id: self.id.clone() })
+            Box::new(HealthyActor {
+                id: self.id.clone(),
+            })
         }
-        fn agent_id(&self) -> AgentId { self.id.clone() }
+        fn agent_id(&self) -> AgentId {
+            self.id.clone()
+        }
     }
 
     fn test_config() -> SupervisorConfig {
@@ -362,7 +383,9 @@ mod tests {
         let (outbox_tx, _outbox_rx) = mpsc::channel(16);
         let mut sup = Supervisor::new(outbox_tx, test_config());
 
-        sup.register(Box::new(HealthyFactory { id: AgentId::Backend }));
+        sup.register(Box::new(HealthyFactory {
+            id: AgentId::Backend,
+        }));
 
         assert_eq!(sup.agent_ids().len(), 1);
         assert!(sup.get_handle(&AgentId::Backend).is_some());
@@ -394,7 +417,11 @@ mod tests {
                 worktree_path: None,
             },
         );
-        sup.get_handle(&AgentId::Backend).unwrap().send(msg).await.unwrap();
+        sup.get_handle(&AgentId::Backend)
+            .unwrap()
+            .send(msg)
+            .await
+            .unwrap();
 
         // Wait for actor to process and crash
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -407,10 +434,13 @@ mod tests {
 
         // Verify event was emitted
         let event = event_rx.recv().await.unwrap();
-        assert!(matches!(event, SupervisorEvent::ActorRestarted {
-            agent_id: AgentId::Backend,
-            restart_count: 1,
-        }));
+        assert!(matches!(
+            event,
+            SupervisorEvent::ActorRestarted {
+                agent_id: AgentId::Backend,
+                restart_count: 1,
+            }
+        ));
 
         // Actor should be alive again
         assert!(sup.get_handle(&AgentId::Backend).unwrap().is_alive());
@@ -433,31 +463,45 @@ mod tests {
             crash_after: 100, // always crash
         }));
 
-        let msg = || Message::new(
-            AgentId::Conductor,
-            AgentId::Backend,
-            swx_core::message::MessageKind::TaskAssign,
-            swx_core::id::TaskId::new(),
-            swx_core::message::MessagePayload::TaskAssign {
-                description: "crash".into(),
-                worktree_path: None,
-            },
-        );
+        let msg = || {
+            Message::new(
+                AgentId::Conductor,
+                AgentId::Backend,
+                swx_core::message::MessageKind::TaskAssign,
+                swx_core::id::TaskId::new(),
+                swx_core::message::MessagePayload::TaskAssign {
+                    description: "crash".into(),
+                    worktree_path: None,
+                },
+            )
+        };
 
         // Crash 1: send message, wait, check
-        sup.get_handle(&AgentId::Backend).unwrap().send(msg()).await.unwrap();
+        sup.get_handle(&AgentId::Backend)
+            .unwrap()
+            .send(msg())
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let (restarted, _) = sup.check_health().await;
         assert_eq!(restarted.len(), 1);
 
         // Crash 2: send message, wait, check
-        sup.get_handle(&AgentId::Backend).unwrap().send(msg()).await.unwrap();
+        sup.get_handle(&AgentId::Backend)
+            .unwrap()
+            .send(msg())
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let (restarted, _) = sup.check_health().await;
         assert_eq!(restarted.len(), 1);
 
         // Crash 3: should trigger circuit breaker (> max_restarts=2)
-        sup.get_handle(&AgentId::Backend).unwrap().send(msg()).await.unwrap();
+        sup.get_handle(&AgentId::Backend)
+            .unwrap()
+            .send(msg())
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let (restarted, circuit_opened) = sup.check_health().await;
         assert!(restarted.is_empty());
@@ -469,7 +513,9 @@ mod tests {
         while let Ok(e) = event_rx.try_recv() {
             events.push(e);
         }
-        assert!(events.iter().any(|e| matches!(e, SupervisorEvent::CircuitBreakerOpened { .. })));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, SupervisorEvent::CircuitBreakerOpened { .. })));
     }
 
     #[tokio::test]
@@ -497,7 +543,11 @@ mod tests {
                 worktree_path: None,
             },
         );
-        sup.get_handle(&AgentId::Backend).unwrap().send(msg).await.unwrap();
+        sup.get_handle(&AgentId::Backend)
+            .unwrap()
+            .send(msg)
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         sup.check_health().await;
         assert!(sup.is_circuit_open(&AgentId::Backend));
@@ -514,8 +564,12 @@ mod tests {
         let (outbox_tx, _outbox_rx) = mpsc::channel(16);
         let mut sup = Supervisor::new(outbox_tx, test_config());
 
-        sup.register(Box::new(HealthyFactory { id: AgentId::Backend }));
-        sup.register(Box::new(HealthyFactory { id: AgentId::Frontend }));
+        sup.register(Box::new(HealthyFactory {
+            id: AgentId::Backend,
+        }));
+        sup.register(Box::new(HealthyFactory {
+            id: AgentId::Frontend,
+        }));
 
         // Health check should find nothing to restart
         let (restarted, circuit_opened) = sup.check_health().await;
@@ -529,8 +583,12 @@ mod tests {
         let (outbox_tx, _outbox_rx) = mpsc::channel(16);
         let mut sup = Supervisor::new(outbox_tx, test_config());
 
-        sup.register(Box::new(HealthyFactory { id: AgentId::Backend }));
-        sup.register(Box::new(HealthyFactory { id: AgentId::Frontend }));
+        sup.register(Box::new(HealthyFactory {
+            id: AgentId::Backend,
+        }));
+        sup.register(Box::new(HealthyFactory {
+            id: AgentId::Frontend,
+        }));
 
         let states = sup.actor_states();
         assert_eq!(states.len(), 2);

@@ -318,9 +318,7 @@ enum LibraryAction {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter("swx=info")
-        .init();
+    tracing_subscriber::fmt().with_env_filter("swx=info").init();
 
     let cli = Cli::parse();
     let format = output::OutputFormat::from_json_flag(cli.json);
@@ -330,7 +328,10 @@ async fn main() -> anyhow::Result<()> {
             DaemonAction::Status => commands::daemon::status(format).await?,
         },
         Commands::Task { action } => match action {
-            TaskAction::Create { description, project } => {
+            TaskAction::Create {
+                description,
+                project,
+            } => {
                 // Resolve project path: explicit > CWD with .swx/project.toml > empty
                 let project_path = match project {
                     Some(p) => p,
@@ -372,12 +373,20 @@ async fn main() -> anyhow::Result<()> {
             }
         },
         Commands::Intervene { action } => match action {
-            InterveneAction::Pause { task_id } => commands::intervene::pause(&task_id, format).await?,
-            InterveneAction::Resume { task_id } => commands::intervene::resume(&task_id, format).await?,
-            InterveneAction::Reassign { task_id, agent_id } => commands::intervene::reassign(&task_id, &agent_id, format).await?,
+            InterveneAction::Pause { task_id } => {
+                commands::intervene::pause(&task_id, format).await?
+            }
+            InterveneAction::Resume { task_id } => {
+                commands::intervene::resume(&task_id, format).await?
+            }
+            InterveneAction::Reassign { task_id, agent_id } => {
+                commands::intervene::reassign(&task_id, &agent_id, format).await?
+            }
         },
         Commands::Veto { action } => match action {
-            VetoAction::Hold { task_id, reason } => commands::veto::hold(&task_id, reason.as_deref(), format).await?,
+            VetoAction::Hold { task_id, reason } => {
+                commands::veto::hold(&task_id, reason.as_deref(), format).await?
+            }
             VetoAction::Lift { task_id } => commands::veto::lift(&task_id, format).await?,
         },
         Commands::Skill { action } => match action {
@@ -389,25 +398,44 @@ async fn main() -> anyhow::Result<()> {
             }
         },
         Commands::Memory { action } => match action {
-            MemoryAction::Show { agent, project, limit } => {
+            MemoryAction::Show {
+                agent,
+                project,
+                limit,
+            } => {
                 commands::memory::show(agent.as_deref(), project.as_deref(), limit, format).await?;
             }
         },
         Commands::Evolve { action } => match action {
             EvolveAction::Status => commands::evolve::status(format).await?,
-            EvolveAction::Show { evolution_id } => commands::evolve::show(&evolution_id, format).await?,
-            EvolveAction::Approve { evolution_id } => commands::evolve::approve(&evolution_id, format).await?,
-            EvolveAction::Reject { evolution_id, reason } => commands::evolve::reject(&evolution_id, &reason, format).await?,
-            EvolveAction::Rollback { evolution_id } => commands::evolve::rollback(&evolution_id, format).await?,
+            EvolveAction::Show { evolution_id } => {
+                commands::evolve::show(&evolution_id, format).await?
+            }
+            EvolveAction::Approve { evolution_id } => {
+                commands::evolve::approve(&evolution_id, format).await?
+            }
+            EvolveAction::Reject {
+                evolution_id,
+                reason,
+            } => commands::evolve::reject(&evolution_id, &reason, format).await?,
+            EvolveAction::Rollback { evolution_id } => {
+                commands::evolve::rollback(&evolution_id, format).await?
+            }
             EvolveAction::History { limit } => commands::evolve::history(limit, format).await?,
         },
         Commands::Review { action } => match action {
             ReviewAction::Show { task_id } => commands::review::show(&task_id, format).await?,
-            ReviewAction::Approve { task_id } => commands::review::approve(&task_id, format).await?,
-            ReviewAction::Reject { task_id, reason } => commands::review::reject(&task_id, &reason, format).await?,
+            ReviewAction::Approve { task_id } => {
+                commands::review::approve(&task_id, format).await?
+            }
+            ReviewAction::Reject { task_id, reason } => {
+                commands::review::reject(&task_id, &reason, format).await?
+            }
         },
         Commands::Project { action } => match action {
-            ProjectAction::Init { path } => commands::project::init(path.as_deref(), format).await?,
+            ProjectAction::Init { path } => {
+                commands::project::init(path.as_deref(), format).await?
+            }
             ProjectAction::AddRepo { path } => commands::project::add_repo(&path, format).await?,
             ProjectAction::List => commands::project::list(format).await?,
             ProjectAction::Index { full } => commands::project::index(full, format).await?,
@@ -416,12 +444,8 @@ async fn main() -> anyhow::Result<()> {
             LibraryAction::List { kind, status } => {
                 commands::library::list(kind.as_deref(), status.as_deref(), format).await?
             }
-            LibraryAction::Show { entry_id } => {
-                commands::library::show(&entry_id, format).await?
-            }
-            LibraryAction::Principles { all } => {
-                commands::library::principles(all, format).await?
-            }
+            LibraryAction::Show { entry_id } => commands::library::show(&entry_id, format).await?,
+            LibraryAction::Principles { all } => commands::library::principles(all, format).await?,
             LibraryAction::Stats => commands::library::stats(format).await?,
             LibraryAction::Retire { entry_id } => {
                 commands::library::retire(&entry_id, format).await?

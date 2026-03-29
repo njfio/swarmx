@@ -35,24 +35,25 @@ impl Chunker {
 
     /// Chunk a file using symbol boundaries from CodeIntel.
     /// Falls back to line-based splitting if no symbols found.
-    pub fn chunk_file(
-        &self,
-        path: &Path,
-        symbols: &[Symbol],
-        source: &str,
-    ) -> Vec<CodeChunk> {
+    pub fn chunk_file(&self, path: &Path, symbols: &[Symbol], source: &str) -> Vec<CodeChunk> {
         let lines: Vec<&str> = source.lines().collect();
         let language = Language::from_extension(path).unwrap_or(Language::Rust);
 
         // Filter to top-level symbols only (parent == None), sorted by start line.
-        let mut top_level: Vec<&Symbol> = symbols.iter()
-            .filter(|s| s.parent.is_none())
-            .collect();
+        let mut top_level: Vec<&Symbol> = symbols.iter().filter(|s| s.parent.is_none()).collect();
         top_level.sort_by_key(|s| s.range.start_line);
 
         if top_level.is_empty() {
             // No symbols — split entire file at line boundaries.
-            return self.split_lines_into_chunks(path, &lines, 0, lines.len().saturating_sub(1), None, None, language);
+            return self.split_lines_into_chunks(
+                path,
+                &lines,
+                0,
+                lines.len().saturating_sub(1),
+                None,
+                None,
+                language,
+            );
         }
 
         let mut chunks = Vec::new();
@@ -86,21 +87,31 @@ impl Chunker {
                 });
             } else {
                 // Try splitting at inner symbol (method) boundaries first.
-                let inner: Vec<&Symbol> = symbols.iter()
-                    .filter(|s| s.parent.as_deref() == Some(&sym.name)
-                        && s.range.start_line >= start
-                        && s.range.end_line <= end)
+                let inner: Vec<&Symbol> = symbols
+                    .iter()
+                    .filter(|s| {
+                        s.parent.as_deref() == Some(&sym.name)
+                            && s.range.start_line >= start
+                            && s.range.end_line <= end
+                    })
                     .collect();
 
                 if inner.len() > 1 {
-                    chunks.extend(self.split_at_inner_symbols(
-                        path, &lines, start, end, &inner, sym, language,
-                    ));
+                    chunks.extend(
+                        self.split_at_inner_symbols(
+                            path, &lines, start, end, &inner, sym, language,
+                        ),
+                    );
                 } else {
                     // No inner symbols — fall back to line-based splitting.
                     chunks.extend(self.split_lines_into_chunks(
-                        path, &lines, start, end,
-                        Some(sym.name.clone()), Some(sym.kind), language,
+                        path,
+                        &lines,
+                        start,
+                        end,
+                        Some(sym.name.clone()),
+                        Some(sym.kind),
+                        language,
                     ));
                 }
             }
@@ -170,8 +181,13 @@ impl Chunker {
             } else {
                 // Even a single method is too big — line split it.
                 chunks.extend(self.split_lines_into_chunks(
-                    path, lines, current_start, sym_end,
-                    Some(sym.name.clone()), Some(sym.kind), language,
+                    path,
+                    lines,
+                    current_start,
+                    sym_end,
+                    Some(sym.name.clone()),
+                    Some(sym.kind),
+                    language,
                 ));
                 current_start = sym_end + 1;
             }
@@ -257,9 +273,15 @@ impl Chunker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swx_intel::{Range, SymbolKind, Language};
+    use swx_intel::{Language, Range, SymbolKind};
 
-    fn make_symbol(name: &str, kind: SymbolKind, start: usize, end: usize, parent: Option<&str>) -> Symbol {
+    fn make_symbol(
+        name: &str,
+        kind: SymbolKind,
+        start: usize,
+        end: usize,
+        parent: Option<&str>,
+    ) -> Symbol {
         Symbol {
             name: name.to_string(),
             kind,
@@ -310,9 +332,7 @@ mod tests {
     fn test_imports_attached_to_next_symbol() {
         // Lines 0-1: imports, Line 2: blank, Lines 3-5: function
         let source = "use std::io;\nuse std::path;\n\nfn main() {\n    println!(\"hi\");\n}\n";
-        let symbols = vec![
-            make_symbol("main", SymbolKind::Function, 3, 5, None),
-        ];
+        let symbols = vec![make_symbol("main", SymbolKind::Function, 3, 5, None)];
         let chunker = Chunker::new(512);
         let chunks = chunker.chunk_file(Path::new("test.rs"), &symbols, source);
 
@@ -379,7 +399,11 @@ mod tests {
         let chunks = chunker.chunk_file(Path::new("test.rs"), &symbols, &source);
 
         // Should have more than 1 chunk since the impl was too large
-        assert!(chunks.len() > 1, "expected multiple chunks, got {}", chunks.len());
+        assert!(
+            chunks.len() > 1,
+            "expected multiple chunks, got {}",
+            chunks.len()
+        );
         // Each chunk should be from the same file
         for chunk in &chunks {
             assert_eq!(chunk.file, PathBuf::from("test.rs"));
@@ -401,7 +425,11 @@ mod tests {
         let chunker = Chunker::new(20);
         let chunks = chunker.chunk_file(Path::new("test.rs"), &symbols, &source);
 
-        assert!(chunks.len() > 1, "expected line-based split, got {} chunks", chunks.len());
+        assert!(
+            chunks.len() > 1,
+            "expected line-based split, got {} chunks",
+            chunks.len()
+        );
     }
 
     #[test]
@@ -415,7 +443,11 @@ mod tests {
         // Either 1 chunk (attached) or 2 chunks is acceptable.
         assert!(!chunks.is_empty());
         // All source should be covered
-        let all_content: String = chunks.iter().map(|c| c.content.as_str()).collect::<Vec<_>>().join("\n");
+        let all_content: String = chunks
+            .iter()
+            .map(|c| c.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(all_content.contains("fn first()"));
         assert!(all_content.contains("trailing comment"));
     }

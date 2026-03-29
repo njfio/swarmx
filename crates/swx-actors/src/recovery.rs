@@ -37,6 +37,8 @@ pub struct RecoveryDetail {
 pub enum RecoveryAction {
     /// Task was re-dispatched to its assigned agent.
     Redispatched,
+    /// Task is owned by conductor startup recovery, not direct agent redispatch.
+    DeferredToStartup,
     /// Task was in a hold/blocked state — logged but not re-dispatched.
     LeftInHold,
     /// Task had no assigned agent — skipped.
@@ -72,11 +74,49 @@ pub fn recover_tasks(store: &StoreProxy) -> (RecoveryReport, Vec<Message>) {
         let task_id_str = task.id.to_string();
         let state_str = format!("{:?}", task.state);
 
-        // Tasks in hold/blocked states: log but don't re-dispatch
+        // Tasks owned by conductor startup recovery: log but don't re-dispatch
+        let retrying_task = matches!(task.state, TaskState::Amending { .. })
+            || (matches!(task.state, TaskState::InProgress)
+                && (task.amend_count > 0 || task.gate6_failure_count > 0));
+
+        if retrying_task {
+            info!(
+                task = %task_id_str,
+                state = %state_str,
+                "recovery: task deferred to conductor startup handling"
+            );
+            details.push(RecoveryDetail {
+                task_id: task_id_str,
+                agent: AgentId::Conductor,
+                state: state_str,
+                action: RecoveryAction::DeferredToStartup,
+            });
+            skipped += 1;
+            continue;
+        }
+
         match &task.state {
+            TaskState::Blocked { .. }
+            | TaskState::InReview
+            | TaskState::Approved
+            | TaskState::Merged
+            | TaskState::Verified => {
+                info!(
+                    task = %task_id_str,
+                    state = %state_str,
+                    "recovery: task deferred to conductor startup handling"
+                );
+                details.push(RecoveryDetail {
+                    task_id: task_id_str,
+                    agent: AgentId::Conductor,
+                    state: state_str,
+                    action: RecoveryAction::DeferredToStartup,
+                });
+                skipped += 1;
+                continue;
+            }
             TaskState::ArbiterHold { .. }
             | TaskState::BudgetExhausted { .. }
-            | TaskState::Blocked { .. }
             | TaskState::Escalated { .. } => {
                 info!(
                     task = %task_id_str,
@@ -152,7 +192,9 @@ pub fn recover_tasks(store: &StoreProxy) -> (RecoveryReport, Vec<Message>) {
         // Resolve worktree path: check for existing worktree on disk.
         // For sub-tasks, try the parent's worktree first.
         let worktree_path = {
-            let project_root = task.project_path.as_deref()
+            let project_root = task
+                .project_path
+                .as_deref()
                 .unwrap_or_else(|| std::path::Path::new("."));
             let wt_dir = project_root.join(".worktrees").join(task.id.to_string());
             if wt_dir.exists() {
@@ -197,12 +239,7 @@ pub fn recover_tasks(store: &StoreProxy) -> (RecoveryReport, Vec<Message>) {
     }
 
     if found > 0 {
-        info!(
-            found,
-            recovered,
-            skipped,
-            "crash recovery complete"
-        );
+        info!(found, recovered, skipped, "crash recovery complete");
     }
 
     (
@@ -247,7 +284,6 @@ mod tests {
     fn recovery_skips_terminal_tasks() {
         let store = test_store();
         {
-
             let mut task = make_task(TaskState::Created, Some(AgentId::Backend));
             task.state = TaskState::Closed;
             store.blocking_insert_task(&task).unwrap();
@@ -261,7 +297,6 @@ mod tests {
     fn recovery_redispatches_in_progress() {
         let store = test_store();
         {
-
             let task = make_task(TaskState::InProgress, Some(AgentId::Backend));
             store.blocking_insert_task(&task).unwrap();
         }
@@ -276,7 +311,6 @@ mod tests {
     fn recovery_leaves_hold_tasks() {
         let store = test_store();
         {
-
             let task = make_task(
                 TaskState::ArbiterHold {
                     reason: "paused".into(),
@@ -294,10 +328,92 @@ mod tests {
     }
 
     #[test]
+    fn recovery_defers_blocked_tasks_to_startup() {
+        let store = test_store();
+        {
+            let task = make_task(
+                TaskState::Blocked {
+                    reason: "dep".into(),
+                },
+                Some(AgentId::Backend),
+            );
+            store.blocking_insert_task(&task).unwrap();
+        }
+        let (report, messages) = recover_tasks(&store);
+        assert_eq!(report.found, 1);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(report.recovered, 0);
+        assert!(messages.is_empty());
+        assert_eq!(report.details[0].action, RecoveryAction::DeferredToStartup);
+        assert_eq!(report.details[0].agent, AgentId::Conductor);
+    }
+
+    #[test]
+    fn recovery_defers_merged_task_to_startup() {
+        let store = test_store();
+        {
+            let task = make_task(TaskState::Merged, Some(AgentId::Backend));
+            store.blocking_insert_task(&task).unwrap();
+        }
+        let (report, messages) = recover_tasks(&store);
+        assert_eq!(report.found, 1);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(report.recovered, 0);
+        assert!(messages.is_empty());
+        assert_eq!(report.details[0].action, RecoveryAction::DeferredToStartup);
+    }
+
+    #[test]
+    fn recovery_defers_in_review_and_approved_to_startup() {
+        let store = test_store();
+        {
+            let in_review = make_task(TaskState::InReview, Some(AgentId::Reviewer));
+            store.blocking_insert_task(&in_review).unwrap();
+
+            let approved = make_task(TaskState::Approved, Some(AgentId::Backend));
+            store.blocking_insert_task(&approved).unwrap();
+        }
+
+        let (report, messages) = recover_tasks(&store);
+        assert_eq!(report.found, 2);
+        assert_eq!(report.skipped, 2);
+        assert_eq!(report.recovered, 0);
+        assert!(messages.is_empty());
+        assert!(report
+            .details
+            .iter()
+            .all(|detail| detail.action == RecoveryAction::DeferredToStartup));
+    }
+
+    #[test]
+    fn recovery_defers_retrying_tasks_to_startup() {
+        let store = test_store();
+        {
+            let mut amending =
+                make_task(TaskState::Amending { attempt: 1 }, Some(AgentId::Backend));
+            amending.amend_count = 1;
+            store.blocking_insert_task(&amending).unwrap();
+
+            let mut gate6_retry = make_task(TaskState::InProgress, Some(AgentId::Backend));
+            gate6_retry.gate6_failure_count = 1;
+            store.blocking_insert_task(&gate6_retry).unwrap();
+        }
+
+        let (report, messages) = recover_tasks(&store);
+        assert_eq!(report.found, 2);
+        assert_eq!(report.skipped, 2);
+        assert_eq!(report.recovered, 0);
+        assert!(messages.is_empty());
+        assert!(report
+            .details
+            .iter()
+            .all(|detail| detail.action == RecoveryAction::DeferredToStartup));
+    }
+
+    #[test]
     fn recovery_handles_no_agent() {
         let store = test_store();
         {
-
             let task = make_task(TaskState::InProgress, None);
             store.blocking_insert_task(&task).unwrap();
         }
@@ -312,7 +428,6 @@ mod tests {
     fn recovery_redispatches_created_without_agent() {
         let store = test_store();
         {
-
             let task = make_task(TaskState::Created, None);
             store.blocking_insert_task(&task).unwrap();
         }
@@ -328,18 +443,17 @@ mod tests {
     fn recovery_multiple_tasks() {
         let store = test_store();
         {
-
             // Task 1: InProgress with agent
             let t1 = make_task(TaskState::InProgress, Some(AgentId::Frontend));
             store.blocking_insert_task(&t1).unwrap();
-            // Task 2: InReview with agent
+            // Task 2: InReview (startup-owned)
             let t2 = make_task(TaskState::InReview, Some(AgentId::Reviewer));
             store.blocking_insert_task(&t2).unwrap();
             // Task 3: Closed (terminal)
             let mut t3 = make_task(TaskState::Created, Some(AgentId::Backend));
             t3.state = TaskState::Closed;
             store.blocking_insert_task(&t3).unwrap();
-            // Task 4: Blocked (hold)
+            // Task 4: Blocked (startup-owned)
             let t4 = make_task(
                 TaskState::Blocked {
                     reason: "dep".into(),
@@ -350,8 +464,8 @@ mod tests {
         }
         let (report, messages) = recover_tasks(&store);
         assert_eq!(report.found, 3); // 3 non-terminal
-        assert_eq!(report.recovered, 2); // InProgress + InReview
-        assert_eq!(report.skipped, 1); // Blocked
-        assert_eq!(messages.len(), 2);
+        assert_eq!(report.recovered, 1); // InProgress
+        assert_eq!(report.skipped, 2); // Blocked + InReview deferred to startup
+        assert_eq!(messages.len(), 1);
     }
 }

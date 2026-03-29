@@ -228,7 +228,11 @@ mod tests {
         let tool = GitStatusTool::new(sandbox);
         let result = tool.execute(serde_json::json!({})).await;
         assert!(result.is_ok(), "expected Ok, got: {:?}", result);
-        assert_eq!(result.unwrap().trim(), "", "expected empty output for clean repo");
+        assert_eq!(
+            result.unwrap().trim(),
+            "",
+            "expected empty output for clean repo"
+        );
     }
 
     #[tokio::test]

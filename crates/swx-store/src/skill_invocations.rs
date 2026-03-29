@@ -1,5 +1,7 @@
 use crate::db::{Store, StoreResult};
 
+pub type SkillStatRow = (String, u64, u64, Option<String>);
+
 impl Store {
     /// Record a skill invocation, upserting the row. Increments `invocation_count`
     /// and conditionally increments `success_count`. Updates `last_invoked_at` to now.
@@ -18,7 +20,7 @@ impl Store {
 
     /// Retrieve all persisted skill invocation stats.
     /// Returns `(skill_id, invocation_count, success_count, last_invoked_at)` tuples.
-    pub fn get_skill_stats(&self) -> StoreResult<Vec<(String, u64, u64, Option<String>)>> {
+    pub fn get_skill_stats(&self) -> StoreResult<Vec<SkillStatRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT skill_id, invocation_count, success_count, last_invoked_at FROM skill_invocations",
         )?;

@@ -71,7 +71,9 @@ impl Tool for EditFileTool {
             .map_err(|e| e.to_string())?;
 
         // Check ownership enforcement (if configured) before the basic write check.
-        self.sandbox.check_write(path_str).map_err(|e| e.to_string())?;
+        self.sandbox
+            .check_write(path_str)
+            .map_err(|e| e.to_string())?;
 
         let content = tokio::fs::read_to_string(&resolved)
             .await

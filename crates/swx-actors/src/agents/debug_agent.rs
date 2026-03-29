@@ -1,17 +1,17 @@
-use std::sync::Arc;
-use swx_memory::skills::SkillRegistry;
 use std::path::PathBuf;
+use std::sync::Arc;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::message::{Message, MessagePayload};
 use swx_llm::gateway::LlmGateway;
+use swx_memory::skills::SkillRegistry;
 use tracing::info;
 
 use crate::actor::Actor;
 use crate::agents::QueryContext;
 use crate::streaming::StreamFanOut;
-use crate::tools::{build_execution_tools, build_execution_tools_with_queries, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
+use crate::tools::{build_execution_tools, build_execution_tools_with_queries, build_handoff};
 
 use super::prompts;
 
@@ -20,7 +20,8 @@ const DOMAIN_PROMPT: &str = "You are a debugging agent. You perform root cause a
 CRITICAL: You MUST use the write_file and edit_file tools to apply your fixes to code files. Your work is measured by the file artifacts you produce — if you don't create or edit files, your task will fail. Do not just describe the fix; actually implement it by editing files.";
 
 fn system_prompt() -> String {
-    format!("{}\n{}\n{}\n{}\n{}",
+    format!(
+        "{}\n{}\n{}\n{}\n{}",
         DOMAIN_PROMPT,
         prompts::PLANNING_DOCS_SECTION,
         prompts::SKILLS_SECTION,
@@ -64,16 +65,21 @@ impl DebugAgent {
 
 #[async_trait::async_trait]
 impl Actor for DebugAgent {
-    fn id(&self) -> AgentId { AgentId::Debug }
-    fn state(&self) -> AgentState { self.state }
+    fn id(&self) -> AgentId {
+        AgentId::Debug
+    }
+    fn state(&self) -> AgentState {
+        self.state
+    }
 
     async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
         self.state = AgentState::Activated;
         let task_id = msg.task_ref;
         let (description, worktree_path) = match &msg.payload {
-            MessagePayload::TaskAssign { description, worktree_path } => {
-                (description.clone(), worktree_path.clone())
-            }
+            MessagePayload::TaskAssign {
+                description,
+                worktree_path,
+            } => (description.clone(), worktree_path.clone()),
             _ => return Ok(vec![]),
         };
 
@@ -85,12 +91,30 @@ impl Actor for DebugAgent {
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
         let sr = self.skill_registry.clone();
         let (tools, skills_tracker) = if let Some(ref ctx) = self.query_ctx {
-            build_execution_tools_with_queries(sandbox, self.id(), task_id, ctx.conductor_tx.clone(), ctx.pending_queries.clone(), sr, None)
+            build_execution_tools_with_queries(
+                sandbox,
+                self.id(),
+                task_id,
+                ctx.conductor_tx.clone(),
+                ctx.pending_queries.clone(),
+                sr,
+                None,
+            )
         } else {
             build_execution_tools(sandbox, sr, None)
         };
         let task_id_str = task_id.to_string();
-        let result = self.runner.run(&self.id(), &task_id_str, &system_prompt(), &description, &tools, skills_tracker).await;
+        let result = self
+            .runner
+            .run(
+                &self.id(),
+                &task_id_str,
+                &system_prompt(),
+                &description,
+                &tools,
+                skills_tracker,
+            )
+            .await;
 
         self.state = AgentState::Handoff;
         let handoff = build_handoff(self.id(), task_id, result);
@@ -108,9 +132,12 @@ mod tests {
 
     fn mock_gateway() -> Arc<LlmGateway> {
         let mut gw = LlmGateway::new("mock".into(), None);
-        let mock = Arc::new(MockProvider::new(vec![
-            MockResponse::text("The test failure is caused by a race condition in the connection pool."),
-        ]).with_cycling(true));
+        let mock = Arc::new(
+            MockProvider::new(vec![MockResponse::text(
+                "The test failure is caused by a race condition in the connection pool.",
+            )])
+            .with_cycling(true),
+        );
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }
@@ -120,8 +147,14 @@ mod tests {
         let gateway = mock_gateway();
         let mut agent = DebugAgent::new(gateway);
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Debug, MessageKind::TaskAssign, TaskId::new(),
-            MessagePayload::TaskAssign { description: "Debug failing connection pool test".into(), worktree_path: None },
+            AgentId::Conductor,
+            AgentId::Debug,
+            MessageKind::TaskAssign,
+            TaskId::new(),
+            MessagePayload::TaskAssign {
+                description: "Debug failing connection pool test".into(),
+                worktree_path: None,
+            },
         );
         let responses = agent.handle(msg).await.unwrap();
         assert_eq!(responses.len(), 1);

@@ -50,7 +50,11 @@ impl TaskRouter {
         let mut full_response = String::new();
         let model_name = self.gateway.model_for_agent(&AgentId::Conductor).await;
 
-        match self.gateway.chat(&AgentId::Conductor, task_id, &messages, &[]).await {
+        match self
+            .gateway
+            .chat(&AgentId::Conductor, task_id, &messages, &[])
+            .await
+        {
             Ok(stream) => {
                 tokio::pin!(stream);
                 while let Some(event) = stream.next().await {
@@ -58,8 +62,20 @@ impl TaskRouter {
                         ChatEvent::TextDelta(text) => {
                             full_response.push_str(&text);
                         }
-                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage_for_agent(task_id, "conductor", &model_name, input_tokens, output_tokens).await;
+                        ChatEvent::Done {
+                            input_tokens,
+                            output_tokens,
+                            ..
+                        } => {
+                            self.gateway
+                                .record_usage_for_agent(
+                                    task_id,
+                                    "conductor",
+                                    &model_name,
+                                    input_tokens,
+                                    output_tokens,
+                                )
+                                .await;
                         }
                         _ => {}
                     }
@@ -124,8 +140,8 @@ fn parse_agent_from_response(response: &str) -> Option<AgentId> {
     // Strategy 3: Scan all tokens for @agent patterns
     for token in response.split_whitespace() {
         // Strip surrounding punctuation/markdown (**, `, commas, periods etc.) but keep @
-        let clean = token
-            .trim_matches(|c: char| (c.is_ascii_punctuation() && c != '@') || c == '`');
+        let clean =
+            token.trim_matches(|c: char| (c.is_ascii_punctuation() && c != '@') || c == '`');
         if let Some(id) = parse_agent_name(clean) {
             return Some(id);
         }
@@ -170,13 +186,27 @@ fn agent_domain(id: &AgentId) -> Option<&'static str> {
         AgentId::Backend => Some("server logic, business rules, application code"),
         AgentId::Api => Some("REST/GraphQL endpoints, middleware, request validation, routing"),
         AgentId::Data => Some("database models, queries, schema design, ORM entities"),
-        AgentId::Infra => Some("Dockerfiles, CI/CD pipelines, deployment configs, infrastructure-as-code, containers"),
-        AgentId::Integrator => Some("third-party API integration, webhooks, OAuth, external service clients"),
-        AgentId::Refactor => Some("code restructuring, extract/rename/move operations, simplifying complex code"),
-        AgentId::Debug => Some("debugging failing tests, root cause analysis, error tracing, targeted bug fixes"),
-        AgentId::Migrate => Some("database schema migrations, API version migrations, data format transformations"),
-        AgentId::A11y => Some("accessibility audit, WCAG compliance, ARIA attributes, keyboard navigation"),
-        AgentId::I18n => Some("internationalization, string extraction, translation files, locale formatting"),
+        AgentId::Infra => Some(
+            "Dockerfiles, CI/CD pipelines, deployment configs, infrastructure-as-code, containers",
+        ),
+        AgentId::Integrator => {
+            Some("third-party API integration, webhooks, OAuth, external service clients")
+        }
+        AgentId::Refactor => {
+            Some("code restructuring, extract/rename/move operations, simplifying complex code")
+        }
+        AgentId::Debug => {
+            Some("debugging failing tests, root cause analysis, error tracing, targeted bug fixes")
+        }
+        AgentId::Migrate => {
+            Some("database schema migrations, API version migrations, data format transformations")
+        }
+        AgentId::A11y => {
+            Some("accessibility audit, WCAG compliance, ARIA attributes, keyboard navigation")
+        }
+        AgentId::I18n => {
+            Some("internationalization, string extraction, translation files, locale formatting")
+        }
         _ => None,
     }
 }
@@ -188,17 +218,23 @@ mod tests {
 
     fn available_agents() -> Vec<AgentId> {
         vec![
-            AgentId::Frontend, AgentId::Backend, AgentId::Api, AgentId::Data,
-            AgentId::Infra, AgentId::Integrator,
-            AgentId::Refactor, AgentId::Debug, AgentId::Migrate, AgentId::A11y, AgentId::I18n,
+            AgentId::Frontend,
+            AgentId::Backend,
+            AgentId::Api,
+            AgentId::Data,
+            AgentId::Infra,
+            AgentId::Integrator,
+            AgentId::Refactor,
+            AgentId::Debug,
+            AgentId::Migrate,
+            AgentId::A11y,
+            AgentId::I18n,
         ]
     }
 
     fn mock_gateway_with_response(text: &str) -> Arc<LlmGateway> {
         let mut gw = LlmGateway::new("mock".into(), None);
-        let mock = Arc::new(MockProvider::new(vec![
-            MockResponse::text(text),
-        ]));
+        let mock = Arc::new(MockProvider::new(vec![MockResponse::text(text)]));
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }
@@ -207,7 +243,9 @@ mod tests {
     async fn routes_to_frontend() {
         let gateway = mock_gateway_with_response("frontend");
         let router = TaskRouter::new(gateway);
-        let result = router.classify("Build a login page", &available_agents(), "test-task").await;
+        let result = router
+            .classify("Build a login page", &available_agents(), "test-task")
+            .await;
         assert_eq!(result, AgentId::Frontend);
     }
 
@@ -215,7 +253,13 @@ mod tests {
     async fn routes_to_data() {
         let gateway = mock_gateway_with_response("data");
         let router = TaskRouter::new(gateway);
-        let result = router.classify("Create user table migration", &available_agents(), "test-task").await;
+        let result = router
+            .classify(
+                "Create user table migration",
+                &available_agents(),
+                "test-task",
+            )
+            .await;
         assert_eq!(result, AgentId::Data);
     }
 
@@ -223,7 +267,9 @@ mod tests {
     async fn falls_back_to_backend_on_gibberish() {
         let gateway = mock_gateway_with_response("I think maybe the quantum flux capacitor agent");
         let router = TaskRouter::new(gateway);
-        let result = router.classify("Do something", &available_agents(), "test-task").await;
+        let result = router
+            .classify("Do something", &available_agents(), "test-task")
+            .await;
         assert_eq!(result, AgentId::Backend);
     }
 
@@ -231,7 +277,9 @@ mod tests {
     async fn handles_at_prefix() {
         let gateway = mock_gateway_with_response("@api");
         let router = TaskRouter::new(gateway);
-        let result = router.classify("Add REST endpoint", &available_agents(), "test-task").await;
+        let result = router
+            .classify("Add REST endpoint", &available_agents(), "test-task")
+            .await;
         assert_eq!(result, AgentId::Api);
     }
 
@@ -275,8 +323,14 @@ This aligns with the **@frontend** agent.
 
     #[test]
     fn parse_simple_response() {
-        assert_eq!(parse_agent_from_response("frontend"), Some(AgentId::Frontend));
-        assert_eq!(parse_agent_from_response("@backend"), Some(AgentId::Backend));
+        assert_eq!(
+            parse_agent_from_response("frontend"),
+            Some(AgentId::Frontend)
+        );
+        assert_eq!(
+            parse_agent_from_response("@backend"),
+            Some(AgentId::Backend)
+        );
     }
 
     #[test]
@@ -287,7 +341,10 @@ This aligns with the **@frontend** agent.
 
     #[test]
     fn parse_response_returns_none_for_gibberish() {
-        assert_eq!(parse_agent_from_response("I think maybe the quantum flux"), None);
+        assert_eq!(
+            parse_agent_from_response("I think maybe the quantum flux"),
+            None
+        );
     }
 
     #[test]

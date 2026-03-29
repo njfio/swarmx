@@ -204,7 +204,8 @@ mod tests {
     #[test]
     fn open_in_memory() {
         let store = Store::open_in_memory().unwrap();
-        let count: i64 = store.conn
+        let count: i64 = store
+            .conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
                 [],
@@ -217,7 +218,8 @@ mod tests {
     #[test]
     fn episodes_table_exists() {
         let store = Store::open_in_memory().unwrap();
-        let count: i64 = store.conn
+        let count: i64 = store
+            .conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='episodes'",
                 [],
@@ -230,7 +232,8 @@ mod tests {
     #[test]
     fn evolutions_table_exists() {
         let store = Store::open_in_memory().unwrap();
-        let count: i64 = store.conn
+        let count: i64 = store
+            .conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='evolutions'",
                 [],
@@ -243,7 +246,8 @@ mod tests {
     #[test]
     fn wal_mode_enabled() {
         let store = Store::open_in_memory().unwrap();
-        let mode: String = store.conn
+        let mode: String = store
+            .conn
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .unwrap();
         assert!(mode == "wal" || mode == "memory");

@@ -129,8 +129,14 @@ mod tests {
         let loc = lsp_types::Location {
             uri,
             range: lsp_types::Range {
-                start: lsp_types::Position { line: 10, character: 5 },
-                end: lsp_types::Position { line: 10, character: 15 },
+                start: lsp_types::Position {
+                    line: 10,
+                    character: 5,
+                },
+                end: lsp_types::Position {
+                    line: 10,
+                    character: 15,
+                },
             },
         };
         let result = LspLocation::from_lsp(&loc).unwrap();
@@ -144,8 +150,14 @@ mod tests {
         let uri = make_uri("/tmp/test.rs");
         let edit = lsp_types::TextEdit {
             range: lsp_types::Range {
-                start: lsp_types::Position { line: 5, character: 0 },
-                end: lsp_types::Position { line: 5, character: 10 },
+                start: lsp_types::Position {
+                    line: 5,
+                    character: 0,
+                },
+                end: lsp_types::Position {
+                    line: 5,
+                    character: 10,
+                },
             },
             new_text: "new_name".to_string(),
         };
@@ -160,8 +172,14 @@ mod tests {
         let uri = make_uri("/tmp/test.rs");
         let diag = lsp_types::Diagnostic {
             range: lsp_types::Range {
-                start: lsp_types::Position { line: 3, character: 0 },
-                end: lsp_types::Position { line: 3, character: 20 },
+                start: lsp_types::Position {
+                    line: 3,
+                    character: 0,
+                },
+                end: lsp_types::Position {
+                    line: 3,
+                    character: 20,
+                },
             },
             severity: Some(lsp_types::DiagnosticSeverity::ERROR),
             code: Some(lsp_types::NumberOrString::String("E0308".to_string())),

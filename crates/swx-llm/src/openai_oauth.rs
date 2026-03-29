@@ -45,7 +45,9 @@ fn base64_url_decode(input: &str) -> Option<Vec<u8>> {
     // Replace URL-safe chars with standard base64 chars
     let standard = padded.replace('-', "+").replace('_', "/");
     use base64::Engine;
-    base64::engine::general_purpose::STANDARD.decode(&standard).ok()
+    base64::engine::general_purpose::STANDARD
+        .decode(&standard)
+        .ok()
 }
 
 fn parse_jwt_exp(token: &str) -> Option<i64> {
@@ -235,23 +237,38 @@ impl LlmProvider for OpenAiOAuthProvider {
         // Context trimming can create orphans — remove them here.
         let input = {
             use std::collections::HashSet;
-            let call_ids: HashSet<String> = input.iter()
+            let call_ids: HashSet<String> = input
+                .iter()
                 .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("function_call"))
-                .filter_map(|item| item.get("call_id").and_then(|c| c.as_str()).map(String::from))
+                .filter_map(|item| {
+                    item.get("call_id")
+                        .and_then(|c| c.as_str())
+                        .map(String::from)
+                })
                 .collect();
-            let output_ids: HashSet<String> = input.iter()
-                .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("function_call_output"))
-                .filter_map(|item| item.get("call_id").and_then(|c| c.as_str()).map(String::from))
+            let output_ids: HashSet<String> = input
+                .iter()
+                .filter(|item| {
+                    item.get("type").and_then(|t| t.as_str()) == Some("function_call_output")
+                })
+                .filter_map(|item| {
+                    item.get("call_id")
+                        .and_then(|c| c.as_str())
+                        .map(String::from)
+                })
                 .collect();
-            input.into_iter().filter(|item| {
-                let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                let call_id = item.get("call_id").and_then(|c| c.as_str()).unwrap_or("");
-                match item_type {
-                    "function_call" => output_ids.contains(call_id),
-                    "function_call_output" => call_ids.contains(call_id),
-                    _ => true,
-                }
-            }).collect::<Vec<_>>()
+            input
+                .into_iter()
+                .filter(|item| {
+                    let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                    let call_id = item.get("call_id").and_then(|c| c.as_str()).unwrap_or("");
+                    match item_type {
+                        "function_call" => output_ids.contains(call_id),
+                        "function_call_output" => call_ids.contains(call_id),
+                        _ => true,
+                    }
+                })
+                .collect::<Vec<_>>()
         };
 
         let request = ResponsesRequest {
@@ -472,10 +489,8 @@ mod tests {
     #[test]
     fn parse_jwt_exp_no_exp_field() {
         use base64::Engine;
-        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(r#"{"alg":"RS256"}"#);
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(r#"{"sub":"user"}"#);
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#);
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"sub":"user"}"#);
         let token = format!("{}.{}.signature", header, payload);
 
         let exp = parse_jwt_exp(&token);
@@ -508,17 +523,15 @@ mod tests {
 
         for m in &messages {
             match m.role {
-                Role::System => {
-                    match &mut instructions {
-                        Some(existing) => {
-                            existing.push_str("\n\n");
-                            existing.push_str(&m.content);
-                        }
-                        None => {
-                            instructions = Some(m.content.clone());
-                        }
+                Role::System => match &mut instructions {
+                    Some(existing) => {
+                        existing.push_str("\n\n");
+                        existing.push_str(&m.content);
                     }
-                }
+                    None => {
+                        instructions = Some(m.content.clone());
+                    }
+                },
                 Role::User => {
                     input.push(serde_json::json!({
                         "type": "message",
@@ -530,7 +543,10 @@ mod tests {
             }
         }
 
-        assert_eq!(instructions, Some("You are a helpful assistant.".to_string()));
+        assert_eq!(
+            instructions,
+            Some("You are a helpful assistant.".to_string())
+        );
         assert_eq!(input.len(), 1);
         assert_eq!(input[0]["role"], "user");
         assert_eq!(input[0]["content"], "Hello");

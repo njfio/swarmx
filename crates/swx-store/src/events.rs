@@ -43,20 +43,21 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, timestamp, kind, task_id, agent_id, data
              FROM events WHERE task_id = ?1
-             ORDER BY id DESC LIMIT ?2"
+             ORDER BY id DESC LIMIT ?2",
         )?;
-        let events = stmt.query_map(params![task_id.to_string(), limit as i64], |row| {
-            Ok(Event {
-                id: row.get(0)?,
-                timestamp: row.get(1)?,
-                kind: row.get(2)?,
-                task_id: row.get(3)?,
-                agent_id: row.get(4)?,
-                data: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
-            })
-        })?
-        .filter_map(|r| r.ok())
-        .collect();
+        let events = stmt
+            .query_map(params![task_id.to_string(), limit as i64], |row| {
+                Ok(Event {
+                    id: row.get(0)?,
+                    timestamp: row.get(1)?,
+                    kind: row.get(2)?,
+                    task_id: row.get(3)?,
+                    agent_id: row.get(4)?,
+                    data: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
         Ok(events)
     }
 
@@ -103,23 +104,25 @@ impl Store {
         task_id: Option<&str>,
         limit: usize,
     ) -> StoreResult<Vec<Event>> {
-        let (sql, params_vec): (&str, Vec<Box<dyn rusqlite::types::ToSql>>) = if let Some(tid) = task_id {
-            (
-                "SELECT id, timestamp, kind, task_id, agent_id, data
+        let (sql, params_vec): (&str, Vec<Box<dyn rusqlite::types::ToSql>>) =
+            if let Some(tid) = task_id {
+                (
+                    "SELECT id, timestamp, kind, task_id, agent_id, data
                  FROM events WHERE kind = 'state_change' AND task_id = ?1
                  ORDER BY id DESC LIMIT ?2",
-                vec![Box::new(tid.to_string()), Box::new(limit as i64)],
-            )
-        } else {
-            (
-                "SELECT id, timestamp, kind, task_id, agent_id, data
+                    vec![Box::new(tid.to_string()), Box::new(limit as i64)],
+                )
+            } else {
+                (
+                    "SELECT id, timestamp, kind, task_id, agent_id, data
                  FROM events WHERE kind = 'state_change'
                  ORDER BY id DESC LIMIT ?1",
-                vec![Box::new(limit as i64)],
-            )
-        };
+                    vec![Box::new(limit as i64)],
+                )
+            };
         let mut stmt = self.conn.prepare(sql)?;
-        let params_refs: Vec<&dyn rusqlite::types::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+        let params_refs: Vec<&dyn rusqlite::types::ToSql> =
+            params_vec.iter().map(|p| p.as_ref()).collect();
         let events: Vec<Event> = stmt
             .query_map(params_refs.as_slice(), |row| {
                 Ok(Event {
@@ -150,8 +153,12 @@ mod tests {
         let task_id = TaskId::new();
         let data = serde_json::json!({"action": "file_write", "path": "src/main.rs"});
 
-        store.append_event("tool_call", Some(&task_id), Some(&AgentId::Backend), &data).unwrap();
-        store.append_event("tool_call", Some(&task_id), Some(&AgentId::Backend), &data).unwrap();
+        store
+            .append_event("tool_call", Some(&task_id), Some(&AgentId::Backend), &data)
+            .unwrap();
+        store
+            .append_event("tool_call", Some(&task_id), Some(&AgentId::Backend), &data)
+            .unwrap();
 
         let events = store.get_events_for_task(&task_id, 10).unwrap();
         assert_eq!(events.len(), 2);

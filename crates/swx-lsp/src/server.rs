@@ -129,7 +129,9 @@ impl LspServer {
         }
 
         // Read file content.
-        let content = tokio::fs::read_to_string(path).await.map_err(LspError::Io)?;
+        let content = tokio::fs::read_to_string(path)
+            .await
+            .map_err(LspError::Io)?;
         let language_id = Self::language_id(path);
 
         let uri = url::Url::from_file_path(path)
@@ -189,7 +191,11 @@ impl LspServer {
     /// Send shutdown + exit, wait up to 5 seconds, then kill if needed.
     pub async fn shutdown(mut self) -> Result<(), LspError> {
         // Send shutdown request (ignore errors — server may already be gone).
-        if let Err(e) = self.transport.request("shutdown", serde_json::Value::Null).await {
+        if let Err(e) = self
+            .transport
+            .request("shutdown", serde_json::Value::Null)
+            .await
+        {
             warn!("shutdown request error (may be benign): {e}");
         }
 
@@ -199,11 +205,8 @@ impl LspServer {
         }
 
         // Wait up to 5 seconds for the child to exit.
-        let timeout = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            self.child.wait(),
-        )
-        .await;
+        let timeout =
+            tokio::time::timeout(std::time::Duration::from_secs(5), self.child.wait()).await;
 
         match timeout {
             Ok(Ok(status)) => {
@@ -226,9 +229,9 @@ impl LspServer {
     /// Check whether the child process is still running.
     pub fn is_alive(&mut self) -> bool {
         match self.child.try_wait() {
-            Ok(None) => true,       // still running
-            Ok(Some(_)) => false,   // exited
-            Err(_) => false,        // error checking — assume dead
+            Ok(None) => true,     // still running
+            Ok(Some(_)) => false, // exited
+            Err(_) => false,      // error checking — assume dead
         }
     }
 
@@ -266,9 +269,15 @@ mod tests {
     fn test_language_id() {
         assert_eq!(LspServer::language_id(Path::new("main.rs")), "rust");
         assert_eq!(LspServer::language_id(Path::new("app.ts")), "typescript");
-        assert_eq!(LspServer::language_id(Path::new("comp.tsx")), "typescriptreact");
+        assert_eq!(
+            LspServer::language_id(Path::new("comp.tsx")),
+            "typescriptreact"
+        );
         assert_eq!(LspServer::language_id(Path::new("index.js")), "javascript");
-        assert_eq!(LspServer::language_id(Path::new("script.jsx")), "javascriptreact");
+        assert_eq!(
+            LspServer::language_id(Path::new("script.jsx")),
+            "javascriptreact"
+        );
         assert_eq!(LspServer::language_id(Path::new("main.py")), "python");
         assert_eq!(LspServer::language_id(Path::new("main.go")), "go");
         assert_eq!(LspServer::language_id(Path::new("main.c")), "c");
@@ -283,8 +292,14 @@ mod tests {
         assert_eq!(LspServer::language_id(Path::new("index.html")), "html");
         assert_eq!(LspServer::language_id(Path::new("style.css")), "css");
         assert_eq!(LspServer::language_id(Path::new("run.sh")), "shellscript");
-        assert_eq!(LspServer::language_id(Path::new("unknown.xyz")), "plaintext");
-        assert_eq!(LspServer::language_id(Path::new("no_extension")), "plaintext");
+        assert_eq!(
+            LspServer::language_id(Path::new("unknown.xyz")),
+            "plaintext"
+        );
+        assert_eq!(
+            LspServer::language_id(Path::new("no_extension")),
+            "plaintext"
+        );
     }
 
     /// Integration test: start rust-analyzer, check it's alive, shut it down.
@@ -312,7 +327,9 @@ mod tests {
         let mut files: Vec<PathBuf> = Vec::new();
         for i in 0..=MAX_OPEN_FILES {
             let file = dir.path().join(format!("file_{i}.rs"));
-            tokio::fs::write(&file, format!("// file {i}\n")).await.unwrap();
+            tokio::fs::write(&file, format!("// file {i}\n"))
+                .await
+                .unwrap();
             files.push(file);
         }
 

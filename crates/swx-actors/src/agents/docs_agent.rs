@@ -1,16 +1,16 @@
 use std::sync::Arc;
-use swx_memory::skills::SkillRegistry;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::provider::{ChatMessage, Role};
+use swx_memory::skills::SkillRegistry;
 use tracing::{info, warn};
 
 use crate::actor::Actor;
 use crate::agents::reviewer::run_single_llm_call;
 use crate::streaming::StreamFanOut;
-use crate::tools::{build_assurance_tools, sandbox::Sandbox};
 use crate::tools::runner::AgentRunner;
+use crate::tools::{build_assurance_tools, sandbox::Sandbox};
 
 /// The DocsAgent evaluates documentation completeness for implementation handoffs.
 /// Uses read-only tools to inspect actual code for documentation coverage.
@@ -56,10 +56,19 @@ impl Actor for DocsAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria, worktree_path } => {
-                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone(), worktree_path.clone())
-            }
+        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload
+        {
+            MessagePayload::ReviewRequest {
+                description,
+                handoff_summary,
+                acceptance_criteria,
+                worktree_path,
+            } => (
+                description.clone(),
+                handoff_summary.clone(),
+                acceptance_criteria.clone(),
+                worktree_path.clone(),
+            ),
             _ => return Ok(vec![]),
         };
 
@@ -67,7 +76,12 @@ impl Actor for DocsAgent {
         self.state = AgentState::Executing;
 
         let criteria_section = acceptance_criteria
-            .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
+            .map(|ac| {
+                format!(
+                    "\n\nAcceptance Criteria (from spec — verify each is met):\n{}",
+                    ac
+                )
+            })
             .unwrap_or_default();
 
         let system_prompt = "You are a documentation review agent with access to read-only tools (read_file, list_files, search_files) and a completion tool (complete_review). Given a task description and implementation summary, check documentation completeness.
@@ -90,19 +104,31 @@ When done, you MUST call the complete_review tool with your structured verdict:
 - verdict: 'request_changes' if there are gaps, with findings array
 
 IMPORTANT: Always finish by calling complete_review. Do not just respond with text.";
-        let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
+        let user_message = format!(
+            "Task: {}{}\n\nImplementation summary:\n{}",
+            description, criteria_section, handoff_summary
+        );
 
         let task_id_str = task_id.to_string();
 
         let full_response = if let Some(ref wt) = worktree_path {
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
-            let (tools, skills_tracker) = build_assurance_tools(sandbox, self.skill_registry.clone(), None);
-            let mut runner = AgentRunner::new(self.gateway.clone())
-                .with_max_iterations(10);
+            let (tools, skills_tracker) =
+                build_assurance_tools(sandbox, self.skill_registry.clone(), None);
+            let mut runner = AgentRunner::new(self.gateway.clone()).with_max_iterations(10);
             if let Some(ref fanout) = self.stream_fanout {
                 runner.set_stream_fanout(fanout.clone());
             }
-            let result = runner.run(&self.id(), &task_id_str, system_prompt, &user_message, &tools, skills_tracker).await;
+            let result = runner
+                .run(
+                    &self.id(),
+                    &task_id_str,
+                    system_prompt,
+                    &user_message,
+                    &tools,
+                    skills_tracker,
+                )
+                .await;
             result.summary
         } else {
             warn!(task = %task_id, "no worktree path, reviewing without code access");
@@ -143,8 +169,10 @@ mod tests {
 
     fn test_request_msg(task_id: TaskId) -> Message {
         Message::new(
-            AgentId::Conductor, AgentId::Docs,
-            MessageKind::ReviewRequest, task_id,
+            AgentId::Conductor,
+            AgentId::Docs,
+            MessageKind::ReviewRequest,
+            task_id,
             MessagePayload::ReviewRequest {
                 description: "Add JWT auth middleware with token validation".into(),
                 handoff_summary: "Implemented JWT middleware with validation logic".into(),
@@ -156,7 +184,9 @@ mod tests {
 
     #[tokio::test]
     async fn docs_approves() {
-        let gateway = mock_gateway_with_response("APPROVED: Public API is well documented with doc comments, error cases explained");
+        let gateway = mock_gateway_with_response(
+            "APPROVED: Public API is well documented with doc comments, error cases explained",
+        );
         let mut agent = DocsAgent::new(gateway);
         let responses = agent.handle(test_request_msg(TaskId::new())).await.unwrap();
         assert!(matches!(responses[0].kind, MessageKind::Status));
@@ -164,7 +194,9 @@ mod tests {
 
     #[tokio::test]
     async fn docs_finds_issues() {
-        let gateway = mock_gateway_with_response("ISSUES: [severity: major] Public validate_token() function lacks documentation");
+        let gateway = mock_gateway_with_response(
+            "ISSUES: [severity: major] Public validate_token() function lacks documentation",
+        );
         let mut agent = DocsAgent::new(gateway);
         let responses = agent.handle(test_request_msg(TaskId::new())).await.unwrap();
         assert!(matches!(responses[0].kind, MessageKind::Feedback));
@@ -172,7 +204,9 @@ mod tests {
 
     #[tokio::test]
     async fn docs_ambiguous_defaults_to_approved() {
-        let gateway = mock_gateway_with_response("The documentation looks fine but could use a bit more detail maybe");
+        let gateway = mock_gateway_with_response(
+            "The documentation looks fine but could use a bit more detail maybe",
+        );
         let mut agent = DocsAgent::new(gateway);
         let responses = agent.handle(test_request_msg(TaskId::new())).await.unwrap();
         assert!(matches!(responses[0].kind, MessageKind::Status));

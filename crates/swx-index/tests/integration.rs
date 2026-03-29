@@ -73,7 +73,10 @@ def validate_range(value, min_val, max_val):
     assert!(stats.errors.is_empty(), "no errors: {:?}", stats.errors);
 
     // Search returns results.
-    let results = index.search("add subtract multiply", 10, None).await.unwrap();
+    let results = index
+        .search("add subtract multiply", 10, None)
+        .await
+        .unwrap();
     assert!(!results.is_empty(), "should find results");
     assert_eq!(results[0].search_type, SearchType::Semantic);
 

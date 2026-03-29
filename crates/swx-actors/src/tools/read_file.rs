@@ -142,7 +142,15 @@ mod tests {
         let text = result.unwrap();
         assert!(text.contains("line2"), "expected line2 in output: {}", text);
         assert!(text.contains("line3"), "expected line3 in output: {}", text);
-        assert!(!text.contains("line1"), "did not expect line1 in output: {}", text);
-        assert!(!text.contains("line4"), "did not expect line4 in output: {}", text);
+        assert!(
+            !text.contains("line1"),
+            "did not expect line1 in output: {}",
+            text
+        );
+        assert!(
+            !text.contains("line4"),
+            "did not expect line4 in output: {}",
+            text
+        );
     }
 }

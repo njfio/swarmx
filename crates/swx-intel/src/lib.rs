@@ -11,7 +11,7 @@ use std::sync::Mutex;
 pub use languages::Language;
 pub use query::QueryMatch;
 pub use scope::ScopeInfo;
-pub use symbols::{Symbol, SymbolKind, Range};
+pub use symbols::{Range, Symbol, SymbolKind};
 
 pub type IntelResult<T> = Result<T, IntelError>;
 
@@ -42,8 +42,15 @@ pub enum IntelError {
 // ── CodeIntel facade ─────────────────────────────────────────
 
 const EXCLUDED_DIRS: &[&str] = &[
-    ".git", ".svn", ".hg",
-    "target", "node_modules", "__pycache__", ".tox", "dist", "build",
+    ".git",
+    ".svn",
+    ".hg",
+    "target",
+    "node_modules",
+    "__pycache__",
+    ".tox",
+    "dist",
+    "build",
     ".worktrees",
 ];
 const MAX_SCAN_FILE_SIZE: u64 = 100 * 1024;
@@ -66,7 +73,11 @@ impl CodeIntel {
         let parser = parser::Parser::new();
         Self::scan_directory(&parser, &root)?;
         let watcher = Mutex::new(Some(watcher::FileWatcher::start(&root, parser.cache())?));
-        Ok(Self { parser, watcher, root })
+        Ok(Self {
+            parser,
+            watcher,
+            root,
+        })
     }
 
     /// Create a `CodeIntel` instance **without** a file-system watcher.
@@ -75,7 +86,11 @@ impl CodeIntel {
     pub fn without_watcher(root: PathBuf) -> IntelResult<Self> {
         let parser = parser::Parser::new();
         Self::scan_directory(&parser, &root)?;
-        Ok(Self { parser, watcher: Mutex::new(None), root })
+        Ok(Self {
+            parser,
+            watcher: Mutex::new(None),
+            root,
+        })
     }
 
     /// Recursively walk `root`, skipping excluded directories and files
@@ -109,7 +124,11 @@ impl CodeIntel {
                 // Skip files that are too large
                 if let Ok(meta) = std::fs::metadata(&path) {
                     if meta.len() > MAX_SCAN_FILE_SIZE {
-                        tracing::warn!("skipping large file: {} ({} bytes)", path.display(), meta.len());
+                        tracing::warn!(
+                            "skipping large file: {} ({} bytes)",
+                            path.display(),
+                            meta.len()
+                        );
                         continue;
                     }
                 }
@@ -216,18 +235,9 @@ mod tests {
         let py_path = dir.path().join("lib.py");
         let ts_path = dir.path().join("app.ts");
 
-        assert!(
-            intel.symbols(&rs_path).is_ok(),
-            "main.rs should be parsed"
-        );
-        assert!(
-            intel.symbols(&py_path).is_ok(),
-            "lib.py should be parsed"
-        );
-        assert!(
-            intel.symbols(&ts_path).is_ok(),
-            "app.ts should be parsed"
-        );
+        assert!(intel.symbols(&rs_path).is_ok(), "main.rs should be parsed");
+        assert!(intel.symbols(&py_path).is_ok(), "lib.py should be parsed");
+        assert!(intel.symbols(&ts_path).is_ok(), "app.ts should be parsed");
 
         // Unsupported file should NOT be parsed
         let txt_path = dir.path().join("readme.txt");
@@ -260,10 +270,7 @@ mod tests {
 
         // The file at root should be parsed
         let src_path = dir.path().join("src.rs");
-        assert!(
-            intel.symbols(&src_path).is_ok(),
-            "src.rs should be parsed"
-        );
+        assert!(intel.symbols(&src_path).is_ok(), "src.rs should be parsed");
     }
 
     #[test]
@@ -297,20 +304,13 @@ mod tests {
     #[test]
     fn test_codeintel_query() {
         let dir = tempdir().unwrap();
-        fs::write(
-            dir.path().join("funcs.rs"),
-            "fn alpha() {}\nfn beta() {}",
-        )
-        .unwrap();
+        fs::write(dir.path().join("funcs.rs"), "fn alpha() {}\nfn beta() {}").unwrap();
 
         let intel = CodeIntel::without_watcher(dir.path().to_path_buf()).unwrap();
 
         let path = dir.path().join("funcs.rs");
         let matches = intel
-            .query(
-                "(function_item name: (identifier) @fn_name)",
-                Some(&path),
-            )
+            .query("(function_item name: (identifier) @fn_name)", Some(&path))
             .unwrap();
 
         let names: Vec<&str> = matches.iter().map(|m| m.text.as_str()).collect();
@@ -346,9 +346,15 @@ mod tests {
         fs::write(dir.path().join("stop.rs"), "fn x() {}").unwrap();
 
         let intel = CodeIntel::new(dir.path().to_path_buf()).unwrap();
-        assert!(intel.watcher.lock().unwrap().is_some(), "watcher should be active after new()");
+        assert!(
+            intel.watcher.lock().unwrap().is_some(),
+            "watcher should be active after new()"
+        );
 
         intel.stop();
-        assert!(intel.watcher.lock().unwrap().is_none(), "watcher should be None after stop()");
+        assert!(
+            intel.watcher.lock().unwrap().is_none(),
+            "watcher should be None after stop()"
+        );
     }
 }

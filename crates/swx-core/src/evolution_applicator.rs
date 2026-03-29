@@ -46,11 +46,7 @@ pub fn tier_for_kind(kind: EvolutionKind, arbiter_required: &[String]) -> Safety
 /// `target`: skill ID (directory name under skills_root)
 /// `diff`: the original SKILL.md body (stored for rollback)
 /// `new_content`: the proposed new content to write
-pub fn apply_skill_evolution(
-    skills_root: &Path,
-    target: &str,
-    new_content: &str,
-) -> ApplyResult {
+pub fn apply_skill_evolution(skills_root: &Path, target: &str, new_content: &str) -> ApplyResult {
     let skill_md = skills_root.join(target).join("SKILL.md");
 
     if !skill_md.exists() {
@@ -331,8 +327,7 @@ mod tests {
         let result =
             apply_scaffold_evolution(dir.path(), "prompts/system.md", "create", "new prompt");
         assert!(result.success);
-        let content =
-            std::fs::read_to_string(dir.path().join("prompts/system.md")).unwrap();
+        let content = std::fs::read_to_string(dir.path().join("prompts/system.md")).unwrap();
         assert_eq!(content, "new prompt");
     }
 
@@ -360,8 +355,7 @@ mod tests {
 
         let content = std::fs::read_to_string(&path).unwrap();
         assert_eq!(content, "new");
-        let backup =
-            std::fs::read_to_string(dir.path().join("workflow.bak")).unwrap();
+        let backup = std::fs::read_to_string(dir.path().join("workflow.bak")).unwrap();
         assert_eq!(backup, "original");
     }
 
@@ -402,8 +396,7 @@ mod tests {
         let result = rollback_scaffold_evolution(dir.path(), "config.toml");
         assert!(result.success);
 
-        let content =
-            std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        let content = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert_eq!(content, "original");
         assert!(!dir.path().join("config.bak").exists());
     }

@@ -1,16 +1,16 @@
-use std::sync::Arc;
 use std::path::PathBuf;
-use swx_memory::skills::SkillRegistry;
+use std::sync::Arc;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::message::{Message, MessagePayload};
 use swx_llm::gateway::LlmGateway;
+use swx_memory::skills::SkillRegistry;
 use tracing::info;
 
 use crate::actor::Actor;
 use crate::streaming::StreamFanOut;
-use crate::tools::{build_planning_tools, build_handoff};
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
+use crate::tools::{build_handoff, build_planning_tools};
 
 const SYSTEM_PROMPT: &str = "You are an architecture assessment agent. Given a task specification and access to the codebase, produce an architecture decision document.
 
@@ -70,16 +70,21 @@ impl ArchitectAgent {
 
 #[async_trait::async_trait]
 impl Actor for ArchitectAgent {
-    fn id(&self) -> AgentId { AgentId::Architect }
-    fn state(&self) -> AgentState { self.state }
+    fn id(&self) -> AgentId {
+        AgentId::Architect
+    }
+    fn state(&self) -> AgentState {
+        self.state
+    }
 
     async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
         self.state = AgentState::Activated;
         let task_id = msg.task_ref;
         let (description, worktree_path) = match &msg.payload {
-            MessagePayload::TaskAssign { description, worktree_path } => {
-                (description.clone(), worktree_path.clone())
-            }
+            MessagePayload::TaskAssign {
+                description,
+                worktree_path,
+            } => (description.clone(), worktree_path.clone()),
             _ => return Ok(vec![]),
         };
 
@@ -88,9 +93,20 @@ impl Actor for ArchitectAgent {
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        let (tools, skills_tracker) = build_planning_tools(sandbox, self.skill_registry.clone(), None);
+        let (tools, skills_tracker) =
+            build_planning_tools(sandbox, self.skill_registry.clone(), None);
         let task_id_str = task_id.to_string();
-        let result = self.runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &description, &tools, skills_tracker).await;
+        let result = self
+            .runner
+            .run(
+                &self.id(),
+                &task_id_str,
+                SYSTEM_PROMPT,
+                &description,
+                &tools,
+                skills_tracker,
+            )
+            .await;
 
         self.state = AgentState::Handoff;
         let handoff = build_handoff(self.id(), task_id, result);
@@ -120,8 +136,14 @@ mod tests {
         let gateway = mock_gateway();
         let mut agent = ArchitectAgent::new(gateway);
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Architect, MessageKind::TaskAssign, TaskId::new(),
-            MessagePayload::TaskAssign { description: "Design architecture for user authentication system".into(), worktree_path: None },
+            AgentId::Conductor,
+            AgentId::Architect,
+            MessageKind::TaskAssign,
+            TaskId::new(),
+            MessagePayload::TaskAssign {
+                description: "Design architecture for user authentication system".into(),
+                worktree_path: None,
+            },
         );
         let responses = agent.handle(msg).await.unwrap();
         assert_eq!(responses.len(), 1);
@@ -139,8 +161,14 @@ mod tests {
         let gateway = mock_gateway();
         let mut agent = ArchitectAgent::new(gateway);
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Architect, MessageKind::Status, TaskId::new(),
-            MessagePayload::Status { state: "ping".into(), detail: None },
+            AgentId::Conductor,
+            AgentId::Architect,
+            MessageKind::Status,
+            TaskId::new(),
+            MessagePayload::Status {
+                state: "ping".into(),
+                detail: None,
+            },
         );
         let responses = agent.handle(msg).await.unwrap();
         assert!(responses.is_empty());

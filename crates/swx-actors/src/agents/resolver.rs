@@ -4,7 +4,7 @@ use swx_core::message::{Message, MessageKind, MessagePayload, Severity};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::provider::{ChatEvent, ChatMessage, Role};
 use tokio_stream::StreamExt;
-use tracing::{info, error};
+use tracing::{error, info};
 
 use crate::actor::Actor;
 
@@ -57,7 +57,11 @@ impl Actor for ResolverAgent {
         let mut full_response = String::new();
         let model_name = self.gateway.model_for_agent(&self.id()).await;
 
-        match self.gateway.chat(&self.id(), &task_id_str, &messages, &[]).await {
+        match self
+            .gateway
+            .chat(&self.id(), &task_id_str, &messages, &[])
+            .await
+        {
             Ok(stream) => {
                 tokio::pin!(stream);
                 while let Some(event) = stream.next().await {
@@ -65,8 +69,20 @@ impl Actor for ResolverAgent {
                         ChatEvent::TextDelta(text) => {
                             full_response.push_str(&text);
                         }
-                        ChatEvent::Done { input_tokens, output_tokens, .. } => {
-                            self.gateway.record_usage_for_agent(&task_id_str, "resolver", &model_name, input_tokens, output_tokens).await;
+                        ChatEvent::Done {
+                            input_tokens,
+                            output_tokens,
+                            ..
+                        } => {
+                            self.gateway
+                                .record_usage_for_agent(
+                                    &task_id_str,
+                                    "resolver",
+                                    &model_name,
+                                    input_tokens,
+                                    output_tokens,
+                                )
+                                .await;
                         }
                         ChatEvent::ToolUse(tc) => {
                             info!(tool = %tc.name, "tool call (not yet implemented)");
@@ -135,9 +151,7 @@ mod tests {
 
     fn mock_gateway_with_response(text: &str) -> Arc<LlmGateway> {
         let mut gw = LlmGateway::new("mock".into(), None);
-        let mock = Arc::new(MockProvider::new(vec![
-            MockResponse::text(text),
-        ]));
+        let mock = Arc::new(MockProvider::new(vec![MockResponse::text(text)]));
         gw.add_provider("mock", mock);
         Arc::new(gw)
     }
@@ -166,9 +180,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolver_decides_amend() {
-        let gateway = mock_gateway_with_response(
-            "AMEND: Add try-catch blocks for all API calls",
-        );
+        let gateway = mock_gateway_with_response("AMEND: Add try-catch blocks for all API calls");
         let mut agent = ResolverAgent::new(gateway);
 
         let msg = feedback_msg(TaskId::new(), Severity::Major);
@@ -189,9 +201,8 @@ mod tests {
 
     #[tokio::test]
     async fn resolver_decides_defer() {
-        let gateway = mock_gateway_with_response(
-            "DEFER: Minor style issue, can be addressed later",
-        );
+        let gateway =
+            mock_gateway_with_response("DEFER: Minor style issue, can be addressed later");
         let mut agent = ResolverAgent::new(gateway);
 
         let msg = feedback_msg(TaskId::new(), Severity::Minor);
@@ -211,9 +222,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolver_parse_failure_defaults_by_severity() {
-        let gateway = mock_gateway_with_response(
-            "I'm not sure what to do here",
-        );
+        let gateway = mock_gateway_with_response("I'm not sure what to do here");
         let mut agent = ResolverAgent::new(gateway);
 
         let msg = feedback_msg(TaskId::new(), Severity::Blocker);

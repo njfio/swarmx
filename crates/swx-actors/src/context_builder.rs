@@ -223,13 +223,7 @@ impl ContextBuilder {
         self
     }
 
-    fn add_item(
-        &mut self,
-        priority: ContextPriority,
-        label: &str,
-        content: &str,
-        is_file: bool,
-    ) {
+    fn add_item(&mut self, priority: ContextPriority, label: &str, content: &str, is_file: bool) {
         let estimated_tokens = estimate_tokens(content);
         self.items.push(ContextItem {
             priority,
@@ -306,7 +300,10 @@ impl ContextBuilder {
         let mut user_parts: Vec<String> = Vec::new();
 
         // Task spec
-        for item in included.iter().filter(|i| i.priority == ContextPriority::TaskSpec) {
+        for item in included
+            .iter()
+            .filter(|i| i.priority == ContextPriority::TaskSpec)
+        {
             user_parts.push(format!("# Task\n\n{}", item.content));
         }
 
@@ -319,10 +316,7 @@ impl ContextBuilder {
         }
 
         // File sections (priorities 4-8)
-        let file_items: Vec<&ContextItem> = included
-            .iter()
-            .filter(|i| i.is_file)
-            .collect();
+        let file_items: Vec<&ContextItem> = included.iter().filter(|i| i.is_file).collect();
         if !file_items.is_empty() {
             let mut file_section = String::from("# Relevant Files\n");
             for item in file_items {
@@ -363,10 +357,14 @@ impl ContextBuilder {
 
         // Excluded items summary for agent awareness
         if !excluded.is_empty() {
-            let mut excluded_section =
-                String::from("# Context Notes\n\nThe following items were excluded due to context limits:\n");
+            let mut excluded_section = String::from(
+                "# Context Notes\n\nThe following items were excluded due to context limits:\n",
+            );
             for ex in &excluded {
-                excluded_section.push_str(&format!("- {} ({}): {}\n", ex.label, ex.priority, ex.reason));
+                excluded_section.push_str(&format!(
+                    "- {} ({}): {}\n",
+                    ex.label, ex.priority, ex.reason
+                ));
             }
             user_parts.push(excluded_section);
         }
@@ -397,7 +395,7 @@ fn truncate_file_content(content: &str) -> String {
 /// Estimate token count from content length.
 fn estimate_tokens(content: &str) -> usize {
     // Simple heuristic: ~4 chars per token
-    (content.len() + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN
+    content.len().div_ceil(CHARS_PER_TOKEN)
 }
 
 #[cfg(test)]
@@ -419,7 +417,10 @@ mod tests {
 
     #[test]
     fn file_truncation() {
-        let long_content: String = (0..600).map(|i| format!("line {}", i)).collect::<Vec<_>>().join("\n");
+        let long_content: String = (0..600)
+            .map(|i| format!("line {}", i))
+            .collect::<Vec<_>>()
+            .join("\n");
         let ctx = ContextBuilder::new(100_000)
             .task_spec("task")
             .file_to_modify("src/main.rs", &long_content)
@@ -545,7 +546,10 @@ mod tests {
 
     #[test]
     fn truncate_file_content_long() {
-        let content: String = (0..510).map(|i| format!("line {}", i)).collect::<Vec<_>>().join("\n");
+        let content: String = (0..510)
+            .map(|i| format!("line {}", i))
+            .collect::<Vec<_>>()
+            .join("\n");
         let result = truncate_file_content(&content);
         assert!(result.contains("... [truncated, 10 more lines]"));
         // Should contain exactly MAX_LINES_PER_FILE lines before truncation marker

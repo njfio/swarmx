@@ -71,7 +71,10 @@ impl Tool for RunCommandTool {
                     Ok(combined)
                 } else {
                     let code = output.status.code().unwrap_or(-1);
-                    Err(format!("command failed with exit code {}\n{}", code, combined))
+                    Err(format!(
+                        "command failed with exit code {}\n{}",
+                        code, combined
+                    ))
                 }
             }
             Ok(Err(e)) => Err(format!("command execution error: {}", e)),

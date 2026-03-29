@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use swx_actors::agents::backend::BackendAgent;
 use swx_actors::conductor::Conductor;
-use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
 use swx_core::agent::AgentId;
 use swx_core::config::ConductorConfig;
@@ -15,12 +14,11 @@ use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::Task;
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
+use swx_store::StoreProxy;
 use tokio::sync::{broadcast, mpsc};
 
-fn test_store() -> SharedStore {
-    Arc::new(std::sync::Mutex::new(
-        swx_store::db::Store::open_in_memory().unwrap(),
-    ))
+fn test_store() -> StoreProxy {
+    StoreProxy::new_in_memory().unwrap()
 }
 
 #[tokio::test]
@@ -28,9 +26,15 @@ async fn task_flows_through_backend_agent() {
     // Setup mock LLM with cycling so both the router classification call
     // and the BackendAgent LLM call can each consume a response
     let mut gateway = LlmGateway::new("mock".into(), None);
-    gateway.add_provider("mock", Arc::new(MockProvider::new(vec![
-        MockResponse::text("Implemented the feature with proper error handling."),
-    ]).with_cycling(true)));
+    gateway.add_provider(
+        "mock",
+        Arc::new(
+            MockProvider::new(vec![MockResponse::text(
+                "Implemented the feature with proper error handling.",
+            )])
+            .with_cycling(true),
+        ),
+    );
     let gateway = Arc::new(gateway);
 
     // Setup channels
@@ -46,7 +50,13 @@ async fn task_flows_through_backend_agent() {
         .current_dir(tmp_dir.path())
         .output()
         .unwrap();
-    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway.clone(), ConductorConfig::default());
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway.clone(),
+        ConductorConfig::default(),
+    );
     conductor.set_project_root(tmp_dir.path().to_path_buf());
     let backend = BackendAgent::new(gateway);
     let agent_handle = mailbox::spawn(Box::new(backend), outbox_tx);
@@ -78,8 +88,7 @@ async fn task_flows_through_backend_agent() {
     let task_id = task.id;
 
     {
-        let s = store.lock().unwrap();
-        s.insert_task(&task).unwrap();
+        store.insert_task(&task).await.unwrap();
     }
 
     let msg = Message::new(
@@ -129,20 +138,26 @@ async fn task_pipeline_with_gates() {
     // Setup mock LLM: router gets a "backend" classification response, then the
     // agent makes a write_file tool call to produce an artifact (Gate 3), then finishes.
     let mut gateway = LlmGateway::new("mock".into(), None);
-    gateway.add_provider("mock", Arc::new(MockProvider::new(vec![
-        // Router classification response
-        MockResponse::text("backend"),
-        // BackendAgent turn 1: calls write_file to create an artifact
-        MockResponse::text("I'll implement rate limiting.").with_tool_call(
-            "write_file",
-            serde_json::json!({
-                "path": "src/rate_limit.rs",
-                "content": "// rate limiting implementation"
-            }),
+    gateway.add_provider(
+        "mock",
+        Arc::new(
+            MockProvider::new(vec![
+                // Router classification response
+                MockResponse::text("backend"),
+                // BackendAgent turn 1: calls write_file to create an artifact
+                MockResponse::text("I'll implement rate limiting.").with_tool_call(
+                    "write_file",
+                    serde_json::json!({
+                        "path": "src/rate_limit.rs",
+                        "content": "// rate limiting implementation"
+                    }),
+                ),
+                // BackendAgent turn 2: finishes after tool result
+                MockResponse::text("Implemented the feature."),
+            ])
+            .with_cycling(true),
         ),
-        // BackendAgent turn 2: finishes after tool result
-        MockResponse::text("Implemented the feature."),
-    ]).with_cycling(true)));
+    );
     let gateway = Arc::new(gateway);
 
     // Setup store
@@ -155,7 +170,8 @@ async fn task_pipeline_with_gates() {
     fs::write(
         swx_dir.join("verification.toml"),
         "[verification]\ncommands = [\"echo ok\"]\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     // Setup channels
     let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
@@ -163,7 +179,13 @@ async fn task_pipeline_with_gates() {
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
     // Create conductor with store
-    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway.clone(), ConductorConfig::default());
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway.clone(),
+        ConductorConfig::default(),
+    );
 
     // Create and insert task into store BEFORE conductor starts
     let mut task = Task::new(
@@ -177,8 +199,7 @@ async fn task_pipeline_with_gates() {
     let task_id = task.id;
 
     {
-        let s = store.lock().unwrap();
-        s.insert_task(&task).unwrap();
+        store.insert_task(&task).await.unwrap();
     }
 
     // Register worktree path for gate checks
@@ -241,27 +262,35 @@ async fn task_pipeline_with_gates() {
     let mut reached_merged = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
-        let s = store.lock().unwrap();
-        if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, swx_core::task::TaskState::Closed | swx_core::task::TaskState::Verified | swx_core::task::TaskState::Merged) {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(
+                t.state,
+                swx_core::task::TaskState::Closed
+                    | swx_core::task::TaskState::Verified
+                    | swx_core::task::TaskState::Merged
+            ) {
                 reached_merged = true;
                 break;
             }
         }
-        drop(s);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    assert!(reached_merged, "expected task to reach Merged state via gate pipeline");
+    assert!(
+        reached_merged,
+        "expected task to reach Merged state via gate pipeline"
+    );
 
     // Verify gate results in store
-    let s = store.lock().unwrap();
-    let gate_results = s.get_gate_results_for_task(&task_id).unwrap();
-    assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
-    assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate5MergeReady && r.passed()));
+    let gate_results = store.get_gate_results_for_task(&task_id).await.unwrap();
+    assert!(gate_results
+        .iter()
+        .any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
+    assert!(gate_results
+        .iter()
+        .any(|r| r.gate == swx_core::gate::GateId::Gate5MergeReady && r.passed()));
 
     // Cleanup
-    drop(s);
     drop(conductor_tx);
     let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
 }
@@ -270,29 +299,35 @@ async fn task_pipeline_with_gates() {
 async fn multi_agent_pipeline() {
     use std::fs;
     use swx_actors::agents::frontend::FrontendAgent;
-    use swx_actors::agents::reviewer::ReviewerAgent;
     use swx_actors::agents::resolver::ResolverAgent;
+    use swx_actors::agents::reviewer::ReviewerAgent;
 
     // Setup mock LLM with cycling.
     // Router classifies to "frontend", then FrontendAgent calls write_file to
     // produce an artifact (satisfying Gate 3), then finishes, then Reviewer approves.
     let mut gateway = LlmGateway::new("mock".into(), None);
-    gateway.add_provider("mock", Arc::new(MockProvider::new(vec![
-        // Router classification response
-        MockResponse::text("frontend"),
-        // FrontendAgent turn 1: calls write_file to create an artifact
-        MockResponse::text("I'll create the login form.").with_tool_call(
-            "write_file",
-            serde_json::json!({
-                "path": "src/login.tsx",
-                "content": "// responsive login form"
-            }),
+    gateway.add_provider(
+        "mock",
+        Arc::new(
+            MockProvider::new(vec![
+                // Router classification response
+                MockResponse::text("frontend"),
+                // FrontendAgent turn 1: calls write_file to create an artifact
+                MockResponse::text("I'll create the login form.").with_tool_call(
+                    "write_file",
+                    serde_json::json!({
+                        "path": "src/login.tsx",
+                        "content": "// responsive login form"
+                    }),
+                ),
+                // FrontendAgent turn 2: finishes after tool result
+                MockResponse::text("Implemented responsive login form with accessibility."),
+                // ReviewerAgent review response
+                MockResponse::text("APPROVED: Implementation looks correct and complete."),
+            ])
+            .with_cycling(true),
         ),
-        // FrontendAgent turn 2: finishes after tool result
-        MockResponse::text("Implemented responsive login form with accessibility."),
-        // ReviewerAgent review response
-        MockResponse::text("APPROVED: Implementation looks correct and complete."),
-    ]).with_cycling(true)));
+    );
     let gateway = Arc::new(gateway);
 
     // Setup store
@@ -305,7 +340,8 @@ async fn multi_agent_pipeline() {
     fs::write(
         swx_dir.join("verification.toml"),
         "[verification]\ncommands = [\"echo ok\"]\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     // Setup channels
     let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
@@ -332,8 +368,7 @@ async fn multi_agent_pipeline() {
     let task_id = task.id;
 
     {
-        let s = store.lock().unwrap();
-        s.insert_task(&task).unwrap();
+        store.insert_task(&task).await.unwrap();
     }
 
     // Register worktree path for gate checks
@@ -377,31 +412,42 @@ async fn multi_agent_pipeline() {
     let mut reached_merged = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
-        let s = store.lock().unwrap();
-        if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, swx_core::task::TaskState::Closed | swx_core::task::TaskState::Verified | swx_core::task::TaskState::Merged) {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(
+                t.state,
+                swx_core::task::TaskState::Closed
+                    | swx_core::task::TaskState::Verified
+                    | swx_core::task::TaskState::Merged
+            ) {
                 reached_merged = true;
                 break;
             }
         }
-        drop(s);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    assert!(reached_merged, "expected task to reach Merged state via multi-agent pipeline");
+    assert!(
+        reached_merged,
+        "expected task to reach Merged state via multi-agent pipeline"
+    );
 
     // Verify the task was assigned to an agent
-    let s = store.lock().unwrap();
-    let final_task = s.get_task(&task_id).unwrap();
-    assert!(final_task.agent.is_some(), "expected task to have an assigned agent");
+    let final_task = store.get_task(&task_id).await.unwrap();
+    assert!(
+        final_task.agent.is_some(),
+        "expected task to have an assigned agent"
+    );
 
     // Verify gate results
-    let gate_results = s.get_gate_results_for_task(&task_id).unwrap();
-    assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
-    assert!(gate_results.iter().any(|r| r.gate == swx_core::gate::GateId::Gate5MergeReady && r.passed()));
+    let gate_results = store.get_gate_results_for_task(&task_id).await.unwrap();
+    assert!(gate_results
+        .iter()
+        .any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
+    assert!(gate_results
+        .iter()
+        .any(|r| r.gate == swx_core::gate::GateId::Gate5MergeReady && r.passed()));
 
     // Cleanup
-    drop(s);
     drop(conductor_tx);
     let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
 }

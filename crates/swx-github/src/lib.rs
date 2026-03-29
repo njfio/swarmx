@@ -5,9 +5,9 @@
 #![allow(dead_code)]
 
 mod client;
-mod pr;
 mod issues;
+mod pr;
 
 pub use client::GitHubClient;
+pub use issues::{state_to_labels, IssueComment, IssueRequest, IssueResponse};
 pub use pr::{PrBodyBuilder, PrRequest, PrResponse};
-pub use issues::{state_to_labels, IssueRequest, IssueResponse, IssueComment};

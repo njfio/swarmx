@@ -36,10 +36,7 @@ impl GitHubClient {
             "X-GitHub-Api-Version",
             HeaderValue::from_static("2022-11-28"),
         );
-        headers.insert(
-            header::USER_AGENT,
-            HeaderValue::from_static("swarmx/0.1"),
-        );
+        headers.insert(header::USER_AGENT, HeaderValue::from_static("swarmx/0.1"));
 
         let client = reqwest::Client::builder()
             .default_headers(headers)
@@ -56,8 +53,8 @@ impl GitHubClient {
 
     /// Create a client from the `GITHUB_TOKEN` env var.
     pub fn from_env(owner: &str, repo: &str) -> Result<Self> {
-        let token = std::env::var("GITHUB_TOKEN")
-            .context("GITHUB_TOKEN environment variable not set")?;
+        let token =
+            std::env::var("GITHUB_TOKEN").context("GITHUB_TOKEN environment variable not set")?;
         Self::new(&token, owner, repo)
     }
 
@@ -68,7 +65,11 @@ impl GitHubClient {
         )
     }
 
-    async fn post_json<T: DeserializeOwned>(&self, url: &str, body: &impl serde::Serialize) -> Result<T> {
+    async fn post_json<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        body: &impl serde::Serialize,
+    ) -> Result<T> {
         let resp = self
             .client
             .post(url)
@@ -103,7 +104,11 @@ impl GitHubClient {
         resp.json().await.context("failed to parse response JSON")
     }
 
-    async fn patch_json<T: DeserializeOwned>(&self, url: &str, body: &impl serde::Serialize) -> Result<T> {
+    async fn patch_json<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        body: &impl serde::Serialize,
+    ) -> Result<T> {
         let resp = self
             .client
             .patch(url)
@@ -269,16 +274,21 @@ impl GitHubClient {
             return Ok(CiStatus::None);
         }
 
-        let checks = resp["check_runs"].as_array().context("missing check_runs")?;
-        let all_success = checks.iter().all(|c| {
-            c["conclusion"].as_str() == Some("success")
-        });
+        let checks = resp["check_runs"]
+            .as_array()
+            .context("missing check_runs")?;
+        let all_success = checks
+            .iter()
+            .all(|c| c["conclusion"].as_str() == Some("success"));
         let any_failure = checks.iter().any(|c| {
-            matches!(c["conclusion"].as_str(), Some("failure") | Some("cancelled"))
+            matches!(
+                c["conclusion"].as_str(),
+                Some("failure") | Some("cancelled")
+            )
         });
-        let any_pending = checks.iter().any(|c| {
-            c["status"].as_str() != Some("completed")
-        });
+        let any_pending = checks
+            .iter()
+            .any(|c| c["status"].as_str() != Some("completed"));
 
         if any_failure {
             Ok(CiStatus::Failed)

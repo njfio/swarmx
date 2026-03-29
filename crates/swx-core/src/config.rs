@@ -30,8 +30,12 @@ fn default_socket() -> PathBuf {
     PathBuf::from(format!("/run/user/{}/swx.sock", uid))
 }
 
-fn default_http_port() -> u16 { 7443 }
-fn default_log_level() -> String { "info".into() }
+fn default_http_port() -> u16 {
+    7443
+}
+fn default_log_level() -> String {
+    "info".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmConfig {
@@ -49,8 +53,12 @@ pub struct LlmConfig {
     pub model_routing: HashMap<String, String>,
 }
 
-fn default_task_budget() -> u64 { 500_000 }
-fn default_alert_threshold() -> f64 { 0.8 }
+fn default_task_budget() -> u64 {
+    500_000
+}
+fn default_alert_threshold() -> f64 {
+    0.8
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaudeConfig {
@@ -60,8 +68,12 @@ pub struct ClaudeConfig {
     pub max_concurrent_requests: usize,
 }
 
-fn default_api_key_env() -> String { "ANTHROPIC_API_KEY".into() }
-fn default_max_concurrent() -> usize { 8 }
+fn default_api_key_env() -> String {
+    "ANTHROPIC_API_KEY".into()
+}
+fn default_max_concurrent() -> usize {
+    8
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxConfig {
@@ -75,10 +87,18 @@ pub struct SandboxConfig {
     pub command_timeout: String,
 }
 
-fn default_pool_size() -> usize { 6 }
-fn default_max_cpu() -> usize { 2 }
-fn default_max_ram() -> String { "4GB".into() }
-fn default_timeout() -> String { "30m".into() }
+fn default_pool_size() -> usize {
+    6
+}
+fn default_max_cpu() -> usize {
+    2
+}
+fn default_max_ram() -> String {
+    "4GB".into()
+}
+fn default_timeout() -> String {
+    "30m".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvolutionConfig {
@@ -112,12 +132,24 @@ impl Default for EvolutionConfig {
     }
 }
 
-fn default_true() -> bool { true }
-fn default_rollback_threshold() -> f64 { 0.1 }
-fn default_evolution_interval() -> u32 { 3 }
-fn default_scaffold_evolution_interval() -> u32 { 5 }
-fn default_consolidation_interval() -> u32 { 5 }
-fn default_archive_after_days() -> u32 { 30 }
+fn default_true() -> bool {
+    true
+}
+fn default_rollback_threshold() -> f64 {
+    0.1
+}
+fn default_evolution_interval() -> u32 {
+    3
+}
+fn default_scaffold_evolution_interval() -> u32 {
+    5
+}
+fn default_consolidation_interval() -> u32 {
+    5
+}
+fn default_archive_after_days() -> u32 {
+    30
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibraryConfig {
@@ -137,12 +169,24 @@ pub struct LibraryConfig {
     pub merge_similarity_threshold: f64,
 }
 
-fn default_promotion_interval() -> u32 { 10 }
-fn default_min_evidence_score() -> f64 { 0.10 }
-fn default_min_generalizability() -> f64 { 0.6 }
-fn default_min_projects_for_promotion() -> u32 { 2 }
-fn default_principle_distill_threshold() -> u32 { 3 }
-fn default_merge_similarity_threshold() -> f64 { 0.80 }
+fn default_promotion_interval() -> u32 {
+    10
+}
+fn default_min_evidence_score() -> f64 {
+    0.10
+}
+fn default_min_generalizability() -> f64 {
+    0.6
+}
+fn default_min_projects_for_promotion() -> u32 {
+    2
+}
+fn default_principle_distill_threshold() -> u32 {
+    3
+}
+fn default_merge_similarity_threshold() -> f64 {
+    0.80
+}
 
 impl Default for LibraryConfig {
     fn default() -> Self {
@@ -178,8 +222,12 @@ impl Default for IndexerConfig {
     }
 }
 
-fn default_embedding_model() -> String { "voyage-code-3".into() }
-fn default_chunk_max() -> usize { 512 }
+fn default_embedding_model() -> String {
+    "voyage-code-3".into()
+}
+fn default_chunk_max() -> usize {
+    512
+}
 
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
@@ -216,10 +264,18 @@ pub struct ConductorConfig {
     pub max_concurrent_agents: usize,
 }
 
-fn default_max_amend_attempts() -> u8 { 5 }
-fn default_planning_enabled() -> bool { true }
-fn default_merge_target() -> String { "master".into() }
-fn default_max_concurrent_agents() -> usize { 8 }
+fn default_max_amend_attempts() -> u8 {
+    5
+}
+fn default_planning_enabled() -> bool {
+    true
+}
+fn default_merge_target() -> String {
+    "master".into()
+}
+fn default_max_concurrent_agents() -> usize {
+    8
+}
 
 impl Default for ConductorConfig {
     fn default() -> Self {
@@ -245,9 +301,15 @@ pub struct TreeSearchConfig {
     pub enabled: bool,
 }
 
-fn default_tree_max_depth() -> u32 { 3 }
-fn default_tree_branching_factor() -> u32 { 2 }
-fn default_tree_max_concurrent() -> u32 { 4 }
+fn default_tree_max_depth() -> u32 {
+    3
+}
+fn default_tree_branching_factor() -> u32 {
+    2
+}
+fn default_tree_max_concurrent() -> u32 {
+    4
+}
 
 impl Default for TreeSearchConfig {
     fn default() -> Self {
@@ -292,8 +354,12 @@ pub struct RepoEntry {
     pub default_branch: String,
 }
 
-fn default_remote() -> String { "origin".into() }
-fn default_branch_name() -> String { "main".into() }
+fn default_remote() -> String {
+    "origin".into()
+}
+fn default_branch_name() -> String {
+    "main".into()
+}
 
 /// GitHub integration settings (PRD §13).
 /// Optional — disabled by default.
@@ -319,8 +385,12 @@ pub struct GitHubConfig {
     pub token_env: String,
 }
 
-fn default_base_branch() -> String { "develop".into() }
-fn default_github_token_env() -> String { "GITHUB_TOKEN".into() }
+fn default_base_branch() -> String {
+    "develop".into()
+}
+fn default_github_token_env() -> String {
+    "GITHUB_TOKEN".into()
+}
 
 impl Default for GitHubConfig {
     fn default() -> Self {
@@ -380,7 +450,10 @@ chunk_max_tokens = 512
         assert_eq!(config.llm.default_model, "claude-opus-4-6");
         assert_eq!(config.llm.session_budget, Some(5_000_000));
         assert_eq!(config.sandbox.worktree_pool_size, 6);
-        assert_eq!(config.llm.model_routing.get("tester").unwrap(), "claude-sonnet-4-6");
+        assert_eq!(
+            config.llm.model_routing.get("tester").unwrap(),
+            "claude-sonnet-4-6"
+        );
     }
 
     #[test]

@@ -2,14 +2,14 @@ use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::*;
 use rmcp::service::RequestContext;
-use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, tool};
+use rmcp::{tool, ErrorData as McpError, RoleServer, ServerHandler};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tonic::transport::Channel;
 use tracing::error;
 
-use crate::pb::swarm_x_client::SwarmXClient;
 use crate::pb;
+use crate::pb::swarm_x_client::SwarmXClient;
 
 /// MCP server that proxies requests to the swxd gRPC daemon.
 #[derive(Clone)]
@@ -165,9 +165,7 @@ impl SwxMcpServer {
                 Ok(resp) => {
                     let mut tasks = Vec::new();
                     let mut stream = resp.into_inner();
-                    while let Ok(Some(t)) =
-                        tokio_stream::StreamExt::try_next(&mut stream).await
-                    {
+                    while let Ok(Some(t)) = tokio_stream::StreamExt::try_next(&mut stream).await {
                         tasks.push(serde_json::json!({
                             "id": t.id,
                             "title": t.title,
@@ -192,12 +190,7 @@ impl SwxMcpServer {
                         .into_inner()
                         .agents
                         .iter()
-                        .filter(|a| {
-                            params
-                                .agent_id
-                                .as_ref()
-                                .map_or(true, |id| a.agent_id == *id)
-                        })
+                        .filter(|a| params.agent_id.as_ref().is_none_or(|id| a.agent_id == *id))
                         .map(|a| {
                             serde_json::json!({
                                 "agent_id": a.agent_id,
@@ -384,9 +377,7 @@ impl SwxMcpServer {
                     .iter()
                     .filter(|e| {
                         e.outcome.to_lowercase().contains(&query_lower)
-                            || e.generalizable_lesson
-                                .to_lowercase()
-                                .contains(&query_lower)
+                            || e.generalizable_lesson.to_lowercase().contains(&query_lower)
                     })
                     .map(|e| {
                         serde_json::json!({
@@ -545,9 +536,7 @@ impl SwxMcpServer {
             Ok(resp) => {
                 let mut tasks = Vec::new();
                 let mut stream = resp.into_inner();
-                while let Ok(Some(t)) =
-                    tokio_stream::StreamExt::try_next(&mut stream).await
-                {
+                while let Ok(Some(t)) = tokio_stream::StreamExt::try_next(&mut stream).await {
                     tasks.push(serde_json::json!({
                         "id": t.id,
                         "title": t.title,
@@ -663,8 +652,7 @@ impl SwxMcpServer {
                         })
                     })
                     .collect();
-                let text =
-                    serde_json::to_string_pretty(&evolutions).unwrap_or_default();
+                let text = serde_json::to_string_pretty(&evolutions).unwrap_or_default();
                 Ok(ReadResourceResult::new(vec![ResourceContents::text(
                     text,
                     "swx://evolution",
@@ -677,10 +665,7 @@ impl SwxMcpServer {
         }
     }
 
-    async fn read_memory_resource(
-        &self,
-        project: &str,
-    ) -> Result<ReadResourceResult, McpError> {
+    async fn read_memory_resource(&self, project: &str) -> Result<ReadResourceResult, McpError> {
         let mut client = self.client.clone();
         let project_id = if project.is_empty() {
             None

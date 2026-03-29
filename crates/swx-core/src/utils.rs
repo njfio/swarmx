@@ -112,7 +112,7 @@ pub fn format_duration(seconds: u64) -> String {
 /// ```
 /// // Import directly from the crate root (recommended)
 /// use swx_core::format_bytes;
-/// 
+///
 /// // Or import from the utils module
 /// // use swx_core::utils::format_bytes;
 ///
@@ -208,7 +208,7 @@ pub fn format_bytes(bytes: u64) -> String {
 /// - The result would overflow `u64::MAX`
 pub fn parse_bytes(input: &str) -> Result<u64, ParseBytesError> {
     let input = input.trim();
-    
+
     if input.is_empty() {
         return Err(ParseBytesError::EmptyInput);
     }
@@ -235,7 +235,8 @@ pub fn parse_bytes(input: &str) -> Result<u64, ParseBytesError> {
     let number_part = &cleaned_input[..number_end];
     let unit_part = cleaned_input[number_end..].trim().to_uppercase();
 
-    let value: f64 = number_part.parse()
+    let value: f64 = number_part
+        .parse()
         .map_err(|_| ParseBytesError::InvalidNumber)?;
 
     if value < 0.0 {
@@ -253,7 +254,7 @@ pub fn parse_bytes(input: &str) -> Result<u64, ParseBytesError> {
     };
 
     let result = value * multiplier as f64;
-    
+
     if result > u64::MAX as f64 {
         return Err(ParseBytesError::Overflow);
     }
@@ -500,8 +501,8 @@ mod tests {
     fn test_boundary_values() {
         // Just below unit boundaries
         assert_eq!(format_bytes(1023), "1023 B");
-        assert_eq!(format_bytes(1048575), "1024.0 KB");  // 1048575/1024 = 1023.999... rounds to 1024.0
-        assert_eq!(format_bytes(1073741823), "1024.0 MB"); 
+        assert_eq!(format_bytes(1048575), "1024.0 KB"); // 1048575/1024 = 1023.999... rounds to 1024.0
+        assert_eq!(format_bytes(1073741823), "1024.0 MB");
         assert_eq!(format_bytes(1099511627775), "1024.0 GB");
         assert_eq!(format_bytes(1125899906842623), "1024.0 TB");
 
@@ -561,19 +562,27 @@ mod tests {
         let test_values = [0, 1, 1024, 1048576, 1073741824];
         for &value in &test_values {
             let result = format_bytes(value);
-            
+
             // Count spaces
             let space_count = result.matches(' ').count();
             assert_eq!(space_count, 1, "Expected exactly 1 space in '{}'", result);
-            
+
             // Verify no double spaces
             assert!(!result.contains("  "), "Found double space in '{}'", result);
-            
+
             // Verify no trailing space
-            assert!(!result.ends_with(' '), "Found trailing space in '{}'", result);
-            
+            assert!(
+                !result.ends_with(' '),
+                "Found trailing space in '{}'",
+                result
+            );
+
             // Verify no leading space
-            assert!(!result.starts_with(' '), "Found leading space in '{}'", result);
+            assert!(
+                !result.starts_with(' '),
+                "Found leading space in '{}'",
+                result
+            );
         }
     }
 
@@ -597,16 +606,16 @@ mod tests {
 
         assert!(format_bytes(kb - 1).contains("B"));
         assert!(format_bytes(kb).contains("KB"));
-        
+
         assert!(format_bytes(mb - 1).contains("KB"));
         assert!(format_bytes(mb).contains("MB"));
-        
+
         assert!(format_bytes(gb - 1).contains("MB"));
         assert!(format_bytes(gb).contains("GB"));
-        
+
         assert!(format_bytes(tb - 1).contains("GB"));
         assert!(format_bytes(tb).contains("TB"));
-        
+
         assert!(format_bytes(pb - 1).contains("TB"));
         assert!(format_bytes(pb).contains("PB"));
     }
@@ -615,26 +624,34 @@ mod tests {
     fn test_consistent_decimal_formatting() {
         // Ensure all values >= 1024 have exactly 1 decimal place
         let test_cases = [
-            1024, 1100, 1500, 2048, 1048576, 1572864, 2097152,
-            1073741824, 1610612736, 2147483648
+            1024, 1100, 1500, 2048, 1048576, 1572864, 2097152, 1073741824, 1610612736, 2147483648,
         ];
-        
+
         for &bytes in &test_cases {
             let result = format_bytes(bytes);
-            
+
             // Should contain exactly one decimal point
             let decimal_count = result.matches('.').count();
-            assert_eq!(decimal_count, 1, "Expected exactly 1 decimal point in '{}'", result);
-            
+            assert_eq!(
+                decimal_count, 1,
+                "Expected exactly 1 decimal point in '{}'",
+                result
+            );
+
             // Decimal should be followed by exactly 1 digit and then space and unit
             let parts: Vec<&str> = result.split(' ').collect();
             assert_eq!(parts.len(), 2, "Expected number and unit in '{}'", result);
-            
+
             if result.contains('.') {
                 let number_part = parts[0];
                 let decimal_pos = number_part.find('.').unwrap();
                 let after_decimal = &number_part[decimal_pos + 1..];
-                assert_eq!(after_decimal.len(), 1, "Expected exactly 1 decimal digit in '{}'", result);
+                assert_eq!(
+                    after_decimal.len(),
+                    1,
+                    "Expected exactly 1 decimal digit in '{}'",
+                    result
+                );
             }
         }
     }
@@ -667,11 +684,31 @@ mod tests {
         for i in 1020..=1028 {
             let result = format_bytes(i);
             if i < 1024 {
-                assert!(result.ends_with(" B"), "Value {} should be in bytes: {}", i, result);
-                assert!(!result.contains('.'), "Value {} should not have decimal: {}", i, result);
+                assert!(
+                    result.ends_with(" B"),
+                    "Value {} should be in bytes: {}",
+                    i,
+                    result
+                );
+                assert!(
+                    !result.contains('.'),
+                    "Value {} should not have decimal: {}",
+                    i,
+                    result
+                );
             } else {
-                assert!(result.ends_with(" KB"), "Value {} should be in KB: {}", i, result);
-                assert!(result.contains('.'), "Value {} should have decimal: {}", i, result);
+                assert!(
+                    result.ends_with(" KB"),
+                    "Value {} should be in KB: {}",
+                    i,
+                    result
+                );
+                assert!(
+                    result.contains('.'),
+                    "Value {} should have decimal: {}",
+                    i,
+                    result
+                );
             }
         }
     }
@@ -681,16 +718,16 @@ mod tests {
         // Test edge cases at 1024 boundaries for all units
         assert_eq!(format_bytes(1023), "1023 B");
         assert_eq!(format_bytes(1024), "1.0 KB");
-        
+
         assert_eq!(format_bytes(1048575), "1024.0 KB");
         assert_eq!(format_bytes(1048576), "1.0 MB");
-        
+
         assert_eq!(format_bytes(1073741823), "1024.0 MB");
         assert_eq!(format_bytes(1073741824), "1.0 GB");
-        
+
         assert_eq!(format_bytes(1099511627775), "1024.0 GB");
         assert_eq!(format_bytes(1099511627776), "1.0 TB");
-        
+
         assert_eq!(format_bytes(1125899906842623), "1024.0 TB");
         assert_eq!(format_bytes(1125899906842624), "1.0 PB");
     }
@@ -810,10 +847,19 @@ mod tests {
             let formatted = format_bytes(value);
             let parsed = parse_bytes(&formatted).unwrap();
             // Allow small rounding differences due to decimal formatting
-            let diff = if value > parsed { value - parsed } else { parsed - value };
-            assert!(diff <= value / 1000 + 1, 
-                "Roundtrip failed: {} -> {} -> {} (diff: {})", 
-                value, formatted, parsed, diff);
+            let diff = if value > parsed {
+                value - parsed
+            } else {
+                parsed - value
+            };
+            assert!(
+                diff <= value / 1000 + 1,
+                "Roundtrip failed: {} -> {} -> {} (diff: {})",
+                value,
+                formatted,
+                parsed,
+                diff
+            );
         }
     }
 
@@ -822,17 +868,38 @@ mod tests {
         assert_eq!(parse_bytes(""), Err(ParseBytesError::EmptyInput));
         assert_eq!(parse_bytes("   "), Err(ParseBytesError::EmptyInput));
         assert_eq!(parse_bytes("abc"), Err(ParseBytesError::InvalidNumber));
-        assert_eq!(parse_bytes("1 XB"), Err(ParseBytesError::UnknownUnit("XB".to_string())));
-        assert_eq!(parse_bytes("1 invalid"), Err(ParseBytesError::UnknownUnit("INVALID".to_string())));
+        assert_eq!(
+            parse_bytes("1 XB"),
+            Err(ParseBytesError::UnknownUnit("XB".to_string()))
+        );
+        assert_eq!(
+            parse_bytes("1 invalid"),
+            Err(ParseBytesError::UnknownUnit("INVALID".to_string()))
+        );
     }
 
     #[test]
     fn test_parse_bytes_error_display() {
-        assert_eq!(ParseBytesError::EmptyInput.to_string(), "Input string is empty");
-        assert_eq!(ParseBytesError::InvalidNumber.to_string(), "Invalid numeric value");
-        assert_eq!(ParseBytesError::NegativeValue.to_string(), "Negative values are not allowed");
-        assert_eq!(ParseBytesError::UnknownUnit("XB".to_string()).to_string(), "Unknown unit: XB");
-        assert_eq!(ParseBytesError::Overflow.to_string(), "Value too large (would overflow u64)");
+        assert_eq!(
+            ParseBytesError::EmptyInput.to_string(),
+            "Input string is empty"
+        );
+        assert_eq!(
+            ParseBytesError::InvalidNumber.to_string(),
+            "Invalid numeric value"
+        );
+        assert_eq!(
+            ParseBytesError::NegativeValue.to_string(),
+            "Negative values are not allowed"
+        );
+        assert_eq!(
+            ParseBytesError::UnknownUnit("XB".to_string()).to_string(),
+            "Unknown unit: XB"
+        );
+        assert_eq!(
+            ParseBytesError::Overflow.to_string(),
+            "Value too large (would overflow u64)"
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
-use rusqlite::params;
 use crate::db::{Store, StoreResult};
+use rusqlite::params;
+use std::str::FromStr;
 
 /// Status of a tree node in the solution tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,7 @@ impl NodeStatus {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<NodeStatus> {
+    pub fn parse(s: &str) -> Option<NodeStatus> {
         match s {
             "pending" => Some(NodeStatus::Pending),
             "executing" => Some(NodeStatus::Executing),
@@ -34,6 +35,14 @@ impl NodeStatus {
             "winner" => Some(NodeStatus::Winner),
             _ => None,
         }
+    }
+}
+
+impl FromStr for NodeStatus {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or("unknown node status")
     }
 }
 
@@ -52,7 +61,7 @@ pub struct TreeNodeRow {
     pub status: String,
     pub score: Option<f64>,
     pub summary: Option<String>,
-    pub created_at: String,        // RFC 3339
+    pub created_at: String, // RFC 3339
     pub completed_at: Option<String>,
 }
 
@@ -88,7 +97,7 @@ impl Store {
             "SELECT id, tree_id, parent_id, task_id, depth,
                     branch_index, strategy, worktree_path, branch_name, status,
                     score, summary, created_at, completed_at
-             FROM tree_nodes WHERE id = ?1"
+             FROM tree_nodes WHERE id = ?1",
         )?;
 
         let row = stmt.query_row(params![id], |row| {
@@ -124,27 +133,29 @@ impl Store {
                     score, summary, created_at, completed_at
              FROM tree_nodes
              WHERE tree_id = ?1
-             ORDER BY depth ASC, branch_index ASC"
+             ORDER BY depth ASC, branch_index ASC",
         )?;
 
-        let rows = stmt.query_map(params![tree_id], |row| {
-            Ok(TreeNodeRow {
-                id: row.get(0)?,
-                tree_id: row.get(1)?,
-                parent_id: row.get(2)?,
-                task_id: row.get(3)?,
-                depth: row.get::<_, i64>(4)? as u32,
-                branch_index: row.get::<_, i64>(5)? as u32,
-                strategy: row.get(6)?,
-                worktree_path: row.get(7)?,
-                branch_name: row.get(8)?,
-                status: row.get(9)?,
-                score: row.get(10)?,
-                summary: row.get(11)?,
-                created_at: row.get(12)?,
-                completed_at: row.get(13)?,
-            })
-        })?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map(params![tree_id], |row| {
+                Ok(TreeNodeRow {
+                    id: row.get(0)?,
+                    tree_id: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    task_id: row.get(3)?,
+                    depth: row.get::<_, i64>(4)? as u32,
+                    branch_index: row.get::<_, i64>(5)? as u32,
+                    strategy: row.get(6)?,
+                    worktree_path: row.get(7)?,
+                    branch_name: row.get(8)?,
+                    status: row.get(9)?,
+                    score: row.get(10)?,
+                    summary: row.get(11)?,
+                    created_at: row.get(12)?,
+                    completed_at: row.get(13)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
 
         Ok(rows)
     }
@@ -188,7 +199,13 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn make_tree_node(id: &str, tree_id: &str, parent_id: Option<&str>, depth: u32, branch_index: u32) -> TreeNodeRow {
+    fn make_tree_node(
+        id: &str,
+        tree_id: &str,
+        parent_id: Option<&str>,
+        depth: u32,
+        branch_index: u32,
+    ) -> TreeNodeRow {
         TreeNodeRow {
             id: id.to_string(),
             tree_id: tree_id.to_string(),
@@ -274,13 +291,15 @@ mod tests {
         let node = make_tree_node("node-1", "tree-1", None, 0, 0);
         store.insert_tree_node(&node).unwrap();
 
-        store.update_tree_node_result(
-            "node-1",
-            NodeStatus::Passed.as_str(),
-            Some(0.95),
-            Some("all tests passed"),
-            Some("2026-03-11T01:00:00Z"),
-        ).unwrap();
+        store
+            .update_tree_node_result(
+                "node-1",
+                NodeStatus::Passed.as_str(),
+                Some(0.95),
+                Some("all tests passed"),
+                Some("2026-03-11T01:00:00Z"),
+            )
+            .unwrap();
 
         let found = store.get_tree_node("node-1").unwrap().unwrap();
         assert_eq!(found.status, "passed");

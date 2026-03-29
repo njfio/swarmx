@@ -1,16 +1,16 @@
-use std::sync::Arc;
 use std::path::PathBuf;
-use swx_memory::skills::SkillRegistry;
+use std::sync::Arc;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::artifact::CodeLocation;
 use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
 use swx_llm::gateway::LlmGateway;
+use swx_memory::skills::SkillRegistry;
 use tracing::{info, warn};
 
 use crate::actor::Actor;
 use crate::streaming::StreamFanOut;
-use crate::tools::{build_qa_tools, sandbox::Sandbox};
 use crate::tools::runner::AgentRunner;
+use crate::tools::{build_qa_tools, sandbox::Sandbox};
 
 /// The QA Agent performs end-to-end functional verification.
 /// Unlike the TesterAgent (which checks unit test coverage), the QA Agent
@@ -174,10 +174,19 @@ impl Actor for QaAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload {
-            MessagePayload::ReviewRequest { description, handoff_summary, acceptance_criteria, worktree_path } => {
-                (description.clone(), handoff_summary.clone(), acceptance_criteria.clone(), worktree_path.clone())
-            }
+        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload
+        {
+            MessagePayload::ReviewRequest {
+                description,
+                handoff_summary,
+                acceptance_criteria,
+                worktree_path,
+            } => (
+                description.clone(),
+                handoff_summary.clone(),
+                acceptance_criteria.clone(),
+                worktree_path.clone(),
+            ),
             _ => return Ok(vec![]),
         };
 
@@ -185,10 +194,18 @@ impl Actor for QaAgent {
         self.state = AgentState::Executing;
 
         let criteria_section = acceptance_criteria
-            .map(|ac| format!("\n\nAcceptance Criteria (from spec — verify each is met):\n{}", ac))
+            .map(|ac| {
+                format!(
+                    "\n\nAcceptance Criteria (from spec — verify each is met):\n{}",
+                    ac
+                )
+            })
             .unwrap_or_default();
 
-        let user_message = format!("Task: {}{}\n\nImplementation summary:\n{}", description, criteria_section, handoff_summary);
+        let user_message = format!(
+            "Task: {}{}\n\nImplementation summary:\n{}",
+            description, criteria_section, handoff_summary
+        );
 
         let task_id_str = task_id.to_string();
 
@@ -196,12 +213,20 @@ impl Actor for QaAgent {
             info!(task = %task_id, worktree = %wt.display(), "QaAgent using worktree");
             let sandbox = Arc::new(Sandbox::new(wt.clone()));
             let (tools, skills_tracker) = build_qa_tools(sandbox, self.skill_registry.clone());
-            let mut runner = AgentRunner::new(self.gateway.clone())
-                .with_max_iterations(20);
+            let mut runner = AgentRunner::new(self.gateway.clone()).with_max_iterations(20);
             if let Some(ref fanout) = self.stream_fanout {
                 runner.set_stream_fanout(fanout.clone());
             }
-            let result = runner.run(&self.id(), &task_id_str, SYSTEM_PROMPT, &user_message, &tools, skills_tracker).await;
+            let result = runner
+                .run(
+                    &self.id(),
+                    &task_id_str,
+                    SYSTEM_PROMPT,
+                    &user_message,
+                    &tools,
+                    skills_tracker,
+                )
+                .await;
             result.summary
         } else {
             warn!(task = %task_id, "no worktree path, cannot perform QA verification");

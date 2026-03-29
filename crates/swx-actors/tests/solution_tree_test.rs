@@ -1,26 +1,29 @@
 use std::sync::Arc;
 
+use swx_actors::actor::Actor;
+use swx_actors::evolve::SolutionTreeAgent;
 use swx_core::agent::AgentId;
 use swx_core::config::TreeSearchConfig;
 use swx_core::id::TaskId;
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
-use swx_store::db::Store;
-use swx_actors::actor::Actor;
-use swx_actors::evolve::SolutionTreeAgent;
+use swx_store::StoreProxy;
 
-type SharedStore = Arc<std::sync::Mutex<Store>>;
+type SharedStore = StoreProxy;
 
 fn test_store() -> SharedStore {
-    Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()))
+    StoreProxy::new_in_memory().unwrap()
 }
 
 fn mock_gateway_with_strategies() -> Arc<LlmGateway> {
     let mut gw = LlmGateway::new("mock".into(), None);
-    let mock = Arc::new(MockProvider::new(vec![
-        MockResponse::text(r#"["Strategy A: use pattern matching", "Strategy B: use iterators"]"#),
-    ]).with_cycling(true));
+    let mock = Arc::new(
+        MockProvider::new(vec![MockResponse::text(
+            r#"["Strategy A: use pattern matching", "Strategy B: use iterators"]"#,
+        )])
+        .with_cycling(true),
+    );
     gw.add_provider("mock", mock);
     Arc::new(gw)
 }
@@ -61,9 +64,7 @@ async fn solution_tree_ignores_non_tree_messages() {
     let config = TreeSearchConfig::default();
     let repo = tempfile::tempdir().unwrap();
 
-    let mut agent = SolutionTreeAgent::new(
-        gateway, store, config, repo.path().to_path_buf(),
-    );
+    let mut agent = SolutionTreeAgent::new(gateway, store, config, repo.path().to_path_buf());
 
     let msg = Message::new(
         AgentId::Conductor,
@@ -112,10 +113,9 @@ async fn init_git_repo(dir: &std::path::Path) {
 
 /// Retrieve node IDs sorted by branch_index using the store's public API.
 async fn sorted_node_ids(store: &SharedStore, node_ids: &[String]) -> Vec<String> {
-    let s = store.lock().unwrap();
     let mut nodes_with_index: Vec<(String, u32)> = Vec::new();
     for id in node_ids {
-        if let Ok(Some(node)) = s.get_tree_node(id) {
+        if let Ok(Some(node)) = store.get_tree_node(id).await {
             nodes_with_index.push((node.id, node.branch_index));
         }
     }
@@ -135,9 +135,8 @@ async fn solution_tree_generates_branches() {
     init_git_repo(repo.path()).await;
     std::fs::create_dir_all(repo.path().join(".worktrees")).unwrap();
 
-    let mut agent = SolutionTreeAgent::new(
-        gateway, store.clone(), config, repo.path().to_path_buf(),
-    );
+    let mut agent =
+        SolutionTreeAgent::new(gateway, store.clone(), config, repo.path().to_path_buf());
 
     let task_id = TaskId::new();
     let msgs = agent.handle(tree_search_request(task_id)).await.unwrap();
@@ -146,7 +145,11 @@ async fn solution_tree_generates_branches() {
     assert_eq!(msgs.len(), 2, "should dispatch 2 branch tasks");
     for m in &msgs {
         assert_eq!(m.kind, MessageKind::TaskAssign);
-        if let MessagePayload::TaskAssign { ref description, ref worktree_path } = m.payload {
+        if let MessagePayload::TaskAssign {
+            ref description,
+            ref worktree_path,
+        } = m.payload
+        {
             assert!(description.contains("Solution Tree Branch"));
             assert!(worktree_path.is_some());
         } else {
@@ -171,9 +174,8 @@ async fn solution_tree_selects_winner() {
     init_git_repo(repo.path()).await;
     std::fs::create_dir_all(repo.path().join(".worktrees")).unwrap();
 
-    let mut agent = SolutionTreeAgent::new(
-        gateway, store.clone(), config, repo.path().to_path_buf(),
-    );
+    let mut agent =
+        SolutionTreeAgent::new(gateway, store.clone(), config, repo.path().to_path_buf());
 
     // Phase 1: start search
     let task_id = TaskId::new();
@@ -187,21 +189,27 @@ async fn solution_tree_selects_winner() {
 
     // Phase 2: report branch results
     // First branch fails
-    let result1 = agent.handle(
-        branch_complete(task_id, &node_ids[0], false, 0.3)
-    ).await.unwrap();
+    let result1 = agent
+        .handle(branch_complete(task_id, &node_ids[0], false, 0.3))
+        .await
+        .unwrap();
     assert!(result1.is_empty(), "should wait for remaining branches");
 
     // Second branch passes
-    let result2 = agent.handle(
-        branch_complete(task_id, &node_ids[1], true, 0.9)
-    ).await.unwrap();
+    let result2 = agent
+        .handle(branch_complete(task_id, &node_ids[1], true, 0.9))
+        .await
+        .unwrap();
 
     // Should return TreeSearchComplete with winner
     assert_eq!(result2.len(), 1);
     if let MessagePayload::TreeSearchComplete {
-        winner_node_id, branches_explored, winner_score, ..
-    } = &result2[0].payload {
+        winner_node_id,
+        branches_explored,
+        winner_score,
+        ..
+    } = &result2[0].payload
+    {
         assert_eq!(winner_node_id.as_deref(), Some(node_ids[1].as_str()));
         assert_eq!(*branches_explored, 2);
         assert!((winner_score.unwrap() - 0.9).abs() < f64::EPSILON);
@@ -223,9 +231,8 @@ async fn solution_tree_no_winner_completes() {
     init_git_repo(repo.path()).await;
     std::fs::create_dir_all(repo.path().join(".worktrees")).unwrap();
 
-    let mut agent = SolutionTreeAgent::new(
-        gateway, store.clone(), config, repo.path().to_path_buf(),
-    );
+    let mut agent =
+        SolutionTreeAgent::new(gateway, store.clone(), config, repo.path().to_path_buf());
 
     let task_id = TaskId::new();
     let branch_msgs = agent.handle(tree_search_request(task_id)).await.unwrap();
@@ -235,17 +242,22 @@ async fn solution_tree_no_winner_completes() {
     let node_ids = sorted_node_ids(&store, &raw_ids).await;
 
     // Both branches fail
-    agent.handle(branch_complete(task_id, &node_ids[0], false, 0.2)).await.unwrap();
-    let result = agent.handle(
-        branch_complete(task_id, &node_ids[1], false, 0.1)
-    ).await.unwrap();
+    agent
+        .handle(branch_complete(task_id, &node_ids[0], false, 0.2))
+        .await
+        .unwrap();
+    let result = agent
+        .handle(branch_complete(task_id, &node_ids[1], false, 0.1))
+        .await
+        .unwrap();
 
     // Should return TreeSearchComplete with no winner
     assert_eq!(result.len(), 1);
-    if let MessagePayload::TreeSearchComplete {
-        winner_node_id, ..
-    } = &result[0].payload {
-        assert!(winner_node_id.is_none(), "no winner when all branches fail at max depth");
+    if let MessagePayload::TreeSearchComplete { winner_node_id, .. } = &result[0].payload {
+        assert!(
+            winner_node_id.is_none(),
+            "no winner when all branches fail at max depth"
+        );
     } else {
         panic!("expected TreeSearchComplete payload");
     }

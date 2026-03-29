@@ -13,8 +13,11 @@ pub struct DaemonStatusOutput {
 }
 
 pub async fn status(format: OutputFormat) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
-        .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running? Start with: swxd"))?;
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!("Cannot connect to swxd. Is the daemon running? Start with: swxd")
+        })?;
 
     let resp = client.daemon_status(Empty {}).await?.into_inner();
 

@@ -24,31 +24,42 @@ pub async fn show(
     limit: u32,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
-    let mut client = SwarmXClient::connect("http://127.0.0.1:50051").await
+    let mut client = SwarmXClient::connect("http://127.0.0.1:50051")
+        .await
         .map_err(|_| anyhow::anyhow!("Cannot connect to swxd. Is the daemon running?"))?;
 
-    let resp = client.list_episodes(ListEpisodesRequest {
-        agent_id: agent.map(|s| s.to_string()),
-        project_id: project.map(|s| s.to_string()),
-        limit,
-    }).await?.into_inner();
+    let resp = client
+        .list_episodes(ListEpisodesRequest {
+            agent_id: agent.map(|s| s.to_string()),
+            project_id: project.map(|s| s.to_string()),
+            limit,
+        })
+        .await?
+        .into_inner();
 
     let output = EpisodeListOutput {
-        episodes: resp.episodes.into_iter().map(|ep| EpisodeEntryOutput {
-            id: ep.id,
-            task_id: ep.task_id,
-            agent_id: ep.agent_id,
-            outcome: ep.outcome,
-            created_at: ep.created_at,
-            generalizable_lesson: ep.generalizable_lesson,
-        }).collect(),
+        episodes: resp
+            .episodes
+            .into_iter()
+            .map(|ep| EpisodeEntryOutput {
+                id: ep.id,
+                task_id: ep.task_id,
+                agent_id: ep.agent_id,
+                outcome: ep.outcome,
+                created_at: ep.created_at,
+                generalizable_lesson: ep.generalizable_lesson,
+            })
+            .collect(),
     };
 
     format.print(&output, |o| {
         if o.episodes.is_empty() {
             println!("No episodes found.");
         } else {
-            println!("{:<26}  {:<26}  {:<12}  {:<8}  {}", "ID", "TASK ID", "AGENT", "OUTCOME", "LESSON");
+            println!(
+                "{:<26}  {:<26}  {:<12}  {:<8}  LESSON",
+                "ID", "TASK ID", "AGENT", "OUTCOME"
+            );
             println!("{}", "-".repeat(120));
             for ep in &o.episodes {
                 let outcome_short = if ep.outcome.len() > 8 {
@@ -63,7 +74,10 @@ pub async fn show(
                 } else {
                     ep.generalizable_lesson.clone()
                 };
-                println!("{:<26}  {:<26}  {:<12}  {:<8}  {}", ep.id, ep.task_id, ep.agent_id, outcome_short, lesson);
+                println!(
+                    "{:<26}  {:<26}  {:<12}  {:<8}  {}",
+                    ep.id, ep.task_id, ep.agent_id, outcome_short, lesson
+                );
             }
         }
     });

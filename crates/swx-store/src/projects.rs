@@ -39,20 +39,21 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, root_path, languages, repos, created_at, updated_at FROM projects ORDER BY created_at DESC"
         )?;
-        let projects = stmt.query_map([], |row| {
-            let langs_str: String = row.get(3)?;
-            let repos_str: String = row.get(4)?;
-            Ok(ProjectRecord {
-                id: ProjectId::from_string(&row.get::<_, String>(0)?).unwrap_or_default(),
-                name: row.get(1)?,
-                root_path: row.get(2)?,
-                languages: serde_json::from_str(&langs_str).unwrap_or_default(),
-                repos: serde_json::from_str(&repos_str).unwrap_or_default(),
-                created_at: row.get(5)?,
-                updated_at: row.get(6)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        let projects = stmt
+            .query_map([], |row| {
+                let langs_str: String = row.get(3)?;
+                let repos_str: String = row.get(4)?;
+                Ok(ProjectRecord {
+                    id: ProjectId::from_string(&row.get::<_, String>(0)?).unwrap_or_default(),
+                    name: row.get(1)?,
+                    root_path: row.get(2)?,
+                    languages: serde_json::from_str(&langs_str).unwrap_or_default(),
+                    repos: serde_json::from_str(&repos_str).unwrap_or_default(),
+                    created_at: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(projects)
     }
 

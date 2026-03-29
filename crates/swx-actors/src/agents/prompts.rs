@@ -1,5 +1,5 @@
-/// Shared prompt sections for execution agents.
-/// These are appended to each agent's domain-specific system prompt.
+//! Shared prompt sections for execution agents.
+//! These are appended to each agent's domain-specific system prompt.
 
 /// Instructions for reading planning documents from the worktree.
 pub const PLANNING_DOCS_SECTION: &str = "

@@ -73,20 +73,15 @@ impl Tool for SemanticSearchTool {
             .as_str()
             .ok_or_else(|| "missing required parameter: query".to_string())?;
 
-        let top_k = params["top_k"]
-            .as_u64()
-            .map(|n| n as usize)
-            .unwrap_or(5);
+        let top_k = params["top_k"].as_u64().map(|n| n as usize).unwrap_or(5);
 
-        let language_filter = params["language"]
-            .as_str()
-            .and_then(|s| {
-                let lang = parse_language(s);
-                if lang.is_none() {
-                    tracing::warn!("unrecognized language filter: {s}");
-                }
-                lang
-            });
+        let language_filter = params["language"].as_str().and_then(|s| {
+            let lang = parse_language(s);
+            if lang.is_none() {
+                tracing::warn!("unrecognized language filter: {s}");
+            }
+            lang
+        });
 
         let results = repo_index
             .search(query, top_k, language_filter)
@@ -155,14 +150,38 @@ mod tests {
 
     #[test]
     fn parse_language_variants() {
-        assert!(matches!(parse_language("rust"), Some(swx_index::Language::Rust)));
-        assert!(matches!(parse_language("rs"), Some(swx_index::Language::Rust)));
-        assert!(matches!(parse_language("Rust"), Some(swx_index::Language::Rust)));
-        assert!(matches!(parse_language("typescript"), Some(swx_index::Language::TypeScript)));
-        assert!(matches!(parse_language("ts"), Some(swx_index::Language::TypeScript)));
-        assert!(matches!(parse_language("tsx"), Some(swx_index::Language::Tsx)));
-        assert!(matches!(parse_language("python"), Some(swx_index::Language::Python)));
-        assert!(matches!(parse_language("py"), Some(swx_index::Language::Python)));
+        assert!(matches!(
+            parse_language("rust"),
+            Some(swx_index::Language::Rust)
+        ));
+        assert!(matches!(
+            parse_language("rs"),
+            Some(swx_index::Language::Rust)
+        ));
+        assert!(matches!(
+            parse_language("Rust"),
+            Some(swx_index::Language::Rust)
+        ));
+        assert!(matches!(
+            parse_language("typescript"),
+            Some(swx_index::Language::TypeScript)
+        ));
+        assert!(matches!(
+            parse_language("ts"),
+            Some(swx_index::Language::TypeScript)
+        ));
+        assert!(matches!(
+            parse_language("tsx"),
+            Some(swx_index::Language::Tsx)
+        ));
+        assert!(matches!(
+            parse_language("python"),
+            Some(swx_index::Language::Python)
+        ));
+        assert!(matches!(
+            parse_language("py"),
+            Some(swx_index::Language::Python)
+        ));
         assert!(parse_language("java").is_none());
         assert!(parse_language("").is_none());
     }

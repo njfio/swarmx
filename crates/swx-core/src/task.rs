@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use crate::agent::AgentId;
 use crate::artifact::Artifact;
-use crate::id::{EpicId, ProjectId, TaskId, WorktreeId};
 #[allow(unused_imports)]
 use crate::id::SkillId;
+use crate::id::{EpicId, ProjectId, TaskId, WorktreeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -42,27 +42,73 @@ impl TaskState {
     pub fn valid_transitions(&self) -> Vec<TaskState> {
         use TaskState::*;
         match self {
-            Created => vec![Assigned, Blocked { reason: String::new() }, Cancelled],
-            Assigned => vec![InProgress, InReview, Blocked { reason: String::new() }, ArbiterHold { reason: String::new() }, Cancelled],
+            Created => vec![
+                Assigned,
+                Blocked {
+                    reason: String::new(),
+                },
+                Cancelled,
+            ],
+            Assigned => vec![
+                InProgress,
+                InReview,
+                Blocked {
+                    reason: String::new(),
+                },
+                ArbiterHold {
+                    reason: String::new(),
+                },
+                Cancelled,
+            ],
             InProgress => vec![
                 InReview,
                 Amending { attempt: 0 },
-                Blocked { reason: String::new() },
-                Escalated { reason: String::new() },
-                ArbiterHold { reason: String::new() },
-                BudgetExhausted { reason: String::new() },
+                Blocked {
+                    reason: String::new(),
+                },
+                Escalated {
+                    reason: String::new(),
+                },
+                ArbiterHold {
+                    reason: String::new(),
+                },
+                BudgetExhausted {
+                    reason: String::new(),
+                },
                 Cancelled,
             ],
             InReview => vec![
                 Approved,
                 Amending { attempt: 0 },
-                ArbiterHold { reason: String::new() },
+                ArbiterHold {
+                    reason: String::new(),
+                },
             ],
-            Approved => vec![Merged, Amending { attempt: 0 }, ArbiterHold { reason: String::new() }],
-            Merged => vec![Verified, Reverting, Amending { attempt: 0 }],
+            Approved => vec![
+                Merged,
+                Amending { attempt: 0 },
+                ArbiterHold {
+                    reason: String::new(),
+                },
+            ],
+            Merged => vec![
+                Verified,
+                Reverting,
+                Amending { attempt: 0 },
+                ArbiterHold {
+                    reason: String::new(),
+                },
+            ],
             Verified => vec![Closed],
             Amending { .. } => vec![InProgress],
-            Blocked { .. } => vec![Assigned, InProgress, Cancelled],
+            Blocked { .. } => vec![
+                Assigned,
+                InProgress,
+                ArbiterHold {
+                    reason: String::new(),
+                },
+                Cancelled,
+            ],
             Escalated { .. } => vec![Assigned, Cancelled],
             ArbiterHold { .. } => vec![Assigned, InProgress, Amending { attempt: 0 }, Cancelled],
             BudgetExhausted { .. } => vec![Assigned, InProgress, Cancelled],
@@ -72,9 +118,9 @@ impl TaskState {
     }
 
     pub fn can_transition_to(&self, target: &TaskState) -> bool {
-        self.valid_transitions().iter().any(|s| {
-            std::mem::discriminant(s) == std::mem::discriminant(target)
-        })
+        self.valid_transitions()
+            .iter()
+            .any(|s| std::mem::discriminant(s) == std::mem::discriminant(target))
     }
 
     pub fn is_terminal(&self) -> bool {
@@ -236,7 +282,9 @@ mod tests {
 
     #[test]
     fn task_state_serde_roundtrip() {
-        let state = TaskState::Blocked { reason: "waiting on API".into() };
+        let state = TaskState::Blocked {
+            reason: "waiting on API".into(),
+        };
         let json = serde_json::to_string(&state).unwrap();
         let parsed: TaskState = serde_json::from_str(&json).unwrap();
         assert_eq!(state, parsed);
@@ -251,8 +299,20 @@ mod tests {
     }
 
     #[test]
+    fn blocked_to_arbiter_hold_transition() {
+        let state = TaskState::Blocked {
+            reason: "waiting on dependency".into(),
+        };
+        assert!(state.can_transition_to(&TaskState::ArbiterHold {
+            reason: "dependency failed".into()
+        }));
+    }
+
+    #[test]
     fn arbiter_hold_to_amending() {
-        let state = TaskState::ArbiterHold { reason: "merge failure".into() };
+        let state = TaskState::ArbiterHold {
+            reason: "merge failure".into(),
+        };
         assert!(state.can_transition_to(&TaskState::Amending { attempt: 1 }));
     }
 
@@ -278,30 +338,41 @@ mod tests {
 
     #[test]
     fn budget_exhausted_to_assigned() {
-        let state = TaskState::BudgetExhausted { reason: "budget hit".into() };
+        let state = TaskState::BudgetExhausted {
+            reason: "budget hit".into(),
+        };
         assert!(state.can_transition_to(&TaskState::Assigned));
     }
 
     #[test]
     fn budget_exhausted_to_in_progress() {
-        let state = TaskState::BudgetExhausted { reason: "budget hit".into() };
+        let state = TaskState::BudgetExhausted {
+            reason: "budget hit".into(),
+        };
         assert!(state.can_transition_to(&TaskState::InProgress));
     }
 
     #[test]
     fn budget_exhausted_to_cancelled() {
-        let state = TaskState::BudgetExhausted { reason: "budget hit".into() };
+        let state = TaskState::BudgetExhausted {
+            reason: "budget hit".into(),
+        };
         assert!(state.can_transition_to(&TaskState::Cancelled));
     }
 
     #[test]
     fn budget_exhausted_is_not_terminal() {
-        assert!(!TaskState::BudgetExhausted { reason: "test".into() }.is_terminal());
+        assert!(!TaskState::BudgetExhausted {
+            reason: "test".into()
+        }
+        .is_terminal());
     }
 
     #[test]
     fn budget_exhausted_serde_roundtrip() {
-        let state = TaskState::BudgetExhausted { reason: "token budget exhausted (500000/500000)".into() };
+        let state = TaskState::BudgetExhausted {
+            reason: "token budget exhausted (500000/500000)".into(),
+        };
         let json = serde_json::to_string(&state).unwrap();
         let parsed: TaskState = serde_json::from_str(&json).unwrap();
         assert_eq!(state, parsed);

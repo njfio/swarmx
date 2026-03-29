@@ -61,25 +61,28 @@ impl<'a> SearchEngine<'a> {
         top_k: usize,
         filter: Option<&str>,
     ) -> Result<Vec<SearchResult>, IndexError> {
-        let vector = self.pipeline.embedder()
-            .embed_query(query)
-            .await?;
+        let vector = self.pipeline.embedder().embed_query(query).await?;
 
-        let hits = self.pipeline.store()
-            .search(&vector, top_k, filter)
-            .await?;
+        let hits = self.pipeline.store().search(&vector, top_k, filter).await?;
 
         debug!("semantic search returned {} hits", hits.len());
 
-        Ok(hits.into_iter().map(|h| SearchResult {
-            file: PathBuf::from(&h.file),
-            start_line: h.start_line as usize,
-            end_line: h.end_line as usize,
-            content: h.content,
-            symbol_name: if h.symbol.is_empty() { None } else { Some(h.symbol) },
-            score: 1.0 / (1.0 + h.distance), // Convert distance to similarity score [0, 1]
-            search_type: SearchType::Semantic,
-        }).collect())
+        Ok(hits
+            .into_iter()
+            .map(|h| SearchResult {
+                file: PathBuf::from(&h.file),
+                start_line: h.start_line as usize,
+                end_line: h.end_line as usize,
+                content: h.content,
+                symbol_name: if h.symbol.is_empty() {
+                    None
+                } else {
+                    Some(h.symbol)
+                },
+                score: 1.0 / (1.0 + h.distance), // Convert distance to similarity score [0, 1]
+                search_type: SearchType::Semantic,
+            })
+            .collect())
     }
 
     fn keyword_search(
@@ -90,10 +93,9 @@ impl<'a> SearchEngine<'a> {
     ) -> Vec<SearchResult> {
         let symbols = self.pipeline.intel().find_symbols(query);
 
-        symbols.into_iter()
-            .filter(|s| {
-                language_filter.is_none_or(|lang| s.language == lang)
-            })
+        symbols
+            .into_iter()
+            .filter(|s| language_filter.is_none_or(|lang| s.language == lang))
             .take(top_k)
             .map(|s| SearchResult {
                 file: s.file.clone(),
@@ -131,7 +133,9 @@ mod tests {
             db_path: db_dir.path().to_path_buf(),
         };
 
-        let pipeline = IndexPipeline::new(src_dir.path(), embedder, config).await.unwrap();
+        let pipeline = IndexPipeline::new(src_dir.path(), embedder, config)
+            .await
+            .unwrap();
         pipeline.index_full().await.unwrap();
 
         (src_dir, db_dir, pipeline)
@@ -153,7 +157,10 @@ mod tests {
         let engine = SearchEngine::new(&pipeline);
 
         // Filter for Python — should return nothing (only Rust files indexed)
-        let results = engine.search("calculate", 5, Some(Language::Python)).await.unwrap();
+        let results = engine
+            .search("calculate", 5, Some(Language::Python))
+            .await
+            .unwrap();
         assert!(results.is_empty(), "expected no Python results");
     }
 
@@ -172,11 +179,20 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::embed::EmbeddingProvider for FailingProvider {
-        async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, crate::embed::EmbedError> {
-            Err(crate::embed::EmbedError::ApiUnavailable("mock failure".into()))
+        async fn embed(
+            &self,
+            _texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, crate::embed::EmbedError> {
+            Err(crate::embed::EmbedError::ApiUnavailable(
+                "mock failure".into(),
+            ))
         }
-        fn dimensions(&self) -> usize { 128 }
-        fn model_name(&self) -> &str { "failing" }
+        fn dimensions(&self) -> usize {
+            128
+        }
+        fn model_name(&self) -> &str {
+            "failing"
+        }
     }
 
     #[tokio::test]
@@ -187,7 +203,8 @@ mod tests {
         std::fs::write(
             src_dir.path().join("main.rs"),
             "fn calculate_sum(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         // Use MockProvider to index, then FailingProvider to search.
         let mock = Arc::new(crate::embed::MockProvider::new(128));
@@ -197,7 +214,9 @@ mod tests {
             db_path: db_dir.path().to_path_buf(),
         };
 
-        let pipeline = crate::indexer::IndexPipeline::new(src_dir.path(), mock, config).await.unwrap();
+        let pipeline = crate::indexer::IndexPipeline::new(src_dir.path(), mock, config)
+            .await
+            .unwrap();
         pipeline.index_full().await.unwrap();
 
         // Now create a search engine that will fail on embedding.

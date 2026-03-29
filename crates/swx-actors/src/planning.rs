@@ -76,7 +76,10 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
                     }
                     // MUST/SHOULD/SHALL prefixed (common spec format)
                     let upper = t.to_uppercase();
-                    if upper.starts_with("MUST") || upper.starts_with("SHOULD") || upper.starts_with("SHALL") {
+                    if upper.starts_with("MUST")
+                        || upper.starts_with("SHOULD")
+                        || upper.starts_with("SHALL")
+                    {
                         has_items = true;
                         break;
                     }
@@ -84,7 +87,8 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
                     if t.starts_with('|') && t.contains('|') && !t.contains("---") {
                         // Skip the header separator row (|---|---|)
                         let cell_count = t.matches('|').count();
-                        if cell_count >= 3 { // At least | col1 | col2 |
+                        if cell_count >= 3 {
+                            // At least | col1 | col2 |
                             has_items = true;
                             break;
                         }
@@ -99,24 +103,39 @@ pub fn check_gate1(summary: &str) -> Result<(), String> {
         missing.push("Acceptance Criteria");
     }
 
-    if !has_section(summary, "edge cases") && !has_section(summary, "edge case") && !has_section(summary, "error handling") {
+    if !has_section(summary, "edge cases")
+        && !has_section(summary, "edge case")
+        && !has_section(summary, "error handling")
+    {
         // Edge cases is recommended but not blocking — many valid specs fold this into acceptance criteria
         tracing::debug!("spec missing dedicated Edge Cases section (not blocking)");
     }
 
-    if !has_section(summary, "non-functional requirements") && !has_section(summary, "non functional requirements") && !has_section(summary, "nfr") {
+    if !has_section(summary, "non-functional requirements")
+        && !has_section(summary, "non functional requirements")
+        && !has_section(summary, "nfr")
+    {
         missing.push("Non-Functional Requirements");
     }
 
-    if !has_section(summary, "scope") && !has_section(summary, "out of scope") && !has_section(summary, "in scope") {
+    if !has_section(summary, "scope")
+        && !has_section(summary, "out of scope")
+        && !has_section(summary, "in scope")
+    {
         missing.push("Scope");
     }
 
-    if !has_section(summary, "data design") && !has_section(summary, "data model") && !has_section(summary, "data structures") {
+    if !has_section(summary, "data design")
+        && !has_section(summary, "data model")
+        && !has_section(summary, "data structures")
+    {
         missing.push("Data Design");
     }
 
-    if !has_section(summary, "api contracts") && !has_section(summary, "api contract") && !has_section(summary, "interfaces") {
+    if !has_section(summary, "api contracts")
+        && !has_section(summary, "api contract")
+        && !has_section(summary, "interfaces")
+    {
         missing.push("API Contracts");
     }
 
@@ -141,7 +160,10 @@ pub fn check_gate2(summary: &str) -> Result<(), String> {
         missing.push("Data Design");
     }
 
-    if !has_section(summary, "api contracts") && !has_section(summary, "api contract") && !has_section(summary, "contracts") {
+    if !has_section(summary, "api contracts")
+        && !has_section(summary, "api contract")
+        && !has_section(summary, "contracts")
+    {
         missing.push("API Contracts");
     }
 
@@ -149,7 +171,10 @@ pub fn check_gate2(summary: &str) -> Result<(), String> {
         missing.push("Shared Types");
     }
 
-    if !has_section(summary, "file boundaries") && !has_section(summary, "file changes") && !has_section(summary, "files") {
+    if !has_section(summary, "file boundaries")
+        && !has_section(summary, "file changes")
+        && !has_section(summary, "files")
+    {
         missing.push("File Boundaries");
     }
 
@@ -166,13 +191,9 @@ pub fn check_gate2(summary: &str) -> Result<(), String> {
     // Check for unmitigated [high] severity risks (case-insensitive)
     for line in summary.lines() {
         let lower = line.to_lowercase();
-        if lower.contains("[high]") {
-            if !lower.contains("mitigation") && !lower.contains("mitigated") {
-                errors.push(format!(
-                    "Unmitigated high-severity risk: {}",
-                    line.trim()
-                ));
-            }
+        if lower.contains("[high]") && !lower.contains("mitigation") && !lower.contains("mitigated")
+        {
+            errors.push(format!("Unmitigated high-severity risk: {}", line.trim()));
         }
     }
 
@@ -209,12 +230,12 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
         let digits = after.chars().take_while(|c| c.is_ascii_digit()).count();
         digits > 0 && after.chars().nth(digits) == Some('.')
     };
-    let has_headers = summary
-        .lines()
-        .any(|l| l.trim_start().starts_with("### ") && {
+    let has_headers = summary.lines().any(|l| {
+        l.trim_start().starts_with("### ") && {
             let after = l.trim_start().trim_start_matches("### ");
             is_numbered_header(after)
-        });
+        }
+    });
 
     if !has_headers {
         return vec![SubTaskDef {
@@ -473,10 +494,7 @@ N/A
             err.contains("File Boundaries"),
             "Expected 'File Boundaries' in error: {err}"
         );
-        assert!(
-            err.contains("Risks"),
-            "Expected 'Risks' in error: {err}"
-        );
+        assert!(err.contains("Risks"), "Expected 'Risks' in error: {err}");
     }
 
     #[test]
@@ -560,10 +578,7 @@ Dependencies: 1
 
         assert_eq!(tasks[1].description, "Implement REST endpoints");
         assert_eq!(tasks[1].agent_hint, Some("@backend".to_string()));
-        assert_eq!(
-            tasks[1].files,
-            vec!["src/routes.rs", "src/handlers.rs"]
-        );
+        assert_eq!(tasks[1].files, vec!["src/routes.rs", "src/handlers.rs"]);
         assert_eq!(tasks[1].depends_on, vec![1]);
     }
 

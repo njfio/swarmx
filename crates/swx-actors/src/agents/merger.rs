@@ -2,7 +2,7 @@ use std::sync::Arc;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_git::ops::git;
-use tracing::{info, error};
+use tracing::{error, info};
 
 use crate::actor::Actor;
 
@@ -25,7 +25,12 @@ impl std::fmt::Display for MergeError {
 /// Trait abstracting git merge operations for testability.
 #[async_trait::async_trait]
 pub trait GitMerger: Send + Sync {
-    async fn merge_squash(&self, branch: &str, target: &str, repo_path: Option<&std::path::Path>) -> Result<String, MergeError>;
+    async fn merge_squash(
+        &self,
+        branch: &str,
+        target: &str,
+        repo_path: Option<&std::path::Path>,
+    ) -> Result<String, MergeError>;
 }
 
 /// Default implementation using swx_git::ops::git().
@@ -38,9 +43,16 @@ impl DefaultGitMerger {
     /// Resolve the target branch by checking which branches actually exist in the repo.
     /// First tries the requested target, then falls back to `master`, `main`, `develop`.
     /// Returns the first one that exists, or an error if none do.
-    async fn resolve_target_branch(&self, repo: &std::path::Path, requested: &str) -> Result<String, MergeError> {
+    async fn resolve_target_branch(
+        &self,
+        repo: &std::path::Path,
+        requested: &str,
+    ) -> Result<String, MergeError> {
         // Try the requested target first
-        if git(repo, &["rev-parse", "--verify", requested]).await.is_ok() {
+        if git(repo, &["rev-parse", "--verify", requested])
+            .await
+            .is_ok()
+        {
             return Ok(requested.to_string());
         }
         // Fall back to well-known branch names
@@ -48,7 +60,10 @@ impl DefaultGitMerger {
             if *candidate == requested {
                 continue; // Already tried
             }
-            if git(repo, &["rev-parse", "--verify", candidate]).await.is_ok() {
+            if git(repo, &["rev-parse", "--verify", candidate])
+                .await
+                .is_ok()
+            {
                 return Ok(candidate.to_string());
             }
         }
@@ -62,7 +77,12 @@ impl DefaultGitMerger {
 
 #[async_trait::async_trait]
 impl GitMerger for DefaultGitMerger {
-    async fn merge_squash(&self, branch: &str, target: &str, repo_path: Option<&std::path::Path>) -> Result<String, MergeError> {
+    async fn merge_squash(
+        &self,
+        branch: &str,
+        target: &str,
+        repo_path: Option<&std::path::Path>,
+    ) -> Result<String, MergeError> {
         let repo = if let Some(path) = repo_path {
             path.to_path_buf()
         } else {
@@ -141,6 +161,12 @@ impl MergerAgent {
     }
 }
 
+impl Default for MergerAgent {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[async_trait::async_trait]
 impl Actor for MergerAgent {
     fn id(&self) -> AgentId {
@@ -156,16 +182,21 @@ impl Actor for MergerAgent {
 
         let task_id = msg.task_ref;
         let (branch, target, repo_path) = match &msg.payload {
-            MessagePayload::MergeRequest { branch, target, repo_path } => {
-                (branch.clone(), target.clone(), repo_path.clone())
-            }
+            MessagePayload::MergeRequest {
+                branch,
+                target,
+                repo_path,
+            } => (branch.clone(), target.clone(), repo_path.clone()),
             _ => return Ok(vec![]),
         };
 
         info!(task = %task_id, branch = %branch, target = %target, repo = ?repo_path, "MergerAgent processing merge");
         self.state = AgentState::Executing;
 
-        let result = self.merger.merge_squash(&branch, &target, repo_path.as_deref()).await;
+        let result = self
+            .merger
+            .merge_squash(&branch, &target, repo_path.as_deref())
+            .await;
 
         self.state = AgentState::Handoff;
 
@@ -227,7 +258,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl GitMerger for MockGitMerger {
-        async fn merge_squash(&self, _branch: &str, _target: &str, _repo_path: Option<&std::path::Path>) -> Result<String, MergeError> {
+        async fn merge_squash(
+            &self,
+            _branch: &str,
+            _target: &str,
+            _repo_path: Option<&std::path::Path>,
+        ) -> Result<String, MergeError> {
             self.result.clone()
         }
     }
@@ -269,7 +305,9 @@ mod tests {
     #[tokio::test]
     async fn merger_handles_conflict() {
         let merger = Arc::new(MockGitMerger {
-            result: Err(MergeError::Conflict("conflicting changes in auth.rs".into())),
+            result: Err(MergeError::Conflict(
+                "conflicting changes in auth.rs".into(),
+            )),
         });
         let mut agent = MergerAgent::with_merger(merger);
 

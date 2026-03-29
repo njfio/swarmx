@@ -37,7 +37,9 @@ impl FileWatcher {
 
         debouncer
             .watch(root, RecursiveMode::Recursive)
-            .map_err(|e| IntelError::WatcherError(format!("failed to watch {}: {e}", root.display())))?;
+            .map_err(|e| {
+                IntelError::WatcherError(format!("failed to watch {}: {e}", root.display()))
+            })?;
 
         debug!("file watcher started on {}", root.display());
 
@@ -66,11 +68,7 @@ impl FileWatcher {
         }
     }
 
-    fn handle_single_event(
-        kind: notify::EventKind,
-        path: &Path,
-        cache: &FileCache,
-    ) {
+    fn handle_single_event(kind: notify::EventKind, path: &Path, cache: &FileCache) {
         use notify::EventKind;
 
         match kind {

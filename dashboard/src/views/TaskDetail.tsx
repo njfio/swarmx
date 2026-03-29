@@ -1,9 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 
 interface TaskDetailProps {
   taskId: string;
+}
+
+interface ActionStatus {
+  tone: 'success' | 'error';
+  message: string;
 }
 
 function parseState(state: string): string {
@@ -18,6 +23,13 @@ function parseState(state: string): string {
     }
   } catch { /* already a clean string */ }
   return state;
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return fallback;
 }
 
 const STATE_COLORS: Record<string, string> = {
@@ -49,18 +61,71 @@ const STATE_COLORS: Record<string, string> = {
   ArbiterHold: 'bg-red-600',
 };
 
+function TaskDetailLoadingShell() {
+  return (
+    <div
+      aria-label="Loading task details"
+      className="p-4 space-y-4 overflow-y-auto animate-pulse"
+    >
+      <div className="space-y-3">
+        <div className="h-7 w-2/3 rounded bg-zinc-800/80" />
+        <div className="flex items-center gap-2">
+          <div className="h-6 w-24 rounded bg-zinc-800/70" />
+          <div className="h-5 w-20 rounded bg-zinc-800/60" />
+        </div>
+        <div className="h-4 w-full rounded bg-zinc-900/70" />
+        <div className="h-4 w-5/6 rounded bg-zinc-900/60" />
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <div className="h-16 rounded bg-zinc-800/50" />
+        <div className="h-16 rounded bg-zinc-800/50" />
+        <div className="h-16 rounded bg-zinc-800/40" />
+        <div className="h-16 rounded bg-zinc-800/40" />
+      </div>
+
+      <div className="space-y-3">
+        <div className="h-4 w-20 rounded bg-zinc-800/70" />
+        <div className="flex flex-wrap gap-2">
+          <div className="h-8 w-24 rounded bg-zinc-800/70" />
+          <div className="h-8 w-20 rounded bg-zinc-800/60" />
+          <div className="h-8 w-24 rounded bg-zinc-800/50" />
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <div className="h-4 w-28 rounded bg-zinc-800/70" />
+        <div className="h-24 rounded bg-zinc-800/50" />
+        <div className="h-9 rounded bg-zinc-800/60" />
+      </div>
+    </div>
+  );
+}
+
 export function TaskDetail({ taskId }: TaskDetailProps) {
   const queryClient = useQueryClient();
+  const [actionStatus, setActionStatus] = useState<ActionStatus | null>(null);
   const [feedbackText, setFeedbackText] = useState('');
   const [vetoReason, setVetoReason] = useState('');
   const [showVetoInput, setShowVetoInput] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [showRejectInput, setShowRejectInput] = useState(false);
 
-  const { data: task, isLoading } = useQuery({
+  const {
+    data: task,
+    isLoading: taskLoading,
+    isError: taskIsError,
+    error: taskError,
+  } = useQuery({
     queryKey: ['task', taskId],
     queryFn: () => api.getTask(taskId),
     refetchInterval: 5000,
   });
-  const { data: report } = useQuery({
+  const {
+    data: report,
+    isError: reportIsError,
+    error: reportError,
+  } = useQuery({
     queryKey: ['report', taskId],
     queryFn: () => api.getTaskReport(taskId),
     refetchInterval: 10000,
@@ -73,39 +138,161 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
 
   const vetoMutation = useMutation({
     mutationFn: (reason: string) => api.vetoTask(taskId, reason),
-    onSuccess: invalidateTask,
+    onMutate: () => setActionStatus(null),
+    onSuccess: () => {
+      setActionStatus({ tone: 'success', message: 'Task vetoed successfully' });
+      invalidateTask();
+    },
+    onError: (error) => {
+      setActionStatus({
+        tone: 'error',
+        message: getErrorMessage(error, 'Failed to veto task'),
+      });
+    },
   });
 
   const approveMutation = useMutation({
     mutationFn: () => api.approveTask(taskId),
-    onSuccess: invalidateTask,
+    onMutate: () => setActionStatus(null),
+    onSuccess: () => {
+      setActionStatus({ tone: 'success', message: 'Task approved successfully' });
+      invalidateTask();
+    },
+    onError: (error) => {
+      setActionStatus({
+        tone: 'error',
+        message: getErrorMessage(error, 'Failed to approve task'),
+      });
+    },
+  });
+
+  const rejectMutation = useMutation({
+    mutationFn: (reason: string) => api.rejectTaskReview(taskId, reason),
+    onMutate: () => setActionStatus(null),
+    onSuccess: () => {
+      setShowRejectInput(false);
+      setRejectReason('');
+      setActionStatus({ tone: 'success', message: 'Review rejected successfully' });
+      invalidateTask();
+    },
+    onError: (error) => {
+      setActionStatus({
+        tone: 'error',
+        message: getErrorMessage(error, 'Failed to reject review'),
+      });
+    },
   });
 
   const pauseMutation = useMutation({
     mutationFn: () => api.pauseTask(taskId),
-    onSuccess: invalidateTask,
+    onMutate: () => setActionStatus(null),
+    onSuccess: () => {
+      setActionStatus({ tone: 'success', message: 'Task paused successfully' });
+      invalidateTask();
+    },
+    onError: (error) => {
+      setActionStatus({
+        tone: 'error',
+        message: getErrorMessage(error, 'Failed to pause task'),
+      });
+    },
+  });
+
+  const liftVetoMutation = useMutation({
+    mutationFn: () => api.liftVeto(taskId),
+    onMutate: () => setActionStatus(null),
+    onSuccess: () => {
+      setActionStatus({ tone: 'success', message: 'Veto lifted successfully' });
+      invalidateTask();
+    },
+    onError: (error) => {
+      setActionStatus({
+        tone: 'error',
+        message: getErrorMessage(error, 'Failed to lift veto'),
+      });
+    },
   });
 
   const resumeMutation = useMutation({
     mutationFn: () => api.resumeTask(taskId),
-    onSuccess: invalidateTask,
+    onMutate: () => setActionStatus(null),
+    onSuccess: () => {
+      setActionStatus({ tone: 'success', message: 'Task resumed successfully' });
+      invalidateTask();
+    },
+    onError: (error) => {
+      setActionStatus({
+        tone: 'error',
+        message: getErrorMessage(error, 'Failed to resume task'),
+      });
+    },
   });
 
   const cancelMutation = useMutation({
     mutationFn: () => api.cancelTask(taskId),
-    onSuccess: invalidateTask,
+    onMutate: () => setActionStatus(null),
+    onSuccess: () => {
+      setActionStatus({ tone: 'success', message: 'Task cancelled successfully' });
+      invalidateTask();
+    },
+    onError: (error) => {
+      setActionStatus({
+        tone: 'error',
+        message: getErrorMessage(error, 'Failed to cancel task'),
+      });
+    },
   });
 
   const feedbackMutation = useMutation({
     mutationFn: (message: string) => api.sendFeedback(taskId, message),
+    onMutate: () => setActionStatus(null),
     onSuccess: () => {
       setFeedbackText('');
+      setActionStatus({ tone: 'success', message: 'Feedback sent successfully' });
       invalidateTask();
     },
+    onError: (error) => {
+      setActionStatus({
+        tone: 'error',
+        message: getErrorMessage(error, 'Failed to send feedback'),
+      });
+    }
   });
 
-  if (isLoading || !task) {
-    return <div className="p-4 text-zinc-400">Loading...</div>;
+  useEffect(() => {
+    setActionStatus(null);
+  }, [taskId]);
+
+  useEffect(() => {
+    if (actionStatus?.tone !== 'success') {
+      return undefined;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      setActionStatus((current) => (current?.tone === 'success' ? null : current));
+    }, 4000);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [actionStatus]);
+
+  if (taskLoading) {
+    return <TaskDetailLoadingShell />;
+  }
+
+  if (taskIsError) {
+    return (
+      <div className="p-4">
+        <div className="rounded border border-red-800/40 bg-red-950/40 px-3 py-2 text-sm text-red-300">
+          Failed to load task: {getErrorMessage(taskError, 'Unknown error')}
+        </div>
+      </div>
+    );
+  }
+
+  if (!task) {
+    return <div className="p-4 text-zinc-400">Task not found.</div>;
   }
 
   const stateLabel = parseState(task.state);
@@ -113,15 +300,27 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   const stateColor = STATE_COLORS[stateLabel] ?? STATE_COLORS[stateLower] ?? 'bg-zinc-500';
   const isTerminal = ['closed', 'cancelled'].includes(stateLower);
   const isPaused = stateLower === 'blocked';
+  const isBudgetExhausted = stateLower === 'budget_exhausted';
   const isHeld = stateLower === 'arbiter_hold' || stateLabel === 'ArbiterHold';
   const isActive = ['in_progress', 'assigned', 'inprogress'].includes(stateLower) || stateLower.startsWith('amending');
   const isInReview = stateLower === 'in_review' || stateLabel === 'InReview';
   const canPause = isActive;
-  const canResume = isPaused || isHeld;
+  const canResume = isPaused || isBudgetExhausted;
+  const canLiftVeto = isHeld;
   const canApprove = isInReview;
+  const canReject = isInReview;
   const canVeto = isActive || isInReview;
   const canCancel = !isTerminal;
   const canSendFeedback = !isTerminal;
+  const isTaskActionPending =
+    vetoMutation.isPending ||
+    approveMutation.isPending ||
+    rejectMutation.isPending ||
+    pauseMutation.isPending ||
+    liftVetoMutation.isPending ||
+    resumeMutation.isPending ||
+    cancelMutation.isPending;
+  const isAnyControlPending = isTaskActionPending || feedbackMutation.isPending;
 
   return (
     <div className="p-4 space-y-4 overflow-y-auto">
@@ -146,6 +345,17 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
         )}
         {task.description && (
           <p className="text-sm text-zinc-400 mt-2 leading-relaxed">{task.description}</p>
+        )}
+        {actionStatus && (
+          <div
+            className={`mt-3 rounded border px-3 py-2 text-xs ${
+              actionStatus.tone === 'success'
+                ? 'border-emerald-800/40 bg-emerald-950/40 text-emerald-300'
+                : 'border-red-800/40 bg-red-950/40 text-red-300'
+            }`}
+          >
+            {actionStatus.message}
+          </div>
         )}
       </div>
 
@@ -177,25 +387,43 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
             {canApprove && (
               <button
                 onClick={() => approveMutation.mutate()}
-                disabled={approveMutation.isPending}
+                disabled={isAnyControlPending}
                 className="px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded transition-colors disabled:opacity-50"
               >
                 {approveMutation.isPending ? 'Approving...' : 'Approve'}
               </button>
             )}
+            {canReject && !showRejectInput && (
+              <button
+                onClick={() => setShowRejectInput(true)}
+                disabled={isAnyControlPending}
+                className="px-3 py-1.5 text-xs font-medium bg-rose-700 hover:bg-rose-600 text-white rounded transition-colors"
+              >
+                Reject
+              </button>
+            )}
             {canPause && (
               <button
                 onClick={() => pauseMutation.mutate()}
-                disabled={pauseMutation.isPending}
+                disabled={isAnyControlPending}
                 className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded transition-colors disabled:opacity-50"
               >
                 {pauseMutation.isPending ? 'Pausing...' : 'Pause'}
               </button>
             )}
+            {canLiftVeto && (
+              <button
+                onClick={() => liftVetoMutation.mutate()}
+                disabled={isAnyControlPending}
+                className="px-3 py-1.5 text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white rounded transition-colors disabled:opacity-50"
+              >
+                {liftVetoMutation.isPending ? 'Lifting...' : 'Lift Veto'}
+              </button>
+            )}
             {canResume && (
               <button
                 onClick={() => resumeMutation.mutate()}
-                disabled={resumeMutation.isPending}
+                disabled={isAnyControlPending}
                 className="px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded transition-colors disabled:opacity-50"
               >
                 {resumeMutation.isPending ? 'Resuming...' : 'Resume'}
@@ -204,6 +432,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
             {canVeto && !showVetoInput && (
               <button
                 onClick={() => setShowVetoInput(true)}
+                disabled={isAnyControlPending}
                 className="px-3 py-1.5 text-xs font-medium bg-red-700 hover:bg-red-600 text-white rounded transition-colors"
               >
                 Veto
@@ -216,7 +445,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                     cancelMutation.mutate();
                   }
                 }}
-                disabled={cancelMutation.isPending}
+                disabled={isAnyControlPending}
                 className="px-3 py-1.5 text-xs font-medium bg-zinc-700 hover:bg-zinc-600 text-zinc-300 rounded transition-colors disabled:opacity-50"
               >
                 {cancelMutation.isPending ? 'Cancelling...' : 'Cancel'}
@@ -232,6 +461,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                 value={vetoReason}
                 onChange={(e) => setVetoReason(e.target.value)}
                 placeholder="Reason for veto..."
+                disabled={isAnyControlPending}
                 className="flex-1 px-3 py-1.5 text-xs rounded bg-zinc-800 border border-zinc-700 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500"
                 autoFocus
                 onKeyDown={(e) => {
@@ -254,13 +484,55 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                     setVetoReason('');
                   }
                 }}
-                disabled={!vetoReason.trim() || vetoMutation.isPending}
+                disabled={!vetoReason.trim() || isAnyControlPending}
                 className="px-3 py-1.5 text-xs font-medium bg-red-700 hover:bg-red-600 text-white rounded transition-colors disabled:opacity-50"
               >
                 Confirm
               </button>
               <button
                 onClick={() => { setShowVetoInput(false); setVetoReason(''); }}
+                disabled={isAnyControlPending}
+                className="px-2 py-1.5 text-xs text-zinc-500 hover:text-zinc-300"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {showRejectInput && (
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Reason for rejection..."
+                disabled={isAnyControlPending}
+                className="flex-1 px-3 py-1.5 text-xs rounded bg-zinc-800 border border-zinc-700 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-rose-500"
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && rejectReason.trim()) {
+                    rejectMutation.mutate(rejectReason.trim());
+                  }
+                  if (e.key === 'Escape') {
+                    setShowRejectInput(false);
+                    setRejectReason('');
+                  }
+                }}
+              />
+              <button
+                onClick={() => {
+                  if (rejectReason.trim()) {
+                    rejectMutation.mutate(rejectReason.trim());
+                  }
+                }}
+                disabled={!rejectReason.trim() || isAnyControlPending}
+                className="px-3 py-1.5 text-xs font-medium bg-rose-700 hover:bg-rose-600 text-white rounded transition-colors disabled:opacity-50"
+              >
+                Confirm
+              </button>
+              <button
+                onClick={() => { setShowRejectInput(false); setRejectReason(''); }}
+                disabled={isAnyControlPending}
                 className="px-2 py-1.5 text-xs text-zinc-500 hover:text-zinc-300"
               >
                 Cancel
@@ -280,6 +552,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
               onChange={(e) => setFeedbackText(e.target.value)}
               placeholder="Send a message to the agent working on this task..."
               rows={3}
+              disabled={isAnyControlPending}
               className="w-full px-3 py-2 text-xs rounded bg-zinc-800 border border-zinc-700 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-emerald-500 resize-y"
             />
             <button
@@ -288,46 +561,52 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                   feedbackMutation.mutate(feedbackText.trim());
                 }
               }}
-              disabled={!feedbackText.trim() || feedbackMutation.isPending}
+              disabled={!feedbackText.trim() || isAnyControlPending}
               className="px-3 py-1.5 text-xs font-medium bg-emerald-700 hover:bg-emerald-600 text-white rounded transition-colors disabled:opacity-50 w-full"
             >
               {feedbackMutation.isPending ? 'Sending...' : 'Send Feedback'}
             </button>
-            {feedbackMutation.isSuccess && (
-              <div className="text-xs text-emerald-400">Feedback sent successfully</div>
-            )}
-            {feedbackMutation.isError && (
-              <div className="text-xs text-red-400">Failed to send feedback</div>
-            )}
           </div>
         </div>
       )}
 
       {/* Message history */}
-      {report && report.messages.length > 0 && (
+      {reportIsError && (
+        <div className="rounded border border-red-800/40 bg-red-950/40 px-3 py-2 text-xs text-red-300">
+          Failed to load message history: {getErrorMessage(reportError, 'Unknown error')}
+        </div>
+      )}
+
+      {report && (
         <div>
           <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-2">
             Message History
             <span className="text-zinc-600 font-normal ml-1">({report.messages.length})</span>
           </h3>
-          <div className="space-y-1.5 max-h-96 overflow-y-auto">
-            {report.messages.map((msg) => (
-              <div key={msg.id} className="p-2 bg-zinc-800/60 rounded text-xs border border-zinc-800">
-                <div className="flex justify-between text-zinc-500">
-                  <span className="font-mono">
-                    @{msg.from_agent} → @{msg.to_agent}
-                  </span>
-                  <span>{new Date(msg.timestamp).toLocaleTimeString()}</span>
+          {report.messages.length === 0 ? (
+            <div className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-500">
+              No message history yet.
+            </div>
+          ) : (
+            <div className="space-y-1.5 max-h-96 overflow-y-auto">
+              {report.messages.map((msg) => (
+                <div key={msg.id} className="p-2 bg-zinc-800/60 rounded text-xs border border-zinc-800">
+                  <div className="flex justify-between text-zinc-500">
+                    <span className="font-mono">
+                      @{msg.from_agent} → @{msg.to_agent}
+                    </span>
+                    <span>{new Date(msg.timestamp).toLocaleTimeString()}</span>
+                  </div>
+                  <div className="text-zinc-300 mt-1">
+                    <span className="text-zinc-500">{msg.kind}</span>
+                    {msg.payload && (
+                      <span className="text-zinc-400 ml-1">{msg.payload.slice(0, 200)}</span>
+                    )}
+                  </div>
                 </div>
-                <div className="text-zinc-300 mt-1">
-                  <span className="text-zinc-500">{msg.kind}</span>
-                  {msg.payload && (
-                    <span className="text-zinc-400 ml-1">{msg.payload.slice(0, 200)}</span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

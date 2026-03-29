@@ -6,34 +6,34 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use swx_actors::agents::backend::BackendAgent;
-use swx_actors::agents::frontend::FrontendAgent;
+use swx_actors::agents::a11y::A11yAgent;
 use swx_actors::agents::api::ApiAgent;
+use swx_actors::agents::architect::ArchitectAgent;
+use swx_actors::agents::backend::BackendAgent;
 use swx_actors::agents::data::DataAgent;
-use swx_actors::agents::reviewer::ReviewerAgent;
-use swx_actors::agents::resolver::ResolverAgent;
+use swx_actors::agents::debug_agent::DebugAgent;
+use swx_actors::agents::docs_agent::DocsAgent;
+use swx_actors::agents::frontend::FrontendAgent;
+use swx_actors::agents::i18n::I18nAgent;
 use swx_actors::agents::infra::InfraAgent;
 use swx_actors::agents::integrator::IntegratorAgent;
-use swx_actors::agents::refactor::RefactorAgent;
-use swx_actors::agents::debug_agent::DebugAgent;
-use swx_actors::agents::migrate::MigrateAgent;
-use swx_actors::agents::a11y::A11yAgent;
-use swx_actors::agents::i18n::I18nAgent;
-use swx_actors::agents::QueryContext;
-use swx_actors::tools::query_peer::PendingQueries;
-use swx_actors::agents::spec::SpecAgent;
-use swx_actors::agents::architect::ArchitectAgent;
-use swx_actors::agents::planner::PlannerAgent;
-use swx_actors::agents::tester::TesterAgent;
-use swx_actors::agents::security::SecurityAgent;
-use swx_actors::agents::perf::PerfAgent;
-use swx_actors::agents::docs_agent::DocsAgent;
-use swx_actors::agents::qa::QaAgent;
 use swx_actors::agents::merger::MergerAgent;
+use swx_actors::agents::migrate::MigrateAgent;
+use swx_actors::agents::perf::PerfAgent;
+use swx_actors::agents::planner::PlannerAgent;
+use swx_actors::agents::qa::QaAgent;
+use swx_actors::agents::refactor::RefactorAgent;
+use swx_actors::agents::resolver::ResolverAgent;
+use swx_actors::agents::reviewer::ReviewerAgent;
+use swx_actors::agents::security::SecurityAgent;
+use swx_actors::agents::spec::SpecAgent;
+use swx_actors::agents::tester::TesterAgent;
+use swx_actors::agents::QueryContext;
 use swx_actors::conductor::Conductor;
 use swx_actors::gatekeeper::SharedStore;
 use swx_actors::mailbox;
 use swx_actors::recovery;
+use swx_actors::tools::query_peer::PendingQueries;
 use swx_core::agent::AgentId;
 use swx_core::config::{ConductorConfig, ProjectFile};
 use swx_core::id::{ProjectId, TaskId};
@@ -41,19 +41,23 @@ use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::mock::{MockProvider, MockResponse};
-use swx_store::db::Store;
 use tokio::sync::{broadcast, mpsc};
 use tonic::{transport::Server, Request, Response, Status};
 use tracing::{info, warn};
 
-mod http;
 mod config_watcher;
+mod http;
+mod task_control;
 
 pub mod pb {
     tonic::include_proto!("swx");
 }
 
 use pb::swarm_x_server::{SwarmX, SwarmXServer};
+use task_control::{
+    can_user_approve_review, can_user_lift_veto, can_user_pause_task, can_user_reject_review,
+    can_user_resume_task, can_user_veto_task,
+};
 
 /// Shared map of per-task project roots. Populated by create_task handlers,
 /// consumed by the Conductor when creating worktrees.
@@ -87,9 +91,9 @@ impl SwarmX for SwxService {
                 .map_err(|e| Status::invalid_argument(format!("invalid project_id: {}", e)))?
         };
 
-        let title = req.title.unwrap_or_else(|| {
-            req.description.chars().take(60).collect::<String>()
-        });
+        let title = req
+            .title
+            .unwrap_or_else(|| req.description.chars().take(60).collect::<String>());
 
         let mut task = Task::new(title, req.description.clone(), project_id);
         let task_id = task.id;
@@ -98,7 +102,10 @@ impl SwarmX for SwxService {
         let project_path = if !req.project_path.is_empty() {
             let path = PathBuf::from(&req.project_path);
             if !path.exists() {
-                return Err(Status::invalid_argument(format!("project_path '{}' does not exist", req.project_path)));
+                return Err(Status::invalid_argument(format!(
+                    "project_path '{}' does not exist",
+                    req.project_path
+                )));
             }
             let canonical = path.canonicalize().unwrap_or(path);
             // Verify it's a git repository
@@ -133,7 +140,9 @@ impl SwarmX for SwxService {
 
         // Write task to store
         {
-            self.store.insert_task(&task).await
+            self.store
+                .insert_task(&task)
+                .await
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
 
@@ -143,9 +152,14 @@ impl SwarmX for SwxService {
             AgentId::Conductor,
             MessageKind::TaskAssign,
             task_id,
-            MessagePayload::TaskAssign { description: req.description, worktree_path: None },
+            MessagePayload::TaskAssign {
+                description: req.description,
+                worktree_path: None,
+            },
         );
-        self.conductor_tx.send(msg).await
+        self.conductor_tx
+            .send(msg)
+            .await
             .map_err(|_| Status::internal("conductor channel closed"))?;
 
         Ok(Response::new(pb::CreateTaskResponse {
@@ -162,7 +176,10 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let task = self.store.get_task(&task_id).await
+        let task = self
+            .store
+            .get_task(&task_id)
+            .await
             .map_err(|_| Status::not_found("task not found"))?;
 
         Ok(Response::new(task_to_proto(&task)))
@@ -176,24 +193,25 @@ impl SwarmX for SwxService {
     ) -> Result<Response<Self::ListTasksStream>, Status> {
         let req = request.into_inner();
 
-        let project = if let Some(ref pid) = req.project_id {
-            if pid.is_empty() {
-                None
+        let project =
+            if let Some(ref pid) = req.project_id {
+                if pid.is_empty() {
+                    None
+                } else {
+                    Some(ProjectId::from_string(pid).map_err(|e| {
+                        Status::invalid_argument(format!("invalid project_id: {}", e))
+                    })?)
+                }
             } else {
-                Some(
-                    ProjectId::from_string(pid)
-                        .map_err(|e| Status::invalid_argument(format!("invalid project_id: {}", e)))?,
-                )
-            }
-        } else {
-            None
-        };
+                None
+            };
 
         let state_filter: Option<String> = req.state_filter.filter(|s| !s.is_empty());
 
         let tasks = {
             self.store
-                .list_tasks(project.as_ref(), state_filter.as_deref()).await
+                .list_tasks(project.as_ref(), state_filter.as_deref())
+                .await
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?
         };
 
@@ -205,7 +223,9 @@ impl SwarmX for SwxService {
                 }
             }
         });
-        Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(
+            rx,
+        )))
     }
 
     type WatchTaskStream = tokio_stream::wrappers::ReceiverStream<Result<pb::TaskEvent, Status>>;
@@ -236,7 +256,9 @@ impl SwarmX for SwxService {
             }
         });
 
-        Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(
+            rx,
+        )))
     }
 
     async fn daemon_status(
@@ -260,20 +282,20 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let mut task = self.store
-            .get_task(&task_id).await
+        let mut task = self
+            .store
+            .get_task(&task_id)
+            .await
             .map_err(|_| Status::not_found("task not found"))?;
 
         let current_state = format!("{:?}", task.state);
         task.transition(TaskState::Cancelled).map_err(|_| {
-            Status::failed_precondition(format!(
-                "cannot cancel task in state {}",
-                current_state
-            ))
+            Status::failed_precondition(format!("cannot cancel task in state {}", current_state))
         })?;
 
         self.store
-            .update_task(&task).await
+            .update_task(&task)
+            .await
             .map_err(|e| Status::internal(format!("store error: {}", e)))?;
 
         Ok(Response::new(task_to_proto(&task)))
@@ -287,15 +309,21 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let results = self.store.get_gate_results_for_task(&task_id).await
+        let results = self
+            .store
+            .get_gate_results_for_task(&task_id)
+            .await
             .map_err(|e| Status::internal(format!("store error: {}", e)))?;
 
-        let gates = results.into_iter().map(|r| pb::GateStatusEntry {
-            gate: r.gate.to_string(),
-            status: r.status.to_string(),
-            output: r.output,
-            checked_at: r.checked_at.to_rfc3339(),
-        }).collect();
+        let gates = results
+            .into_iter()
+            .map(|r| pb::GateStatusEntry {
+                gate: r.gate.to_string(),
+                status: r.status.to_string(),
+                output: r.output,
+                checked_at: r.checked_at.to_rfc3339(),
+            })
+            .collect();
 
         Ok(Response::new(pb::GateStatusResponse {
             task_id: req.task_id,
@@ -326,21 +354,29 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let mut task = {
-            self.store.get_task(&task_id).await
+        let task = {
+            self.store
+                .get_task(&task_id)
+                .await
                 .map_err(|_| Status::not_found("task not found"))?
         };
 
         let current_state = format!("{:?}", task.state);
-        task.transition(TaskState::Blocked { reason: "paused by user".into() })
-            .map_err(|_| Status::failed_precondition(format!(
-                "cannot pause task in state {}", current_state
-            )))?;
-
-        {
-            self.store.update_task(&task).await
-                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        if !can_user_pause_task(&task) {
+            return Err(Status::failed_precondition(format!(
+                "cannot pause task in state {}",
+                current_state
+            )));
         }
+
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::ArbiterCommand,
+            task.id,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Pause),
+        );
+        let _ = self.conductor_tx.send(msg).await;
 
         Ok(Response::new(pb::AckResponse {
             success: true,
@@ -356,26 +392,27 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let mut task = {
-            self.store.get_task(&task_id).await
+        let task = {
+            self.store
+                .get_task(&task_id)
+                .await
                 .map_err(|_| Status::not_found("task not found"))?
         };
 
         let current_state = format!("{:?}", task.state);
-        task.transition(TaskState::Assigned)
-            .map_err(|_| Status::failed_precondition(format!(
-                "cannot resume task in state {}", current_state
-            )))?;
-
-        {
-            self.store.update_task(&task).await
-                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        if !can_user_resume_task(&task) {
+            return Err(Status::failed_precondition(format!(
+                "cannot resume task in state {}",
+                current_state
+            )));
         }
 
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Conductor,
-            MessageKind::TaskAssign, task.id,
-            MessagePayload::TaskAssign { description: task.description.clone(), worktree_path: None },
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::ArbiterCommand,
+            task.id,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Resume),
         );
         let _ = self.conductor_tx.send(msg).await;
 
@@ -396,29 +433,40 @@ impl SwarmX for SwxService {
             .map_err(|e| Status::invalid_argument(format!("invalid agent_id: {}", e)))?;
 
         let mut task = {
-            self.store.get_task(&task_id).await
+            self.store
+                .get_task(&task_id)
+                .await
                 .map_err(|_| Status::not_found("task not found"))?
         };
 
         if !matches!(task.state, TaskState::Assigned) {
             let current_state = format!("{:?}", task.state);
-            task.transition(TaskState::Assigned)
-                .map_err(|_| Status::failed_precondition(format!(
-                    "cannot reassign task in state {}", current_state
-                )))?;
+            task.transition(TaskState::Assigned).map_err(|_| {
+                Status::failed_precondition(format!(
+                    "cannot reassign task in state {}",
+                    current_state
+                ))
+            })?;
         }
         let agent_id_display = agent_id.to_string();
         task.agent = Some(agent_id);
 
         {
-            self.store.update_task(&task).await
+            self.store
+                .update_task(&task)
+                .await
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?;
         }
 
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Conductor,
-            MessageKind::TaskAssign, task.id,
-            MessagePayload::TaskAssign { description: task.description.clone(), worktree_path: None },
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::TaskAssign,
+            task.id,
+            MessagePayload::TaskAssign {
+                description: task.description.clone(),
+                worktree_path: None,
+            },
         );
         let _ = self.conductor_tx.send(msg).await;
 
@@ -437,21 +485,32 @@ impl SwarmX for SwxService {
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
         let reason = req.reason.unwrap_or_else(|| "vetoed by arbiter".into());
 
-        let mut task = {
-            self.store.get_task(&task_id).await
+        let task = {
+            self.store
+                .get_task(&task_id)
+                .await
                 .map_err(|_| Status::not_found("task not found"))?
         };
 
         let current_state = format!("{:?}", task.state);
-        task.transition(TaskState::ArbiterHold { reason: reason.clone() })
-            .map_err(|_| Status::failed_precondition(format!(
-                "cannot veto task in state {}", current_state
-            )))?;
-
-        {
-            self.store.update_task(&task).await
-                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        if !can_user_veto_task(&task) {
+            return Err(Status::failed_precondition(format!(
+                "cannot veto task in state {}",
+                current_state
+            )));
         }
+
+        let msg = Message::new(
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::ArbiterCommand,
+            task.id,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Veto {
+                reason: reason.clone(),
+                revert: false,
+            }),
+        );
+        let _ = self.conductor_tx.send(msg).await;
 
         Ok(Response::new(pb::AckResponse {
             success: true,
@@ -467,26 +526,27 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let mut task = {
-            self.store.get_task(&task_id).await
+        let task = {
+            self.store
+                .get_task(&task_id)
+                .await
                 .map_err(|_| Status::not_found("task not found"))?
         };
 
         let current_state = format!("{:?}", task.state);
-        task.transition(TaskState::InProgress)
-            .map_err(|_| Status::failed_precondition(format!(
-                "cannot lift veto on task in state {}", current_state
-            )))?;
-
-        {
-            self.store.update_task(&task).await
-                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        if !can_user_lift_veto(&task) {
+            return Err(Status::failed_precondition(format!(
+                "cannot lift veto on task in state {}",
+                current_state
+            )));
         }
 
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Conductor,
-            MessageKind::TaskAssign, task.id,
-            MessagePayload::TaskAssign { description: task.description.clone(), worktree_path: None },
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::ArbiterCommand,
+            task.id,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::LiftVeto),
         );
         let _ = self.conductor_tx.send(msg).await;
 
@@ -502,18 +562,31 @@ impl SwarmX for SwxService {
     ) -> Result<Response<pb::ListSkillsResponse>, Status> {
         let req = request.into_inner();
         let skills = match req.agent_id.as_deref().filter(|s| !s.is_empty()) {
-            Some(agent) => self.skill_registry.for_agent(agent).into_iter().cloned().collect::<Vec<_>>(),
-            None => self.skill_registry.all().into_iter().cloned().collect::<Vec<_>>(),
+            Some(agent) => self
+                .skill_registry
+                .for_agent(agent)
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            None => self
+                .skill_registry
+                .all()
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>(),
         };
 
-        let entries = skills.iter().map(|s| pb::SkillEntry {
-            id: s.id.clone(),
-            name: s.name.clone(),
-            description: s.description.clone(),
-            owner: s.owner.clone(),
-            version: s.version,
-            invocation_count: s.invocation_count,
-        }).collect();
+        let entries = skills
+            .iter()
+            .map(|s| pb::SkillEntry {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                description: s.description.clone(),
+                owner: s.owner.clone(),
+                version: s.version,
+                invocation_count: s.invocation_count,
+            })
+            .collect();
 
         Ok(Response::new(pb::ListSkillsResponse { skills: entries }))
     }
@@ -523,10 +596,14 @@ impl SwarmX for SwxService {
         request: Request<pb::GetSkillRequest>,
     ) -> Result<Response<pb::SkillResponse>, Status> {
         let req = request.into_inner();
-        let meta = self.skill_registry.get(&req.skill_id)
+        let meta = self
+            .skill_registry
+            .get(&req.skill_id)
             .ok_or_else(|| Status::not_found(format!("skill '{}' not found", req.skill_id)))?;
 
-        let body = self.skill_registry.load_body(&req.skill_id)
+        let body = self
+            .skill_registry
+            .load_body(&req.skill_id)
             .unwrap_or_else(|_| "(body not available)".into());
 
         Ok(Response::new(pb::SkillResponse {
@@ -544,32 +621,53 @@ impl SwarmX for SwxService {
         request: Request<pb::ListEpisodesRequest>,
     ) -> Result<Response<pb::ListEpisodesResponse>, Status> {
         let req = request.into_inner();
-        let agent_id = req.agent_id.as_deref().filter(|s| !s.is_empty()).unwrap_or("*");
-        let project_id = req.project_id.as_deref().filter(|s| !s.is_empty()).unwrap_or("*");
-        let limit = if req.limit == 0 { 20 } else { req.limit as usize };
+        let agent_id = req
+            .agent_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("*");
+        let project_id = req
+            .project_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("*");
+        let limit = if req.limit == 0 {
+            20
+        } else {
+            req.limit as usize
+        };
 
         let episodic = swx_memory::EpisodicStore::new(self.store.clone())
             .map_err(|e| Status::internal(format!("episodic store error: {}", e)))?;
 
-        let episodes = episodic.recent(agent_id, project_id, limit).await
+        let episodes = episodic
+            .recent(agent_id, project_id, limit)
+            .await
             .map_err(|e| Status::internal(format!("episode query error: {}", e)))?;
 
-        let entries = episodes.iter().map(|ep| {
-            let outcome = match &ep.outcome {
-                swx_memory::Outcome::Pass => "pass".to_string(),
-                swx_memory::Outcome::Fail { reason, stage } => format!("fail:{}:{}", stage, reason),
-            };
-            pb::EpisodeEntry {
-                id: ep.id.clone(),
-                task_id: ep.task_id.clone(),
-                agent_id: ep.agent_id.clone(),
-                outcome,
-                created_at: ep.created_at.to_rfc3339(),
-                generalizable_lesson: ep.generalizable_lesson.clone().unwrap_or_default(),
-            }
-        }).collect();
+        let entries = episodes
+            .iter()
+            .map(|ep| {
+                let outcome = match &ep.outcome {
+                    swx_memory::Outcome::Pass => "pass".to_string(),
+                    swx_memory::Outcome::Fail { reason, stage } => {
+                        format!("fail:{}:{}", stage, reason)
+                    }
+                };
+                pb::EpisodeEntry {
+                    id: ep.id.clone(),
+                    task_id: ep.task_id.clone(),
+                    agent_id: ep.agent_id.clone(),
+                    outcome,
+                    created_at: ep.created_at.to_rfc3339(),
+                    generalizable_lesson: ep.generalizable_lesson.clone().unwrap_or_default(),
+                }
+            })
+            .collect();
 
-        Ok(Response::new(pb::ListEpisodesResponse { episodes: entries }))
+        Ok(Response::new(pb::ListEpisodesResponse {
+            episodes: entries,
+        }))
     }
 
     async fn list_evolutions(
@@ -577,25 +675,33 @@ impl SwarmX for SwxService {
         request: Request<pb::ListEvolutionsRequest>,
     ) -> Result<Response<pb::ListEvolutionsResponse>, Status> {
         let req = request.into_inner();
-        let limit = if req.limit == 0 { 50 } else { req.limit as usize };
+        let limit = if req.limit == 0 {
+            50
+        } else {
+            req.limit as usize
+        };
 
         let rows = match req.status_filter.as_deref().filter(|s| !s.is_empty()) {
             Some(status) => self.store.list_evolutions_by_status(status, limit).await,
             None => self.store.list_all_evolutions(limit).await,
-        }.map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        }
+        .map_err(|e| Status::internal(format!("store error: {}", e)))?;
 
-        let evolutions = rows.iter().map(|r| pb::EvolutionEntry {
-            id: r.id.clone(),
-            kind: r.kind.clone(),
-            target: r.target.clone(),
-            reason: r.reason.clone(),
-            safety_tier: r.safety_tier.clone(),
-            status: r.status.clone(),
-            pre_score: r.pre_score,
-            post_score: r.post_score,
-            created_at: r.created_at.clone(),
-            applied_at: r.applied_at.clone(),
-        }).collect();
+        let evolutions = rows
+            .iter()
+            .map(|r| pb::EvolutionEntry {
+                id: r.id.clone(),
+                kind: r.kind.clone(),
+                target: r.target.clone(),
+                reason: r.reason.clone(),
+                safety_tier: r.safety_tier.clone(),
+                status: r.status.clone(),
+                pre_score: r.pre_score,
+                post_score: r.post_score,
+                created_at: r.created_at.clone(),
+                applied_at: r.applied_at.clone(),
+            })
+            .collect();
 
         Ok(Response::new(pb::ListEvolutionsResponse { evolutions }))
     }
@@ -605,9 +711,14 @@ impl SwarmX for SwxService {
         request: Request<pb::GetEvolutionRequest>,
     ) -> Result<Response<pb::EvolutionResponse>, Status> {
         let req = request.into_inner();
-        let row = self.store.get_evolution(&req.evolution_id).await
+        let row = self
+            .store
+            .get_evolution(&req.evolution_id)
+            .await
             .map_err(|e| Status::internal(format!("store error: {}", e)))?
-            .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+            .ok_or_else(|| {
+                Status::not_found(format!("evolution '{}' not found", req.evolution_id))
+            })?;
 
         Ok(Response::new(pb::EvolutionResponse {
             id: row.id,
@@ -633,30 +744,44 @@ impl SwarmX for SwxService {
 
         // Validate the evolution exists and is in the right status
         {
-            let row = self.store.get_evolution(&req.evolution_id).await
+            let row = self
+                .store
+                .get_evolution(&req.evolution_id)
+                .await
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?
-                .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+                .ok_or_else(|| {
+                    Status::not_found(format!("evolution '{}' not found", req.evolution_id))
+                })?;
 
             if row.status != "proposed" && row.status != "testing" {
                 return Err(Status::failed_precondition(format!(
-                    "cannot approve evolution in status '{}' (must be 'proposed' or 'testing')", row.status
+                    "cannot approve evolution in status '{}' (must be 'proposed' or 'testing')",
+                    row.status
                 )));
             }
         }
 
         // Route through conductor for actual file application
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Conductor,
+            AgentId::Conductor,
+            AgentId::Conductor,
             MessageKind::EvolutionApprove,
             swx_core::id::TaskId::new(),
-            MessagePayload::EvolutionApprove { evolution_id: req.evolution_id.clone() },
+            MessagePayload::EvolutionApprove {
+                evolution_id: req.evolution_id.clone(),
+            },
         );
-        self.conductor_tx.send(msg).await
+        self.conductor_tx
+            .send(msg)
+            .await
             .map_err(|_| Status::internal("conductor channel closed"))?;
 
         Ok(Response::new(pb::AckResponse {
             success: true,
-            message: format!("evolution {} approved (applying via conductor)", req.evolution_id),
+            message: format!(
+                "evolution {} approved (applying via conductor)",
+                req.evolution_id
+            ),
         }))
     }
 
@@ -668,20 +793,27 @@ impl SwarmX for SwxService {
 
         // Validate
         {
-            let row = self.store.get_evolution(&req.evolution_id).await
+            let row = self
+                .store
+                .get_evolution(&req.evolution_id)
+                .await
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?
-                .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+                .ok_or_else(|| {
+                    Status::not_found(format!("evolution '{}' not found", req.evolution_id))
+                })?;
 
             if row.status != "proposed" && row.status != "testing" {
                 return Err(Status::failed_precondition(format!(
-                    "cannot reject evolution in status '{}' (must be 'proposed' or 'testing')", row.status
+                    "cannot reject evolution in status '{}' (must be 'proposed' or 'testing')",
+                    row.status
                 )));
             }
         }
 
         // Route through conductor
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Conductor,
+            AgentId::Conductor,
+            AgentId::Conductor,
             MessageKind::EvolutionReject,
             swx_core::id::TaskId::new(),
             MessagePayload::EvolutionReject {
@@ -689,7 +821,9 @@ impl SwarmX for SwxService {
                 reason: req.reason.clone(),
             },
         );
-        self.conductor_tx.send(msg).await
+        self.conductor_tx
+            .send(msg)
+            .await
             .map_err(|_| Status::internal("conductor channel closed"))?;
 
         Ok(Response::new(pb::AckResponse {
@@ -706,25 +840,36 @@ impl SwarmX for SwxService {
 
         // Validate
         {
-            let row = self.store.get_evolution(&req.evolution_id).await
+            let row = self
+                .store
+                .get_evolution(&req.evolution_id)
+                .await
                 .map_err(|e| Status::internal(format!("store error: {}", e)))?
-                .ok_or_else(|| Status::not_found(format!("evolution '{}' not found", req.evolution_id)))?;
+                .ok_or_else(|| {
+                    Status::not_found(format!("evolution '{}' not found", req.evolution_id))
+                })?;
 
             if row.status != "applied" {
                 return Err(Status::failed_precondition(format!(
-                    "cannot rollback evolution in status '{}' (must be 'applied')", row.status
+                    "cannot rollback evolution in status '{}' (must be 'applied')",
+                    row.status
                 )));
             }
         }
 
         // Route through conductor for actual file rollback
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Conductor,
+            AgentId::Conductor,
+            AgentId::Conductor,
             MessageKind::EvolutionRollback,
             swx_core::id::TaskId::new(),
-            MessagePayload::EvolutionRollback { evolution_id: req.evolution_id.clone() },
+            MessagePayload::EvolutionRollback {
+                evolution_id: req.evolution_id.clone(),
+            },
         );
-        self.conductor_tx.send(msg).await
+        self.conductor_tx
+            .send(msg)
+            .await
             .map_err(|_| Status::internal("conductor channel closed"))?;
 
         Ok(Response::new(pb::AckResponse {
@@ -740,12 +885,20 @@ impl SwarmX for SwxService {
         let req = request.into_inner();
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
-        let limit = if req.limit == 0 { 50 } else { req.limit as usize };
+        let limit = if req.limit == 0 {
+            50
+        } else {
+            req.limit as usize
+        };
 
-        let messages = self.store.get_messages_for_task(&task_id).await
+        let messages = self
+            .store
+            .get_messages_for_task(&task_id)
+            .await
             .map_err(|e| Status::internal(format!("store error: {}", e)))?;
 
-        let entries: Vec<pb::TaskMessageEntry> = messages.iter()
+        let entries: Vec<pb::TaskMessageEntry> = messages
+            .iter()
             .rev() // most recent first
             .take(limit)
             .map(|m| pb::TaskMessageEntry {
@@ -758,7 +911,9 @@ impl SwarmX for SwxService {
             })
             .collect();
 
-        Ok(Response::new(pb::TaskMessagesResponse { messages: entries }))
+        Ok(Response::new(pb::TaskMessagesResponse {
+            messages: entries,
+        }))
     }
 
     async fn approve_task_review(
@@ -769,27 +924,27 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let mut task = {
-            self.store.get_task(&task_id).await
+        let task = {
+            self.store
+                .get_task(&task_id)
+                .await
                 .map_err(|_| Status::not_found("task not found"))?
         };
 
         let current_state = format!("{:?}", task.state);
-        task.transition(TaskState::Approved)
-            .map_err(|_| Status::failed_precondition(format!(
-                "cannot approve task in state {} (must be in_review)", current_state
-            )))?;
-
-        {
-            self.store.update_task(&task).await
-                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        if !can_user_approve_review(&task) {
+            return Err(Status::failed_precondition(format!(
+                "cannot approve task in state {} (must be in_review)",
+                current_state
+            )));
         }
 
-        // Re-dispatch to conductor for merger flow
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Conductor,
-            MessageKind::TaskAssign, task.id,
-            MessagePayload::TaskAssign { description: task.description.clone(), worktree_path: None },
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::ArbiterCommand,
+            task.id,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Approve),
         );
         let _ = self.conductor_tx.send(msg).await;
 
@@ -807,30 +962,29 @@ impl SwarmX for SwxService {
         let task_id = TaskId::from_string(&req.task_id)
             .map_err(|e| Status::invalid_argument(format!("invalid task_id: {}", e)))?;
 
-        let mut task = {
-            self.store.get_task(&task_id).await
+        let task = {
+            self.store
+                .get_task(&task_id)
+                .await
                 .map_err(|_| Status::not_found("task not found"))?
         };
 
         let current_state = format!("{:?}", task.state);
-        task.transition(TaskState::Amending { attempt: 0 })
-            .map_err(|_| Status::failed_precondition(format!(
-                "cannot reject task in state {} (must be in_review)", current_state
-            )))?;
-
-        {
-            self.store.update_task(&task).await
-                .map_err(|e| Status::internal(format!("store error: {}", e)))?;
+        if !can_user_reject_review(&task) {
+            return Err(Status::failed_precondition(format!(
+                "cannot reject task in state {} (must be in_review)",
+                current_state
+            )));
         }
 
-        // Re-dispatch to conductor with feedback
         let msg = Message::new(
-            AgentId::Conductor, AgentId::Conductor,
-            MessageKind::TaskAssign, task.id,
-            MessagePayload::TaskAssign {
-                description: format!("{}\n\n[ARBITER REJECTION]: {}", task.description, req.reason),
-                worktree_path: None,
-            },
+            AgentId::Conductor,
+            AgentId::Conductor,
+            MessageKind::ArbiterCommand,
+            task.id,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Reject {
+                reason: req.reason.clone(),
+            }),
         );
         let _ = self.conductor_tx.send(msg).await;
 
@@ -848,7 +1002,10 @@ impl SwarmX for SwxService {
         let project_path = std::path::PathBuf::from(&req.project_path);
 
         if !project_path.exists() {
-            return Err(Status::not_found(format!("project path '{}' not found", req.project_path)));
+            return Err(Status::not_found(format!(
+                "project path '{}' not found",
+                req.project_path
+            )));
         }
 
         // Index project in background (non-blocking)
@@ -914,7 +1071,7 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env()
                 .add_directive("swxd=info".parse()?)
-                .add_directive("swx_actors=info".parse()?)
+                .add_directive("swx_actors=info".parse()?),
         )
         .init();
 
@@ -952,29 +1109,32 @@ async fn main() -> anyhow::Result<()> {
         if cwd_skills.exists() && !candidates.iter().any(|c| c == &cwd_skills) {
             candidates.push(cwd_skills);
         }
-        candidates.into_iter().next().unwrap_or_else(|| std::path::PathBuf::from(".agents/skills"))
+        candidates
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| std::path::PathBuf::from(".agents/skills"))
     };
     info!(path = %global_skills.display(), "skills search path");
-    let skill_registry = match SkillRegistry::load(
-        &global_skills,
-        Some(std::path::Path::new(".swx/skills")),
-    ) {
-        Ok(reg) => {
-            info!(count = reg.count(), "skills loaded");
-            Arc::new(reg)
-        }
-        Err(e) => {
-            info!(error = %e, "no skills found, using empty registry");
-            let tmp = std::env::temp_dir().join("swx-empty-skills");
-            let _ = std::fs::create_dir_all(&tmp);
-            Arc::new(SkillRegistry::load(&tmp, None).expect("failed to create empty skill registry"))
-        }
-    };
+    let skill_registry =
+        match SkillRegistry::load(&global_skills, Some(std::path::Path::new(".swx/skills"))) {
+            Ok(reg) => {
+                info!(count = reg.count(), "skills loaded");
+                Arc::new(reg)
+            }
+            Err(e) => {
+                info!(error = %e, "no skills found, using empty registry");
+                let tmp = std::env::temp_dir().join("swx-empty-skills");
+                let _ = std::fs::create_dir_all(&tmp);
+                Arc::new(
+                    SkillRegistry::load(&tmp, None).expect("failed to create empty skill registry"),
+                )
+            }
+        };
 
     // Load ConductorConfig, EvolutionConfig, and GitHubConfig from .swx/project.toml (or defaults)
-    let (conductor_config, evolution_config, github_config) = match std::fs::read_to_string(".swx/project.toml") {
-        Ok(contents) => {
-            match toml::from_str::<ProjectFile>(&contents) {
+    let (conductor_config, evolution_config, github_config) =
+        match std::fs::read_to_string(".swx/project.toml") {
+            Ok(contents) => match toml::from_str::<ProjectFile>(&contents) {
                 Ok(pf) => {
                     info!(
                         max_amend = pf.conductor.max_amend_attempts,
@@ -986,26 +1146,32 @@ async fn main() -> anyhow::Result<()> {
                 }
                 Err(e) => {
                     info!(error = %e, "failed to parse project.toml, using defaults");
-                    (ConductorConfig::default(), swx_core::config::EvolutionConfig::default(), swx_core::config::GitHubConfig::default())
+                    (
+                        ConductorConfig::default(),
+                        swx_core::config::EvolutionConfig::default(),
+                        swx_core::config::GitHubConfig::default(),
+                    )
                 }
+            },
+            Err(_) => {
+                info!("no .swx/project.toml found, using default config");
+                (
+                    ConductorConfig::default(),
+                    swx_core::config::EvolutionConfig::default(),
+                    swx_core::config::GitHubConfig::default(),
+                )
             }
-        }
-        Err(_) => {
-            info!("no .swx/project.toml found, using default config");
-            (ConductorConfig::default(), swx_core::config::EvolutionConfig::default(), swx_core::config::GitHubConfig::default())
-        }
-    };
+        };
 
     // Setup LLM gateway
     // Default model depends on provider; can be overridden with SWX_MODEL env var
-    let default_model = std::env::var("SWX_MODEL")
-        .unwrap_or_else(|_| {
-            if std::env::var("OPENROUTER_API_KEY").is_ok() {
-                "openrouter/hunter-alpha".into()
-            } else {
-                "claude-opus-4-6".into()
-            }
-        });
+    let default_model = std::env::var("SWX_MODEL").unwrap_or_else(|_| {
+        if std::env::var("OPENROUTER_API_KEY").is_ok() {
+            "openrouter/hunter-alpha".into()
+        } else {
+            "claude-opus-4-6".into()
+        }
+    });
     // Session token budget: configurable via SWX_SESSION_BUDGET env var or ~/.swx/config.toml.
     // Default 200M allows multiple agents to work on complex multi-task sessions.
     // Per-task budgets (set below) provide fine-grained per-task limits.
@@ -1038,9 +1204,10 @@ async fn main() -> anyhow::Result<()> {
         gateway.add_provider("claude", Arc::new(claude));
         info!(model = %default_model, "using Claude API provider");
     } else {
-        let mock = MockProvider::new(vec![
-            MockResponse::text("I would implement this feature with proper error handling, tests, and documentation."),
-        ]).with_cycling(true);
+        let mock = MockProvider::new(vec![MockResponse::text(
+            "I would implement this feature with proper error handling, tests, and documentation.",
+        )])
+        .with_cycling(true);
         gateway.add_provider("mock", Arc::new(mock));
         info!("using mock LLM provider (set OPENROUTER_API_KEY or ANTHROPIC_API_KEY for real API)");
     }
@@ -1089,9 +1256,13 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
-                if let (Some(cheap), Some(expensive)) = (llm.model_tiers_cheap, llm.model_tiers_expensive) {
+                if let (Some(cheap), Some(expensive)) =
+                    (llm.model_tiers_cheap, llm.model_tiers_expensive)
+                {
                     info!(cheap = %cheap, expensive = %expensive, "2-tier model routing configured");
-                    gateway.set_model_tiers(swx_llm::gateway::ModelTiers { cheap, expensive }).await;
+                    gateway
+                        .set_model_tiers(swx_llm::gateway::ModelTiers { cheap, expensive })
+                        .await;
                 }
             }
         }
@@ -1124,7 +1295,9 @@ async fn main() -> anyhow::Result<()> {
                     #[serde(default)]
                     library: swx_core::config::LibraryConfig,
                 }
-                toml::from_str::<PartialProjectFile>(&s).ok().map(|pf| pf.library)
+                toml::from_str::<PartialProjectFile>(&s)
+                    .ok()
+                    .map(|pf| pf.library)
             })
             .unwrap_or_default();
         conductor.set_library_config(library_config);
@@ -1169,7 +1342,9 @@ async fn main() -> anyhow::Result<()> {
     // Execution agent pool size: spawn multiple instances for high-traffic agent types.
     // The Conductor round-robins across pool instances, preferring idle ones.
     let exec_pool_size: usize = std::env::var("SWX_EXEC_POOL_SIZE")
-        .ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2);
     info!(pool_size = exec_pool_size, "spawning execution agent pools");
 
     // Helper macro to spawn N instances of an execution agent
@@ -1201,29 +1376,47 @@ async fn main() -> anyhow::Result<()> {
     spawn_exec_pool!(I18nAgent, exec_pool_size);
 
     // Assurance: single reviewer + resolver (review is parallel across agent types, not instances)
-    let reviewer = ReviewerAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let reviewer = ReviewerAgent::new(gateway.clone())
+        .with_stream_fanout(stream_fanout.clone())
+        .with_skill_registry(skill_registry.clone());
     let resolver = ResolverAgent::new(gateway.clone());
     conductor.register_agent(mailbox::spawn(Box::new(reviewer), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(resolver), outbox_tx.clone()));
 
     // Planning agents
-    let spec_agent = SpecAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
-    let architect = ArchitectAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
-    let planner = PlannerAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let spec_agent = SpecAgent::new(gateway.clone())
+        .with_stream_fanout(stream_fanout.clone())
+        .with_skill_registry(skill_registry.clone());
+    let architect = ArchitectAgent::new(gateway.clone())
+        .with_stream_fanout(stream_fanout.clone())
+        .with_skill_registry(skill_registry.clone());
+    let planner = PlannerAgent::new(gateway.clone())
+        .with_stream_fanout(stream_fanout.clone())
+        .with_skill_registry(skill_registry.clone());
     conductor.register_agent(mailbox::spawn(Box::new(spec_agent), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(architect), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(planner), outbox_tx.clone()));
 
     // Assurance agents
-    let tester = TesterAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
-    let security = SecurityAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
-    let perf = PerfAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
-    let docs = DocsAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let tester = TesterAgent::new(gateway.clone())
+        .with_stream_fanout(stream_fanout.clone())
+        .with_skill_registry(skill_registry.clone());
+    let security = SecurityAgent::new(gateway.clone())
+        .with_stream_fanout(stream_fanout.clone())
+        .with_skill_registry(skill_registry.clone());
+    let perf = PerfAgent::new(gateway.clone())
+        .with_stream_fanout(stream_fanout.clone())
+        .with_skill_registry(skill_registry.clone());
+    let docs = DocsAgent::new(gateway.clone())
+        .with_stream_fanout(stream_fanout.clone())
+        .with_skill_registry(skill_registry.clone());
     conductor.register_agent(mailbox::spawn(Box::new(tester), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(security), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(perf), outbox_tx.clone()));
     conductor.register_agent(mailbox::spawn(Box::new(docs), outbox_tx.clone()));
-    let qa = QaAgent::new(gateway.clone()).with_stream_fanout(stream_fanout.clone()).with_skill_registry(skill_registry.clone());
+    let qa = QaAgent::new(gateway.clone())
+        .with_stream_fanout(stream_fanout.clone())
+        .with_skill_registry(skill_registry.clone());
     conductor.register_agent(mailbox::spawn(Box::new(qa), outbox_tx.clone()));
 
     // Delivery: Merger
@@ -1232,7 +1425,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Create shared RwLock-wrapped registry for both Conductor and HTTP API
     let shared_skill_registry = Arc::new(std::sync::RwLock::new(
-        Arc::try_unwrap(skill_registry.clone()).unwrap_or_else(|arc| (*arc).clone())
+        Arc::try_unwrap(skill_registry.clone()).unwrap_or_else(|arc| (*arc).clone()),
     ));
 
     // Wire shared skill registry to Conductor (shared with HTTP API for live invocation counts)
@@ -1257,7 +1450,11 @@ async fn main() -> anyhow::Result<()> {
         gateway.clone(),
         shared_store.clone(),
         &global_skills,
-        if project_skills_path.exists() { Some(project_skills_path) } else { None },
+        if project_skills_path.exists() {
+            Some(project_skills_path)
+        } else {
+            None
+        },
         evolution_config.clone(),
     ) {
         Ok(skill_evolver) => {
@@ -1275,19 +1472,23 @@ async fn main() -> anyhow::Result<()> {
         evolution_config.clone(),
     ) {
         Ok(scaffold_evolver) => {
-            conductor.register_agent(mailbox::spawn(Box::new(scaffold_evolver), outbox_tx.clone()));
+            conductor.register_agent(mailbox::spawn(
+                Box::new(scaffold_evolver),
+                outbox_tx.clone(),
+            ));
             info!("ScaffoldEvolver registered");
         }
-        Err(e) => warn!(error = %e, "failed to create ScaffoldEvolver — scaffold evolution disabled"),
+        Err(e) => {
+            warn!(error = %e, "failed to create ScaffoldEvolver — scaffold evolution disabled")
+        }
     }
 
     // Memory subsystem: shared config for MemoryStore instances
-    let memory_db_path = std::path::PathBuf::from(
-        std::env::var("SWX_MEMORY_DB").unwrap_or_else(|_| {
+    let memory_db_path =
+        std::path::PathBuf::from(std::env::var("SWX_MEMORY_DB").unwrap_or_else(|_| {
             let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
             format!("{}/.swx/memory_vectors", home)
-        }),
-    );
+        }));
 
     // Wire MemoryStore into Conductor for context injection (Phase 9)
     {
@@ -1306,13 +1507,21 @@ async fn main() -> anyhow::Result<()> {
             embedder,
             &memory_db_path,
             &global_skills,
-            if project_skills_path.exists() { Some(project_skills_path) } else { None },
-        ).await {
+            if project_skills_path.exists() {
+                Some(project_skills_path)
+            } else {
+                None
+            },
+        )
+        .await
+        {
             Ok(memory_store) => {
                 conductor.set_memory_store(memory_store);
                 info!("MemoryStore wired into Conductor for context injection");
             }
-            Err(e) => warn!(error = %e, "failed to create MemoryStore for Conductor — memory context disabled"),
+            Err(e) => {
+                warn!(error = %e, "failed to create MemoryStore for Conductor — memory context disabled")
+            }
         }
     }
 
@@ -1334,8 +1543,14 @@ async fn main() -> anyhow::Result<()> {
             embedder,
             &memory_db_path,
             &global_skills,
-            if project_skills_path.exists() { Some(project_skills_path) } else { None },
-        ).await {
+            if project_skills_path.exists() {
+                Some(project_skills_path)
+            } else {
+                None
+            },
+        )
+        .await
+        {
             Ok(memory_store) => {
                 let memory_arc = std::sync::Arc::new(memory_store);
                 let consolidator = swx_actors::evolve::ConsolidationAgent::new(
@@ -1352,12 +1567,11 @@ async fn main() -> anyhow::Result<()> {
 
     // LibraryCurator
     {
-        let library_path = std::path::PathBuf::from(
-            std::env::var("SWX_LIBRARY_PATH").unwrap_or_else(|_| {
+        let library_path =
+            std::path::PathBuf::from(std::env::var("SWX_LIBRARY_PATH").unwrap_or_else(|_| {
                 let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
                 format!("{}/.swx/library", home)
-            }),
-        );
+            }));
         let library_config = std::fs::read_to_string(".swx/project.toml")
             .ok()
             .and_then(|s| {
@@ -1366,7 +1580,9 @@ async fn main() -> anyhow::Result<()> {
                     #[serde(default)]
                     library: swx_core::config::LibraryConfig,
                 }
-                toml::from_str::<PartialProjectFile>(&s).ok().map(|pf| pf.library)
+                toml::from_str::<PartialProjectFile>(&s)
+                    .ok()
+                    .map(|pf| pf.library)
             })
             .unwrap_or_default();
         if library_config.enabled {
@@ -1414,7 +1630,10 @@ async fn main() -> anyhow::Result<()> {
         custom_agent_ids.push(agent_id);
     }
     if !custom_agent_ids.is_empty() {
-        info!(count = custom_agent_ids.len(), "custom agents loaded from .swx/agents/");
+        info!(
+            count = custom_agent_ids.len(),
+            "custom agents loaded from .swx/agents/"
+        );
     }
 
     info!("agents registered");
@@ -1466,9 +1685,10 @@ async fn main() -> anyhow::Result<()> {
     let recovery_store = shared_store.clone();
     let recovery_tx = conductor_tx.clone();
     tokio::spawn(async move {
-        let (report, messages) = tokio::task::spawn_blocking(move || {
-            recovery::recover_tasks(&recovery_store)
-        }).await.unwrap();
+        let (report, messages) =
+            tokio::task::spawn_blocking(move || recovery::recover_tasks(&recovery_store))
+                .await
+                .unwrap();
         if report.found > 0 {
             info!(
                 found = report.found,
@@ -1577,10 +1797,8 @@ async fn main() -> anyhow::Result<()> {
         let cleanup_store = shared_store.clone();
         tokio::spawn(async move {
             // Run immediately on startup
-            let removed = swx_git::worktree::cleanup_stale_worktrees(
-                &cleanup_root,
-                &cleanup_store,
-            ).await;
+            let removed =
+                swx_git::worktree::cleanup_stale_worktrees(&cleanup_root, &cleanup_store).await;
             if removed > 0 {
                 info!(removed, "startup worktree cleanup finished");
             }
@@ -1590,10 +1808,8 @@ async fn main() -> anyhow::Result<()> {
             interval.tick().await; // consume the first immediate tick (we already ran above)
             loop {
                 interval.tick().await;
-                let removed = swx_git::worktree::cleanup_stale_worktrees(
-                    &cleanup_root,
-                    &cleanup_store,
-                ).await;
+                let removed =
+                    swx_git::worktree::cleanup_stale_worktrees(&cleanup_root, &cleanup_store).await;
                 if removed > 0 {
                     info!(removed, "periodic worktree cleanup finished");
                 }

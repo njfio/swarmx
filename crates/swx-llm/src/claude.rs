@@ -92,7 +92,11 @@ enum ContentBlock {
     #[serde(rename = "text")]
     Text { text: String },
     #[serde(rename = "tool_use")]
-    ToolUse { id: String, name: String, input: serde_json::Value },
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
 }
 
 #[allow(dead_code)]
@@ -118,7 +122,8 @@ impl LlmProvider for ClaudeProvider {
     ) -> anyhow::Result<ChatStream> {
         // Extract system messages into the top-level system parameter
         let system_blocks: Option<Vec<SystemBlock>> = {
-            let sys_parts: Vec<&str> = messages.iter()
+            let sys_parts: Vec<&str> = messages
+                .iter()
                 .filter(|m| matches!(m.role, Role::System))
                 .map(|m| m.content.as_str())
                 .collect();
@@ -128,12 +133,15 @@ impl LlmProvider for ClaudeProvider {
                 Some(vec![SystemBlock {
                     block_type: "text".into(),
                     text: sys_parts.join("\n\n"),
-                    cache_control: Some(CacheControl { control_type: "ephemeral".into() }),
+                    cache_control: Some(CacheControl {
+                        control_type: "ephemeral".into(),
+                    }),
                 }])
             }
         };
 
-        let claude_messages: Vec<ClaudeMessage> = messages.iter()
+        let claude_messages: Vec<ClaudeMessage> = messages
+            .iter()
             .filter(|m| !matches!(m.role, Role::System))
             .flat_map(|m| {
                 let role: String = match m.role {
@@ -143,14 +151,18 @@ impl LlmProvider for ClaudeProvider {
 
                 // User message with tool_results → tool_result content blocks
                 if !m.tool_results.is_empty() {
-                    let blocks: Vec<serde_json::Value> = m.tool_results.iter().map(|tr| {
-                        serde_json::json!({
-                            "type": "tool_result",
-                            "tool_use_id": tr.tool_use_id,
-                            "content": tr.content,
-                            "is_error": tr.is_error,
+                    let blocks: Vec<serde_json::Value> = m
+                        .tool_results
+                        .iter()
+                        .map(|tr| {
+                            serde_json::json!({
+                                "type": "tool_result",
+                                "tool_use_id": tr.tool_use_id,
+                                "content": tr.content,
+                                "is_error": tr.is_error,
+                            })
                         })
-                    }).collect();
+                        .collect();
                     return vec![ClaudeMessage {
                         role,
                         content: serde_json::Value::Array(blocks),
@@ -182,20 +194,25 @@ impl LlmProvider for ClaudeProvider {
                     role,
                     content: serde_json::Value::String(m.content.clone()),
                 }]
-            }).collect();
+            })
+            .collect();
 
-        let claude_tools: Vec<ClaudeTool> = tools.iter().enumerate().map(|(i, t)| {
-            ClaudeTool {
+        let claude_tools: Vec<ClaudeTool> = tools
+            .iter()
+            .enumerate()
+            .map(|(i, t)| ClaudeTool {
                 name: t.name.clone(),
                 description: t.description.clone(),
                 input_schema: t.input_schema.clone(),
                 cache_control: if i == tools.len() - 1 {
-                    Some(CacheControl { control_type: "ephemeral".into() })
+                    Some(CacheControl {
+                        control_type: "ephemeral".into(),
+                    })
                 } else {
                     None
                 },
-            }
-        }).collect();
+            })
+            .collect();
 
         let request = ClaudeRequest {
             model: config.model.clone(),
@@ -235,7 +252,8 @@ impl LlmProvider for ClaudeProvider {
 
                 let status = resp.status();
                 if status.as_u16() == 429 || status.as_u16() == 529 {
-                    let retry_after = resp.headers()
+                    let retry_after = resp
+                        .headers()
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.parse::<f64>().ok())
@@ -252,7 +270,8 @@ impl LlmProvider for ClaudeProvider {
 
                 Ok(resp)
             }
-        }).await?;
+        })
+        .await?;
 
         // Parse SSE stream from response body
         let stream = async_stream::stream! {
@@ -422,7 +441,9 @@ mod tests {
         let system = vec![SystemBlock {
             block_type: "text".into(),
             text: "You are a backend agent.".into(),
-            cache_control: Some(CacheControl { control_type: "ephemeral".into() }),
+            cache_control: Some(CacheControl {
+                control_type: "ephemeral".into(),
+            }),
         }];
         let json = serde_json::to_value(&system).unwrap();
         let arr = json.as_array().unwrap();
@@ -446,7 +467,9 @@ mod tests {
                 name: "write_file".into(),
                 description: "Write a file".into(),
                 input_schema: serde_json::json!({}),
-                cache_control: Some(CacheControl { control_type: "ephemeral".into() }),
+                cache_control: Some(CacheControl {
+                    control_type: "ephemeral".into(),
+                }),
             },
         ];
         let json = serde_json::to_value(&tools).unwrap();
@@ -495,7 +518,8 @@ mod tests {
             tool_results: vec![],
         };
         let messages = vec![msg];
-        let claude_messages: Vec<ClaudeMessage> = messages.iter()
+        let claude_messages: Vec<ClaudeMessage> = messages
+            .iter()
             .filter(|m| !matches!(m.role, Role::System))
             .flat_map(|m| {
                 let role: String = match m.role {
@@ -524,7 +548,8 @@ mod tests {
                     role,
                     content: serde_json::Value::String(m.content.clone()),
                 }]
-            }).collect();
+            })
+            .collect();
 
         assert_eq!(claude_messages.len(), 1);
         let cm = &claude_messages[0];
@@ -553,7 +578,8 @@ mod tests {
             }],
         };
         let messages = vec![msg];
-        let claude_messages: Vec<ClaudeMessage> = messages.iter()
+        let claude_messages: Vec<ClaudeMessage> = messages
+            .iter()
             .filter(|m| !matches!(m.role, Role::System))
             .flat_map(|m| {
                 let role: String = match m.role {
@@ -561,14 +587,18 @@ mod tests {
                     Role::Assistant => "assistant".into(),
                 };
                 if !m.tool_results.is_empty() {
-                    let blocks: Vec<serde_json::Value> = m.tool_results.iter().map(|tr| {
-                        serde_json::json!({
-                            "type": "tool_result",
-                            "tool_use_id": tr.tool_use_id,
-                            "content": tr.content,
-                            "is_error": tr.is_error,
+                    let blocks: Vec<serde_json::Value> = m
+                        .tool_results
+                        .iter()
+                        .map(|tr| {
+                            serde_json::json!({
+                                "type": "tool_result",
+                                "tool_use_id": tr.tool_use_id,
+                                "content": tr.content,
+                                "is_error": tr.is_error,
+                            })
                         })
-                    }).collect();
+                        .collect();
                     return vec![ClaudeMessage {
                         role,
                         content: serde_json::Value::Array(blocks),
@@ -578,7 +608,8 @@ mod tests {
                     role,
                     content: serde_json::Value::String(m.content.clone()),
                 }]
-            }).collect();
+            })
+            .collect();
 
         assert_eq!(claude_messages.len(), 1);
         let cm = &claude_messages[0];

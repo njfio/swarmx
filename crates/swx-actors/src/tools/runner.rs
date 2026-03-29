@@ -13,7 +13,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::streaming::{StreamEvent, StreamFanOut};
 
-use super::{AgentRunResult, ToolRegistry, compress_tool_result};
+use super::{compress_tool_result, AgentRunResult, ToolRegistry};
 
 /// Maximum recent tool calls to track for loop detection.
 const LOOP_HISTORY_SIZE: usize = 10;
@@ -157,12 +157,7 @@ impl FileCache {
         let abs = self.resolve(rel_path);
         let (mtime, size) = abs
             .and_then(|p| std::fs::metadata(p).ok())
-            .map(|m| {
-                (
-                    m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                    m.len(),
-                )
-            })
+            .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()))
             .unwrap_or((SystemTime::UNIX_EPOCH, 0));
         let line_count = content.lines().count();
 
@@ -304,7 +299,7 @@ fn estimate_message_tokens(msg: &ChatMessage) -> usize {
     for tr in &msg.tool_results {
         chars += tr.content.len();
     }
-    (chars + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN
+    chars.div_ceil(CHARS_PER_TOKEN)
 }
 
 /// Identify tool-call groups: each assistant message containing tool_calls is paired
@@ -393,22 +388,23 @@ fn validate_tool_call_integrity(messages: &[ChatMessage]) -> bool {
                 return false; // tool_result at the very start — orphaned
             }
             let prev = &messages[i - 1];
-            if prev.role != Role::Assistant || prev.tool_calls.is_empty() {
+            if prev.role != Role::Assistant {
+                return false; // orphaned tool_result
+            }
+            if prev.tool_calls.is_empty() {
                 return false; // orphaned tool_result
             }
         }
         // Check: assistant message with tool_calls must be followed by user with tool_results
         // (unless it's the very last message, which can happen mid-conversation)
-        if msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
-            if i + 1 < messages.len() {
-                let next = &messages[i + 1];
-                // The next message should carry tool_results (or be a User correction
-                // like the loop-detection prompt, which has empty tool_results).  We
-                // only flag it as invalid if the next message is *not* a User message
-                // at all — a bare assistant→assistant sequence is always wrong.
-                if next.role == Role::Assistant {
-                    return false;
-                }
+        if msg.role == Role::Assistant && !msg.tool_calls.is_empty() && i + 1 < messages.len() {
+            let next = &messages[i + 1];
+            // The next message should carry tool_results (or be a User correction
+            // like the loop-detection prompt, which has empty tool_results).  We
+            // only flag it as invalid if the next message is *not* a User message
+            // at all — a bare assistant→assistant sequence is always wrong.
+            if next.role == Role::Assistant {
+                return false;
             }
         }
     }
@@ -433,9 +429,15 @@ fn trim_context(messages: &mut Vec<ChatMessage>, max_tokens: usize) {
     }
 
     // Calculate tokens used by preserved messages (first 2 + last MIN_PRESERVED_MESSAGES)
-    let preserved_start = messages[..2].iter().map(estimate_message_tokens).sum::<usize>();
+    let preserved_start = messages[..2]
+        .iter()
+        .map(estimate_message_tokens)
+        .sum::<usize>();
     let tail_start = messages.len().saturating_sub(MIN_PRESERVED_MESSAGES);
-    let preserved_end: usize = messages[tail_start..].iter().map(estimate_message_tokens).sum();
+    let preserved_end: usize = messages[tail_start..]
+        .iter()
+        .map(estimate_message_tokens)
+        .sum();
     let preserved_tokens = preserved_start + preserved_end;
 
     if preserved_tokens >= max_tokens {
@@ -565,32 +567,51 @@ fn trim_context(messages: &mut Vec<ChatMessage>, max_tokens: usize) {
 
 /// Prepare middle messages for summarization, truncating tool results.
 fn prepare_for_summarization(messages: &[ChatMessage]) -> String {
-    messages.iter().map(|m| {
-        let mut parts = Vec::new();
-        if !m.content.is_empty() {
-            parts.push(format!("[{}]: {}", match m.role {
-                Role::System => "system",
-                Role::User => "user",
-                Role::Assistant => "assistant",
-            }, m.content));
-        }
-        for tc in &m.tool_calls {
-            let input_str = tc.input.to_string();
-            let input_preview: String = input_str.chars().take(100).collect();
-            let suffix = if input_str.len() > input_preview.len() { "..." } else { "" };
-            parts.push(format!("[tool_call]: {}({}{})", tc.name, input_preview, suffix));
-        }
-        for tr in &m.tool_results {
-            let truncated: String = if tr.content.len() > SUMMARIZER_TOOL_RESULT_MAX {
-                let safe: String = tr.content.chars().take(SUMMARIZER_TOOL_RESULT_MAX).collect();
-                format!("{}...", safe)
-            } else {
-                tr.content.clone()
-            };
-            parts.push(format!("[tool_result]: {}", truncated));
-        }
-        parts.join("\n")
-    }).collect::<Vec<_>>().join("\n---\n")
+    messages
+        .iter()
+        .map(|m| {
+            let mut parts = Vec::new();
+            if !m.content.is_empty() {
+                parts.push(format!(
+                    "[{}]: {}",
+                    match m.role {
+                        Role::System => "system",
+                        Role::User => "user",
+                        Role::Assistant => "assistant",
+                    },
+                    m.content
+                ));
+            }
+            for tc in &m.tool_calls {
+                let input_str = tc.input.to_string();
+                let input_preview: String = input_str.chars().take(100).collect();
+                let suffix = if input_str.len() > input_preview.len() {
+                    "..."
+                } else {
+                    ""
+                };
+                parts.push(format!(
+                    "[tool_call]: {}({}{})",
+                    tc.name, input_preview, suffix
+                ));
+            }
+            for tr in &m.tool_results {
+                let truncated: String = if tr.content.len() > SUMMARIZER_TOOL_RESULT_MAX {
+                    let safe: String = tr
+                        .content
+                        .chars()
+                        .take(SUMMARIZER_TOOL_RESULT_MAX)
+                        .collect();
+                    format!("{}...", safe)
+                } else {
+                    tr.content.clone()
+                };
+                parts.push(format!("[tool_result]: {}", truncated));
+            }
+            parts.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n---\n")
 }
 
 /// Inject a summary into the message list, maintaining user/assistant alternation.
@@ -631,7 +652,7 @@ fn compress_stale_tool_results(messages: &mut [ChatMessage]) {
                 let lines: Vec<&str> = tr.content.lines().collect();
                 if lines.len() > 20 {
                     let head: Vec<&str> = lines[..10].to_vec();
-                    let tail: Vec<&str> = lines[lines.len()-5..].to_vec();
+                    let tail: Vec<&str> = lines[lines.len() - 5..].to_vec();
                     tr.content = format!(
                         "{}\n\n[... {} lines omitted from older tool result ...]\n\n{}",
                         head.join("\n"),
@@ -665,16 +686,23 @@ fn dedup_file_reads(messages: &mut [ChatMessage]) {
     // Pass 2: collect (message_index, tool_result_index, path) for older duplicates
     let mut replacements: Vec<(usize, usize, String)> = Vec::new();
     for i in 0..messages.len() {
-        let paths: Vec<(usize, String)> = messages[i].tool_calls.iter().enumerate()
+        let paths: Vec<(usize, String)> = messages[i]
+            .tool_calls
+            .iter()
+            .enumerate()
             .filter(|(_, tc)| tc.name == "read_file")
             .filter_map(|(j, tc)| {
-                tc.input.get("path").and_then(|p| p.as_str()).map(|p| (j, p.to_string()))
+                tc.input
+                    .get("path")
+                    .and_then(|p| p.as_str())
+                    .map(|p| (j, p.to_string()))
             })
             .collect();
 
         for (j, path) in paths {
             if let Some(&latest_idx) = latest_read.get(&path) {
-                if latest_idx != i && i + 1 < messages.len()
+                if latest_idx != i
+                    && i + 1 < messages.len()
                     && j < messages[i + 1].tool_results.len()
                     && messages[i + 1].tool_results[j].content.len() > 200
                 {
@@ -686,9 +714,8 @@ fn dedup_file_reads(messages: &mut [ChatMessage]) {
 
     // Pass 3: apply replacements
     for (msg_idx, tr_idx, path) in replacements {
-        messages[msg_idx].tool_results[tr_idx].content = format!(
-            "[file {} was re-read later — see more recent result]", path
-        );
+        messages[msg_idx].tool_results[tr_idx].content =
+            format!("[file {} was re-read later — see more recent result]", path);
     }
 }
 
@@ -801,7 +828,10 @@ impl AgentRunner {
                             } else {
                                 last_text.clone()
                             },
-                            files_written: artifacts.iter().map(|a: &Artifact| a.path.display().to_string()).collect(),
+                            files_written: artifacts
+                                .iter()
+                                .map(|a: &Artifact| a.path.display().to_string())
+                                .collect(),
                             timestamp: chrono::Utc::now().to_rfc3339(),
                         };
                         save_checkpoint(&checkpoint);
@@ -814,11 +844,15 @@ impl AgentRunner {
                         // Return with a summary indicating budget exhaustion so the
                         // conductor can transition to BudgetExhausted instead of ArbiterHold.
                         let summary = if last_text.is_empty() {
-                            format!("Agent stopped: task token budget exhausted ({}/{})", used, budget)
+                            format!(
+                                "Agent stopped: task token budget exhausted ({}/{})",
+                                used, budget
+                            )
                         } else {
                             last_text.clone()
                         };
-                        let skills_invoked: Vec<String> = skills_tracker.lock()
+                        let skills_invoked: Vec<String> = skills_tracker
+                            .lock()
                             .map(|mut t| std::mem::take(&mut *t))
                             .unwrap_or_default();
                         return AgentRunResult {
@@ -843,7 +877,9 @@ impl AgentRunner {
                             format!(
                                 "WARNING: You have used {}% of your token budget ({}/{}). \
                                 Prioritize completing the most critical remaining work.",
-                                (budget_ratio * 100.0) as u32, used, budget,
+                                (budget_ratio * 100.0) as u32,
+                                used,
+                                budget,
                             ),
                         ));
                     }
@@ -854,7 +890,8 @@ impl AgentRunner {
             if iterations > 1 {
                 if messages.len() > self.summarization_threshold {
                     // Skip if already summarized
-                    let already_summarized = messages.get(3)
+                    let already_summarized = messages
+                        .get(3)
                         .map(|m| m.content.contains("[CONVERSATION SUMMARY"))
                         .unwrap_or(false);
                     if !already_summarized {
@@ -867,12 +904,16 @@ impl AgentRunner {
                                     "You are a conversation summarizer. Given a sequence of agent messages, produce a structured summary in UNDER 200 WORDS. Include: files modified, approach taken, key decisions, current status. Do not exceed 200 words."),
                                 ChatMessage::new(Role::User, input_text),
                             ];
-                            match self.gateway.chat(
-                                &swx_core::agent::AgentId::Summarizer,
-                                task_id,
-                                &summarizer_msgs,
-                                &[], // no tools
-                            ).await {
+                            match self
+                                .gateway
+                                .chat(
+                                    &swx_core::agent::AgentId::Summarizer,
+                                    task_id,
+                                    &summarizer_msgs,
+                                    &[], // no tools
+                                )
+                                .await
+                            {
                                 Ok(mut stream) => {
                                     let mut summary_text = String::new();
                                     while let Some(event) = stream.next().await {
@@ -908,7 +949,11 @@ impl AgentRunner {
             let mut turn_tool_calls: Vec<ToolCall> = Vec::new();
             let mut stop_reason = StopReason::EndTurn;
 
-            match self.gateway.chat(agent_id, task_id, &messages, &tool_defs).await {
+            match self
+                .gateway
+                .chat(agent_id, task_id, &messages, &tool_defs)
+                .await
+            {
                 Ok(stream) => {
                     tokio::pin!(stream);
                     while let Some(event) = stream.next().await {
@@ -944,7 +989,15 @@ impl AgentRunner {
                                 total_output += output_tokens;
                                 let agent_name = agent_id.to_string();
                                 let agent_name = agent_name.trim_start_matches('@');
-                                self.gateway.record_usage_for_agent(task_id, agent_name, &model_name, input_tokens, output_tokens).await;
+                                self.gateway
+                                    .record_usage_for_agent(
+                                        task_id,
+                                        agent_name,
+                                        &model_name,
+                                        input_tokens,
+                                        output_tokens,
+                                    )
+                                    .await;
                                 if let Some(ref fanout) = self.stream_fanout {
                                     fanout.send(StreamEvent::TurnComplete {
                                         agent_id: agent_id.to_string(),
@@ -983,7 +1036,10 @@ impl AgentRunner {
                         // If we accumulated text from prior iterations, return that
                         // instead of overwriting with the error message
                         if !last_text.is_empty() {
-                            warn!(iterations, "returning partial results from {} prior iterations", iterations);
+                            warn!(
+                                iterations,
+                                "returning partial results from {} prior iterations", iterations
+                            );
                             last_text.clone()
                         } else {
                             format!("LLM error: {}", e)
@@ -996,7 +1052,8 @@ impl AgentRunner {
                             error: err_str,
                         });
                     }
-                    let skills_invoked: Vec<String> = skills_tracker.lock()
+                    let skills_invoked: Vec<String> = skills_tracker
+                        .lock()
                         .map(|mut t| std::mem::take(&mut *t))
                         .unwrap_or_default();
                     return AgentRunResult {
@@ -1078,10 +1135,19 @@ impl AgentRunner {
                 for tc in &turn_tool_calls {
                     info!(tool = %tc.name, id = %tc.id, "executing tool call");
                     tools_used_set.insert(tc.name.clone());
+                    let path_str = tc.input["path"].as_str();
+                    let write_existed_before = if tc.name == "write_file" {
+                        self.sandbox_root
+                            .as_ref()
+                            .zip(path_str)
+                            .is_some_and(|(root, path)| root.join(path).exists())
+                    } else {
+                        false
+                    };
 
                     // --- File cache: intercept read_file calls ---
                     let result = if tc.name == "read_file" {
-                        let path_str = tc.input["path"].as_str().unwrap_or("");
+                        let path_str = path_str.unwrap_or("");
                         let has_offset = tc.input.get("offset").and_then(|v| v.as_i64()).is_some();
                         let has_limit = tc.input.get("limit").and_then(|v| v.as_i64()).is_some();
                         // Only use cache for full-file reads (no offset/limit)
@@ -1100,7 +1166,8 @@ impl AgentRunner {
                         } else {
                             // Cache miss — execute normally, then store
                             let result = tools.execute(&tc.name, &tc.id, tc.input.clone()).await;
-                            if !result.is_error && !has_offset && !has_limit && !path_str.is_empty() {
+                            if !result.is_error && !has_offset && !has_limit && !path_str.is_empty()
+                            {
                                 self.file_cache.store(path_str, &result.content, iterations);
                             }
                             result
@@ -1119,14 +1186,12 @@ impl AgentRunner {
                         });
                     }
                     // Track artifacts for write/edit tools
-                    if !result.is_error
-                        && (tc.name == "write_file" || tc.name == "edit_file")
-                    {
-                        if let Some(path_str) = tc.input["path"].as_str() {
+                    if !result.is_error && (tc.name == "write_file" || tc.name == "edit_file") {
+                        if let Some(path_str) = path_str {
                             // Invalidate cache for written/edited files
                             self.file_cache.invalidate(path_str);
 
-                            let action = if tc.name == "write_file" {
+                            let action = if tc.name == "write_file" && !write_existed_before {
                                 ArtifactAction::Created
                             } else {
                                 ArtifactAction::Modified
@@ -1159,7 +1224,8 @@ impl AgentRunner {
                 // Termination tool: if complete_review or submit_deliverable was called
                 // and succeeded, capture its output as the final summary and stop the loop.
                 // This follows the AutoGen FunctionCallTermination pattern.
-                let termination_result = turn_tool_calls.iter()
+                let termination_result = turn_tool_calls
+                    .iter()
                     .zip(tool_results.iter())
                     .find(|(tc, tr)| {
                         (tc.name == super::complete_review::COMPLETE_REVIEW_TOOL_NAME
@@ -1169,9 +1235,9 @@ impl AgentRunner {
                     .map(|(_, tr)| tr.content.clone());
 
                 // Check for write/edit tools before turn_tool_calls is moved
-                let had_writes = turn_tool_calls.iter().any(|tc| {
-                    tc.name == "write_file" || tc.name == "edit_file"
-                });
+                let had_writes = turn_tool_calls
+                    .iter()
+                    .any(|tc| tc.name == "write_file" || tc.name == "edit_file");
 
                 // Append assistant message with tool calls
                 messages.push(ChatMessage {
@@ -1208,7 +1274,9 @@ impl AgentRunner {
                 // run a quick build check and inject errors before the next LLM call.
                 if had_writes {
                     if let Some(ref root) = self.sandbox_root {
-                        if let Some(error_output) = swx_sandbox::verification::run_quick_check(root).await {
+                        if let Some(error_output) =
+                            swx_sandbox::verification::run_quick_check(root).await
+                        {
                             // Inject build error as system message so agent sees it
                             messages.push(ChatMessage::new(
                                 Role::User,
@@ -1318,7 +1386,9 @@ impl AgentRunner {
             || last_text.contains("## Sub-Tasks");
         let has_artifacts = !artifacts.is_empty();
         let looks_like_output = has_deliverable_headers || has_artifacts;
-        if !looks_like_output && iterations > 2 {
+        let has_terminal_summary =
+            last_text.starts_with("Agent stopped:") || last_text.starts_with("LLM error:");
+        if !has_terminal_summary && !looks_like_output && iterations > 2 {
             info!("agent ended without structured output — forcing final text-only turn");
             messages.push(ChatMessage::new(
                 Role::User,
@@ -1354,7 +1424,8 @@ impl AgentRunner {
             });
         }
 
-        let skills_invoked: Vec<String> = skills_tracker.lock()
+        let skills_invoked: Vec<String> = skills_tracker
+            .lock()
             .map(|mut t| std::mem::take(&mut *t))
             .unwrap_or_default();
         AgentRunResult {
@@ -1444,7 +1515,11 @@ mod tests {
         assert!(result.summary.contains("created"));
         assert_eq!(result.iterations, 2);
         assert_eq!(result.artifacts.len(), 1);
-        assert!(result.artifacts[0].path.to_str().unwrap().contains("src/main.rs"));
+        assert!(result.artifacts[0]
+            .path
+            .to_str()
+            .unwrap()
+            .contains("src/main.rs"));
         // Verify file actually exists
         assert!(dir.path().join("src/main.rs").exists());
     }
@@ -1494,15 +1569,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_file_overwrite_is_tracked_as_modified() {
+        let dir = tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("main.rs"), "fn main() { old(); }\n").unwrap();
+
+        let sandbox = Arc::new(Sandbox::new(dir.path().to_path_buf()));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(WriteFileTool::new(sandbox)));
+
+        let gateway = mock_gateway(vec![
+            MockResponse::text("I'll update the file.").with_tool_call(
+                "write_file",
+                serde_json::json!({
+                    "path": "src/main.rs",
+                    "content": "fn main() { new_code(); }\n"
+                }),
+            ),
+            MockResponse::text("Updated."),
+        ]);
+        let mut runner = AgentRunner::new(gateway).with_sandbox_root(dir.path().to_path_buf());
+
+        let result = runner
+            .run(
+                &AgentId::Backend,
+                "task-1",
+                "You are a backend agent.",
+                "Update src/main.rs",
+                &registry,
+                Arc::new(std::sync::Mutex::new(Vec::new())),
+            )
+            .await;
+
+        assert_eq!(result.artifacts.len(), 1);
+        assert_eq!(result.artifacts[0].action, ArtifactAction::Modified);
+    }
+
+    #[tokio::test]
     async fn max_iterations_safety() {
         // Mock that always returns tool calls (infinite loop without safety)
         // Enable cycling so we never run out of responses
         let mut gw = LlmGateway::new("mock".into(), None);
         let mock = Arc::new(
-            MockProvider::new(vec![MockResponse::text("calling tool...").with_tool_call(
-                "echo",
-                serde_json::json!({"text": "loop"}),
-            )])
+            MockProvider::new(vec![MockResponse::text("calling tool...")
+                .with_tool_call("echo", serde_json::json!({"text": "loop"}))])
             .with_cycling(true),
         );
         gw.add_provider("mock", mock);
@@ -1609,10 +1720,8 @@ mod tests {
         // Mock that always returns the same tool call (cycling)
         let mut gw = LlmGateway::new("mock".into(), None);
         let mock = Arc::new(
-            MockProvider::new(vec![MockResponse::text("calling tool...").with_tool_call(
-                "echo",
-                serde_json::json!({"text": "same"}),
-            )])
+            MockProvider::new(vec![MockResponse::text("calling tool...")
+                .with_tool_call("echo", serde_json::json!({"text": "same"}))])
             .with_cycling(true),
         );
         gw.add_provider("mock", mock);
@@ -1716,14 +1825,19 @@ mod tests {
         trim_context(&mut messages, 50);
 
         // Should have trimmed some middle messages
-        assert!(messages.len() < original_len, "should have trimmed messages");
+        assert!(
+            messages.len() < original_len,
+            "should have trimmed messages"
+        );
         // Should still have system prompt and initial user message
         assert_eq!(messages[0].role, Role::System);
         assert!(messages[0].content.contains("system prompt"));
         assert_eq!(messages[1].role, Role::User);
         assert!(messages[1].content.contains("initial task"));
         // Should have a trim notice
-        assert!(messages.iter().any(|m| m.content.contains("Context trimmed")));
+        assert!(messages
+            .iter()
+            .any(|m| m.content.contains("Context trimmed")));
     }
 
     #[test]
@@ -1815,7 +1929,8 @@ mod tests {
             messages.push(ChatMessage::new(Role::User, format!("followup {}", i)));
         }
         // Should detect existing summary marker and skip
-        let already_summarized = messages.get(3)
+        let already_summarized = messages
+            .get(3)
             .map(|m| m.content.contains("[CONVERSATION SUMMARY"))
             .unwrap_or(false);
         assert!(already_summarized, "should detect existing summary marker");
@@ -1832,13 +1947,17 @@ mod tests {
             messages.push(ChatMessage::new(Role::User, format!("f{}", i)));
         }
         let original_tail: Vec<String> = messages[messages.len() - PRESERVED_TAIL_MESSAGES..]
-            .iter().map(|m| m.content.clone()).collect();
+            .iter()
+            .map(|m| m.content.clone())
+            .collect();
 
         inject_summary(&mut messages, "summary");
 
         // Last PRESERVED_TAIL_MESSAGES messages should be the same
         let new_tail: Vec<String> = messages[messages.len() - PRESERVED_TAIL_MESSAGES..]
-            .iter().map(|m| m.content.clone()).collect();
+            .iter()
+            .map(|m| m.content.clone())
+            .collect();
         assert_eq!(original_tail, new_tail);
     }
 
@@ -1853,14 +1972,22 @@ mod tests {
             ChatMessage {
                 role: Role::Assistant,
                 content: "calling tool".into(),
-                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_calls: vec![ToolCall {
+                    id: "tc1".into(),
+                    name: "read_file".into(),
+                    input: serde_json::json!({}),
+                }],
                 tool_results: vec![],
             },
             ChatMessage {
                 role: Role::User,
                 content: String::new(),
                 tool_calls: vec![],
-                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "file contents".into(), is_error: false }],
+                tool_results: vec![ToolResult {
+                    tool_use_id: "tc1".into(),
+                    content: "file contents".into(),
+                    is_error: false,
+                }],
             },
             // plain assistant message at index 4
             ChatMessage::new(Role::Assistant, "done"),
@@ -1878,14 +2005,22 @@ mod tests {
             ChatMessage {
                 role: Role::Assistant,
                 content: "calling".into(),
-                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_calls: vec![ToolCall {
+                    id: "tc1".into(),
+                    name: "read_file".into(),
+                    input: serde_json::json!({}),
+                }],
                 tool_results: vec![],
             },
             ChatMessage {
                 role: Role::User,
                 content: String::new(),
                 tool_calls: vec![],
-                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "ok".into(), is_error: false }],
+                tool_results: vec![ToolResult {
+                    tool_use_id: "tc1".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                }],
             },
             ChatMessage::new(Role::Assistant, "done"),
         ];
@@ -1903,7 +2038,11 @@ mod tests {
                 role: Role::User,
                 content: String::new(),
                 tool_calls: vec![],
-                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "orphaned".into(), is_error: false }],
+                tool_results: vec![ToolResult {
+                    tool_use_id: "tc1".into(),
+                    content: "orphaned".into(),
+                    is_error: false,
+                }],
             },
             ChatMessage::new(Role::Assistant, "done"),
         ];
@@ -1915,7 +2054,10 @@ mod tests {
         // Build a conversation with tool-call pairs in the middle that gets trimmed.
         // Verify that after trimming, no orphaned tool_results exist.
         let mut messages = vec![
-            ChatMessage::new(Role::System, "system prompt that is somewhat long to take space"),
+            ChatMessage::new(
+                Role::System,
+                "system prompt that is somewhat long to take space",
+            ),
             ChatMessage::new(Role::User, "initial task description with some detail"),
         ];
         // Add 10 tool-call pairs (20 messages total in the middle)
@@ -1943,8 +2085,14 @@ mod tests {
         }
         // Add a few plain tail messages
         for i in 0..4 {
-            messages.push(ChatMessage::new(Role::Assistant, format!("tail response {}", i)));
-            messages.push(ChatMessage::new(Role::User, format!("tail follow-up {}", i)));
+            messages.push(ChatMessage::new(
+                Role::Assistant,
+                format!("tail response {}", i),
+            ));
+            messages.push(ChatMessage::new(
+                Role::User,
+                format!("tail follow-up {}", i),
+            ));
         }
 
         let original_len = messages.len();
@@ -1955,9 +2103,19 @@ mod tests {
         assert!(
             validate_tool_call_integrity(&messages),
             "tool-call integrity violated after trim: {:#?}",
-            messages.iter().enumerate().map(|(i, m)| {
-                format!("[{}] role={:?} tool_calls={} tool_results={}", i, m.role, m.tool_calls.len(), m.tool_results.len())
-            }).collect::<Vec<_>>()
+            messages
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    format!(
+                        "[{}] role={:?} tool_calls={} tool_results={}",
+                        i,
+                        m.role,
+                        m.tool_calls.len(),
+                        m.tool_results.len()
+                    )
+                })
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2003,9 +2161,19 @@ mod tests {
         assert!(
             validate_tool_call_integrity(&messages),
             "tool-call integrity violated after heavy trim: {:#?}",
-            messages.iter().enumerate().map(|(i, m)| {
-                format!("[{}] role={:?} tool_calls={} tool_results={}", i, m.role, m.tool_calls.len(), m.tool_results.len())
-            }).collect::<Vec<_>>()
+            messages
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    format!(
+                        "[{}] role={:?} tool_calls={} tool_results={}",
+                        i,
+                        m.role,
+                        m.tool_calls.len(),
+                        m.tool_results.len()
+                    )
+                })
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2018,14 +2186,22 @@ mod tests {
             ChatMessage {
                 role: Role::Assistant,
                 content: "call".into(),
-                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_calls: vec![ToolCall {
+                    id: "tc1".into(),
+                    name: "read_file".into(),
+                    input: serde_json::json!({}),
+                }],
                 tool_results: vec![],
             },
             ChatMessage {
                 role: Role::User,
                 content: String::new(),
                 tool_calls: vec![],
-                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "ok".into(), is_error: false }],
+                tool_results: vec![ToolResult {
+                    tool_use_id: "tc1".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                }],
             },
             ChatMessage::new(Role::Assistant, "plain"),
         ];
@@ -2044,14 +2220,22 @@ mod tests {
             ChatMessage {
                 role: Role::Assistant,
                 content: "call".into(),
-                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_calls: vec![ToolCall {
+                    id: "tc1".into(),
+                    name: "read_file".into(),
+                    input: serde_json::json!({}),
+                }],
                 tool_results: vec![],
             },
             ChatMessage {
                 role: Role::User,
                 content: String::new(),
                 tool_calls: vec![],
-                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "ok".into(), is_error: false }],
+                tool_results: vec![ToolResult {
+                    tool_use_id: "tc1".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                }],
             },
         ];
         // Keep both halves
@@ -2068,20 +2252,31 @@ mod tests {
             ChatMessage {
                 role: Role::Assistant,
                 content: "call".into(),
-                tool_calls: vec![ToolCall { id: "tc1".into(), name: "read_file".into(), input: serde_json::json!({}) }],
+                tool_calls: vec![ToolCall {
+                    id: "tc1".into(),
+                    name: "read_file".into(),
+                    input: serde_json::json!({}),
+                }],
                 tool_results: vec![],
             },
             ChatMessage {
                 role: Role::User,
                 content: String::new(),
                 tool_calls: vec![],
-                tool_results: vec![ToolResult { tool_use_id: "tc1".into(), content: "ok".into(), is_error: false }],
+                tool_results: vec![ToolResult {
+                    tool_use_id: "tc1".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                }],
             },
             ChatMessage::new(Role::Assistant, "done"),
         ];
         // If the boundary lands on the tool_result (index 3), snap back to 2
         let safe = find_safe_trim_boundary(&messages, 3);
-        assert_eq!(safe, 2, "should snap boundary back to include the assistant tool_calls message");
+        assert_eq!(
+            safe, 2,
+            "should snap boundary back to include the assistant tool_calls message"
+        );
     }
 
     // --- FileCache unit tests ---
@@ -2148,7 +2343,10 @@ mod tests {
 
         // Check should miss because size changed
         let result = cache.check("change.txt");
-        assert!(result.is_none(), "expected cache miss after file modification");
+        assert!(
+            result.is_none(),
+            "expected cache miss after file modification"
+        );
         // Stale entry should have been removed
         assert_eq!(cache.len(), 0);
     }
@@ -2199,9 +2397,15 @@ mod tests {
 
         assert_eq!(cache.len(), 3);
         // file0 should still exist (was touched)
-        assert!(cache.check("file0.txt").is_some(), "file0 should survive eviction");
+        assert!(
+            cache.check("file0.txt").is_some(),
+            "file0 should survive eviction"
+        );
         // file1 should be evicted (was LRU)
-        assert!(cache.check("file1.txt").is_none(), "file1 should be evicted");
+        assert!(
+            cache.check("file1.txt").is_none(),
+            "file1 should be evicted"
+        );
     }
 
     #[test]
@@ -2220,25 +2424,22 @@ mod tests {
         let dir = tempdir().unwrap();
         let sandbox = Arc::new(Sandbox::new(dir.path().to_path_buf()));
         let file = dir.path().join("cached.txt");
-        tokio::fs::write(&file, "line 1\nline 2\nline 3").await.unwrap();
+        tokio::fs::write(&file, "line 1\nline 2\nline 3")
+            .await
+            .unwrap();
 
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(ReadFileTool::new(sandbox)));
 
         // Two read_file calls for the same file, then done
         let gateway = mock_gateway(vec![
-            MockResponse::text("Reading file...").with_tool_call(
-                "read_file",
-                serde_json::json!({ "path": "cached.txt" }),
-            ),
-            MockResponse::text("Reading again...").with_tool_call(
-                "read_file",
-                serde_json::json!({ "path": "cached.txt" }),
-            ),
+            MockResponse::text("Reading file...")
+                .with_tool_call("read_file", serde_json::json!({ "path": "cached.txt" })),
+            MockResponse::text("Reading again...")
+                .with_tool_call("read_file", serde_json::json!({ "path": "cached.txt" })),
             MockResponse::text("Done reading."),
         ]);
-        let mut runner = AgentRunner::new(gateway)
-            .with_sandbox_root(dir.path().to_path_buf());
+        let mut runner = AgentRunner::new(gateway).with_sandbox_root(dir.path().to_path_buf());
 
         let result = runner
             .run(

@@ -11,7 +11,10 @@ pub async fn init(path: Option<&str>, format: OutputFormat) -> anyhow::Result<()
 
     let swx_dir = project_path.join(".swx");
     if swx_dir.exists() {
-        format.print_error(&format!("project already initialized at {}", project_path.display()));
+        format.print_error(&format!(
+            "project already initialized at {}",
+            project_path.display()
+        ));
         return Ok(());
     }
 
@@ -118,7 +121,7 @@ pub async fn list(format: OutputFormat) -> anyhow::Result<()> {
             println!("No projects registered. Run 'swx project init' to register a project.");
             return;
         }
-        println!("{:<28} {:<20} {}", "ID", "NAME", "PATH");
+        println!("{:<28} {:<20} PATH", "ID", "NAME");
         for p in projects {
             println!("{:<28} {:<20} {}", p.id, p.name, p.path);
         }
@@ -128,19 +131,14 @@ pub async fn list(format: OutputFormat) -> anyhow::Result<()> {
 }
 
 pub async fn index(full: bool, format: OutputFormat) -> anyhow::Result<()> {
-    let project_path = std::env::current_dir()?
-        .to_string_lossy()
-        .to_string();
+    let project_path = std::env::current_dir()?.to_string_lossy().to_string();
 
     let mut client = pb::swarm_x_client::SwarmXClient::connect("http://127.0.0.1:50051")
         .await
         .map_err(|e| anyhow::anyhow!("failed to connect to swxd: {}", e))?;
 
     let resp = client
-        .index_project(pb::IndexProjectRequest {
-            project_path,
-            full,
-        })
+        .index_project(pb::IndexProjectRequest { project_path, full })
         .await?
         .into_inner();
 
@@ -287,7 +285,9 @@ fn seed_from_library(swx_dir: &std::path::Path, project_id: &str, languages: &[S
     };
 
     // Query promoted entries
-    let entries = store.list_library_entries_by_status("promoted", 1000).unwrap_or_default();
+    let entries = store
+        .list_library_entries_by_status("promoted", 1000)
+        .unwrap_or_default();
     if entries.is_empty() {
         return;
     }
@@ -304,8 +304,10 @@ fn seed_from_library(swx_dir: &std::path::Path, project_id: &str, languages: &[S
         if !languages.is_empty() {
             if let Ok(tags) = serde_json::from_str::<serde_json::Value>(&entry.context_tags) {
                 if let Some(entry_langs) = tags.get("languages").and_then(|l| l.as_array()) {
-                    let entry_lang_strs: Vec<String> = entry_langs.iter()
-                        .filter_map(|v| v.as_str().map(String::from)).collect();
+                    let entry_lang_strs: Vec<String> = entry_langs
+                        .iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect();
                     if !entry_lang_strs.is_empty()
                         && !entry_lang_strs.iter().any(|l| languages.contains(l))
                     {
@@ -316,14 +318,19 @@ fn seed_from_library(swx_dir: &std::path::Path, project_id: &str, languages: &[S
         }
 
         // Read content from the entry artifact in library
-        let entry_path = library_path.join("entries").join(&entry.id).join("entry.json");
+        let entry_path = library_path
+            .join("entries")
+            .join(&entry.id)
+            .join("entry.json");
         let content = match std::fs::read_to_string(&entry_path) {
-            Ok(c) => {
-                match serde_json::from_str::<serde_json::Value>(&c) {
-                    Ok(v) => v.get("diff").and_then(|d| d.as_str()).unwrap_or("").to_string(),
-                    Err(_) => continue,
-                }
-            }
+            Ok(c) => match serde_json::from_str::<serde_json::Value>(&c) {
+                Ok(v) => v
+                    .get("diff")
+                    .and_then(|d| d.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                Err(_) => continue,
+            },
             Err(_) => continue,
         };
 
@@ -339,7 +346,9 @@ fn seed_from_library(swx_dir: &std::path::Path, project_id: &str, languages: &[S
                 let dst = dst_dir.join(&entry.target);
                 if !dst.exists() {
                     std::fs::write(&dst, &content).is_ok()
-                } else { false }
+                } else {
+                    false
+                }
             }
             "pattern" => {
                 let dst_dir = swx_dir.join("patterns");
@@ -347,7 +356,9 @@ fn seed_from_library(swx_dir: &std::path::Path, project_id: &str, languages: &[S
                 let dst = dst_dir.join(format!("{}.md", entry.id));
                 if !dst.exists() {
                     std::fs::write(&dst, &content).is_ok()
-                } else { false }
+                } else {
+                    false
+                }
             }
             _ => false,
         };

@@ -7,13 +7,17 @@ pub async fn show(task_id: &str, format: OutputFormat) -> anyhow::Result<()> {
 
     // Fetch task details
     let task = client
-        .get_task(pb::GetTaskRequest { task_id: task_id.into() })
+        .get_task(pb::GetTaskRequest {
+            task_id: task_id.into(),
+        })
         .await?
         .into_inner();
 
     // Fetch gate results
     let gates = client
-        .get_gate_status(pb::GetGateStatusRequest { task_id: task_id.into() })
+        .get_gate_status(pb::GetGateStatusRequest {
+            task_id: task_id.into(),
+        })
         .await?
         .into_inner();
 
@@ -35,19 +39,27 @@ pub async fn show(task_id: &str, format: OutputFormat) -> anyhow::Result<()> {
         tokens_used: task.tokens_used,
         created_at: &task.created_at,
         updated_at: &task.updated_at,
-        gates: gates.gates.iter().map(|g| GateEntry {
-            gate: &g.gate,
-            status: &g.status,
-            output: &g.output,
-            checked_at: &g.checked_at,
-        }).collect(),
-        messages: messages.messages.iter().map(|m| MessageEntry {
-            from: &m.from_agent,
-            to: &m.to_agent,
-            kind: &m.kind,
-            payload_summary: truncate(&m.payload, 120),
-            timestamp: &m.timestamp,
-        }).collect(),
+        gates: gates
+            .gates
+            .iter()
+            .map(|g| GateEntry {
+                gate: &g.gate,
+                status: &g.status,
+                output: &g.output,
+                checked_at: &g.checked_at,
+            })
+            .collect(),
+        messages: messages
+            .messages
+            .iter()
+            .map(|m| MessageEntry {
+                from: &m.from_agent,
+                to: &m.to_agent,
+                kind: &m.kind,
+                payload_summary: truncate(&m.payload, 120),
+                timestamp: &m.timestamp,
+            })
+            .collect(),
     };
 
     format.print(&review, |r| {
@@ -97,9 +109,15 @@ pub async fn approve(task_id: &str, format: OutputFormat) -> anyhow::Result<()> 
         .await?
         .into_inner();
 
-    format.print(&AckResult { success: resp.success, message: &resp.message }, |r| {
-        println!("{}", r.message);
-    });
+    format.print(
+        &AckResult {
+            success: resp.success,
+            message: &resp.message,
+        },
+        |r| {
+            println!("{}", r.message);
+        },
+    );
 
     Ok(())
 }
@@ -114,9 +132,15 @@ pub async fn reject(task_id: &str, reason: &str, format: OutputFormat) -> anyhow
         .await?
         .into_inner();
 
-    format.print(&AckResult { success: resp.success, message: &resp.message }, |r| {
-        println!("{}", r.message);
-    });
+    format.print(
+        &AckResult {
+            success: resp.success,
+            message: &resp.message,
+        },
+        |r| {
+            println!("{}", r.message);
+        },
+    );
 
     Ok(())
 }

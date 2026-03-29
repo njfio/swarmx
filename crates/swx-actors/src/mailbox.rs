@@ -9,10 +9,7 @@ const MAILBOX_SIZE: usize = 64;
 
 /// Spawn an actor as a tokio task with a mailbox.
 /// Returns an ActorHandle for the supervisor to use.
-pub fn spawn(
-    mut actor: Box<dyn Actor>,
-    outbox: mpsc::Sender<Message>,
-) -> ActorHandle {
+pub fn spawn(mut actor: Box<dyn Actor>, outbox: mpsc::Sender<Message>) -> ActorHandle {
     let id = actor.id();
     let (tx, mut rx) = mpsc::channel::<Message>(MAILBOX_SIZE);
     let (state_tx, state_rx) = watch::channel(AgentState::Idle);
@@ -66,7 +63,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Actor for EchoActor {
-        fn id(&self) -> AgentId { AgentId::Backend }
+        fn id(&self) -> AgentId {
+            AgentId::Backend
+        }
 
         async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
             Ok(vec![Message::new(
@@ -81,7 +80,9 @@ mod tests {
             )])
         }
 
-        fn state(&self) -> AgentState { AgentState::Idle }
+        fn state(&self) -> AgentState {
+            AgentState::Idle
+        }
     }
 
     #[tokio::test]
@@ -97,7 +98,10 @@ mod tests {
             AgentId::Backend,
             MessageKind::TaskAssign,
             TaskId::new(),
-            MessagePayload::TaskAssign { description: "test".into(), worktree_path: None },
+            MessagePayload::TaskAssign {
+                description: "test".into(),
+                worktree_path: None,
+            },
         );
         handle.send(msg).await.unwrap();
 

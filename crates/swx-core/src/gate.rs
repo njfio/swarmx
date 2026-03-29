@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 
 use crate::id::TaskId;
 
@@ -24,6 +25,19 @@ impl GateId {
 impl std::fmt::Display for GateId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
+    }
+}
+
+impl FromStr for GateId {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "gate3_implementation" => Ok(GateId::Gate3Implementation),
+            "gate5_merge_ready" => Ok(GateId::Gate5MergeReady),
+            "gate6_post_merge" => Ok(GateId::Gate6PostMerge),
+            _ => Err("unknown gate id"),
+        }
     }
 }
 
@@ -101,8 +115,28 @@ mod tests {
 
     #[test]
     fn gate_id_display() {
-        assert_eq!(GateId::Gate3Implementation.to_string(), "gate3_implementation");
+        assert_eq!(
+            GateId::Gate3Implementation.to_string(),
+            "gate3_implementation"
+        );
         assert_eq!(GateId::Gate5MergeReady.to_string(), "gate5_merge_ready");
         assert_eq!(GateId::Gate6PostMerge.to_string(), "gate6_post_merge");
+    }
+
+    #[test]
+    fn gate_id_from_str() {
+        assert_eq!(
+            "gate3_implementation".parse::<GateId>().unwrap(),
+            GateId::Gate3Implementation
+        );
+        assert_eq!(
+            "gate5_merge_ready".parse::<GateId>().unwrap(),
+            GateId::Gate5MergeReady
+        );
+        assert_eq!(
+            "gate6_post_merge".parse::<GateId>().unwrap(),
+            GateId::Gate6PostMerge
+        );
+        assert!("unknown".parse::<GateId>().is_err());
     }
 }

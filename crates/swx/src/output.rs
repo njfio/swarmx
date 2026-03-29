@@ -8,7 +8,11 @@ pub enum OutputFormat {
 
 impl OutputFormat {
     pub fn from_json_flag(json: bool) -> Self {
-        if json { Self::Json } else { Self::Human }
+        if json {
+            Self::Json
+        } else {
+            Self::Human
+        }
     }
 
     pub fn print<T: Serialize>(&self, value: &T, human_fn: impl FnOnce(&T)) {

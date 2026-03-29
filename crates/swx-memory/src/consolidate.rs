@@ -3,8 +3,8 @@ use std::sync::Arc;
 use swx_index::embed::EmbeddingProvider;
 use tracing::debug;
 
-use crate::{EpisodicMemory, MemoryError};
 use crate::semantic::SemanticPattern;
+use crate::{EpisodicMemory, MemoryError};
 
 const SIMILARITY_THRESHOLD: f32 = 0.85;
 
@@ -33,7 +33,8 @@ impl Consolidator {
         episodes: &[EpisodicMemory],
     ) -> Result<Vec<SemanticPattern>, MemoryError> {
         // Step 1: Filter episodes with lessons.
-        let with_lessons: Vec<&EpisodicMemory> = episodes.iter()
+        let with_lessons: Vec<&EpisodicMemory> = episodes
+            .iter()
             .filter(|e| e.generalizable_lesson.is_some())
             .collect();
 
@@ -42,7 +43,8 @@ impl Consolidator {
         }
 
         // Step 2: Embed lesson texts.
-        let texts: Vec<String> = with_lessons.iter()
+        let texts: Vec<String> = with_lessons
+            .iter()
             .map(|e| e.generalizable_lesson.clone().unwrap())
             .collect();
         let embeddings = self.embedder.embed(&texts).await?;
@@ -59,13 +61,10 @@ impl Consolidator {
                 continue;
             }
 
-            let group_episodes: Vec<&EpisodicMemory> = group.iter()
-                .map(|&i| with_lessons[i])
-                .collect();
+            let group_episodes: Vec<&EpisodicMemory> =
+                group.iter().map(|&i| with_lessons[i]).collect();
 
-            let group_embeddings: Vec<&Vec<f32>> = group.iter()
-                .map(|&i| &embeddings[i])
-                .collect();
+            let group_embeddings: Vec<&Vec<f32>> = group.iter().map(|&i| &embeddings[i]).collect();
 
             // Pattern name: first lesson truncated to 80 chars.
             let first_lesson = group_episodes[0].generalizable_lesson.as_deref().unwrap();
@@ -76,7 +75,8 @@ impl Consolidator {
             };
 
             // Description: unique lessons joined.
-            let mut unique_lessons: Vec<&str> = group_episodes.iter()
+            let mut unique_lessons: Vec<&str> = group_episodes
+                .iter()
                 .filter_map(|e| e.generalizable_lesson.as_deref())
                 .collect();
             unique_lessons.sort();
@@ -91,12 +91,12 @@ impl Consolidator {
             let confidence = (observation_count as f32 / 5.0).min(1.0);
 
             // Source episodes.
-            let source_episodes: Vec<String> = group_episodes.iter()
-                .map(|e| e.id.clone())
-                .collect();
+            let source_episodes: Vec<String> =
+                group_episodes.iter().map(|e| e.id.clone()).collect();
 
             // Projects.
-            let mut projects: Vec<String> = group_episodes.iter()
+            let mut projects: Vec<String> = group_episodes
+                .iter()
                 .map(|e| e.project_id.clone())
                 .collect();
             projects.sort();
@@ -120,7 +120,11 @@ impl Consolidator {
             });
         }
 
-        debug!("consolidated {} episodes into {} patterns", with_lessons.len(), patterns.len());
+        debug!(
+            "consolidated {} episodes into {} patterns",
+            with_lessons.len(),
+            patterns.len()
+        );
         Ok(patterns)
     }
 }
@@ -140,15 +144,20 @@ fn cluster_by_similarity(embeddings: &[Vec<f32>], threshold: f32) -> Vec<Vec<usi
         let mut group = vec![i];
         assigned[i] = true;
 
-        // Find all unassigned items similar to the group centroid.
-        for j in (i + 1)..n {
-            if assigned[j] {
-                continue;
-            }
-            let sim = cosine_similarity(&embeddings[i], &embeddings[j]);
-            if sim >= threshold {
-                group.push(j);
-                assigned[j] = true;
+        // Single-linkage means a chain of similarities keeps nodes in the
+        // same component, even if the endpoints are not directly similar.
+        let mut frontier = vec![i];
+        while let Some(current) = frontier.pop() {
+            for j in 0..n {
+                if assigned[j] {
+                    continue;
+                }
+                let sim = cosine_similarity(&embeddings[current], &embeddings[j]);
+                if sim >= threshold {
+                    group.push(j);
+                    assigned[j] = true;
+                    frontier.push(j);
+                }
             }
         }
 
@@ -255,6 +264,14 @@ mod tests {
     }
 
     #[test]
+    fn test_cluster_transitive_similarity() {
+        let embeddings = vec![vec![1.0, 0.0], vec![0.8660254, 0.5], vec![0.5, 0.8660254]];
+        let groups = cluster_by_similarity(&embeddings, 0.85);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 3);
+    }
+
+    #[test]
     fn test_mean_vector_normalized() {
         let v1 = vec![1.0, 0.0];
         let v2 = vec![0.0, 1.0];
@@ -296,7 +313,10 @@ mod tests {
         ];
 
         let patterns = consolidator.consolidate(&episodes).await.unwrap();
-        assert!(patterns.is_empty(), "single-member groups should be skipped");
+        assert!(
+            patterns.is_empty(),
+            "single-member groups should be skipped"
+        );
     }
 
     #[tokio::test]
@@ -306,5 +326,47 @@ mod tests {
 
         let patterns = consolidator.consolidate(&[]).await.unwrap();
         assert!(patterns.is_empty());
+    }
+
+    struct TransitiveEmbedder;
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for TransitiveEmbedder {
+        async fn embed(
+            &self,
+            texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, swx_index::embed::EmbedError> {
+            Ok(texts
+                .iter()
+                .map(|text| match text.as_str() {
+                    "A" => vec![1.0, 0.0],
+                    "B" => vec![0.8660254, 0.5],
+                    "C" => vec![0.5, 0.8660254],
+                    _ => vec![0.0, 1.0],
+                })
+                .collect())
+        }
+
+        fn dimensions(&self) -> usize {
+            2
+        }
+
+        fn model_name(&self) -> &str {
+            "transitive"
+        }
+    }
+
+    #[tokio::test]
+    async fn test_consolidate_supports_transitive_single_linkage() {
+        let consolidator = Consolidator::new(Arc::new(TransitiveEmbedder));
+        let episodes = vec![
+            make_episode("ep-1", "A"),
+            make_episode("ep-2", "B"),
+            make_episode("ep-3", "C"),
+        ];
+
+        let patterns = consolidator.consolidate(&episodes).await.unwrap();
+        assert_eq!(patterns.len(), 1);
+        assert_eq!(patterns[0].observation_count, 3);
     }
 }

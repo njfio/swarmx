@@ -23,16 +23,12 @@ use swx_llm::mock::{MockProvider, MockResponse};
 use tokio::sync::{broadcast, mpsc};
 
 fn test_store() -> SharedStore {
-    Arc::new(std::sync::Mutex::new(
-        swx_store::db::Store::open_in_memory().unwrap(),
-    ))
+    SharedStore::new_in_memory().unwrap()
 }
 
 fn mock_gateway() -> Arc<LlmGateway> {
     let mut gw = LlmGateway::new("mock".into(), None);
-    let mock = Arc::new(
-        MockProvider::new(vec![MockResponse::text("backend")]).with_cycling(true),
-    );
+    let mock = Arc::new(MockProvider::new(vec![MockResponse::text("backend")]).with_cycling(true));
     gw.add_provider("mock", mock);
     Arc::new(gw)
 }
@@ -184,10 +180,7 @@ async fn insert_in_progress_task(store: &SharedStore) -> (Task, swx_core::id::Ta
     let _ = task.transition(TaskState::InProgress);
     task.agent = Some(AgentId::Backend);
     let task_id = task.id;
-    {
-        let s = store.lock().unwrap();
-        s.insert_task(&task).unwrap();
-    }
+    store.insert_task(&task).await.unwrap();
     (task, task_id)
 }
 
@@ -231,13 +224,7 @@ async fn parallel_assurance_all_approve() {
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
-    let mut conductor = Conductor::new(
-        conductor_rx,
-        event_tx,
-        store.clone(),
-        gateway,
-        config,
-    );
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
 
     // Register Backend (execution)
     conductor.register_agent(mailbox::spawn(
@@ -247,11 +234,15 @@ async fn parallel_assurance_all_approve() {
 
     // Register two assurance agents: Reviewer and Tester
     conductor.register_agent(mailbox::spawn(
-        Box::new(StubApprovalAgent { id: AgentId::Reviewer }),
+        Box::new(StubApprovalAgent {
+            id: AgentId::Reviewer,
+        }),
         outbox_tx.clone(),
     ));
     conductor.register_agent(mailbox::spawn(
-        Box::new(StubApprovalAgent { id: AgentId::Tester }),
+        Box::new(StubApprovalAgent {
+            id: AgentId::Tester,
+        }),
         outbox_tx.clone(),
     ));
 
@@ -271,7 +262,10 @@ async fn parallel_assurance_all_approve() {
     });
 
     // Send Handoff from Backend with an artifact
-    conductor_tx.send(make_backend_handoff(task_id)).await.unwrap();
+    conductor_tx
+        .send(make_backend_handoff(task_id))
+        .await
+        .unwrap();
 
     // Observe event bus for both review_approved Status messages
     let mut reviewer_approved = false;
@@ -305,25 +299,35 @@ async fn parallel_assurance_all_approve() {
         }
     }
 
-    assert!(reviewer_approved, "expected Reviewer review_approved on event bus");
-    assert!(tester_approved, "expected Tester review_approved on event bus");
+    assert!(
+        reviewer_approved,
+        "expected Reviewer review_approved on event bus"
+    );
+    assert!(
+        tester_approved,
+        "expected Tester review_approved on event bus"
+    );
 
     // Verify task reaches Merged state
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut reached_merged = false;
     while std::time::Instant::now() < deadline {
-        let s = store.lock().unwrap();
-        if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(
+                t.state,
+                TaskState::Closed | TaskState::Verified | TaskState::Merged
+            ) {
                 reached_merged = true;
                 break;
             }
         }
-        drop(s);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    assert!(reached_merged, "expected task to reach Merged after both assurance agents approved");
+    assert!(
+        reached_merged,
+        "expected task to reach Merged after both assurance agents approved"
+    );
 
     drop(conductor_tx);
     let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
@@ -343,13 +347,7 @@ async fn single_reviewer_backward_compatible() {
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
-    let mut conductor = Conductor::new(
-        conductor_rx,
-        event_tx,
-        store.clone(),
-        gateway,
-        config,
-    );
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
 
     // Register Backend (execution)
     conductor.register_agent(mailbox::spawn(
@@ -359,7 +357,9 @@ async fn single_reviewer_backward_compatible() {
 
     // Register only Reviewer as assurance agent
     conductor.register_agent(mailbox::spawn(
-        Box::new(StubApprovalAgent { id: AgentId::Reviewer }),
+        Box::new(StubApprovalAgent {
+            id: AgentId::Reviewer,
+        }),
         outbox_tx.clone(),
     ));
 
@@ -379,7 +379,10 @@ async fn single_reviewer_backward_compatible() {
     });
 
     // Send Handoff from Backend with an artifact
-    conductor_tx.send(make_backend_handoff(task_id)).await.unwrap();
+    conductor_tx
+        .send(make_backend_handoff(task_id))
+        .await
+        .unwrap();
 
     // Observe event bus for Reviewer approval
     let mut reviewer_approved = false;
@@ -406,24 +409,31 @@ async fn single_reviewer_backward_compatible() {
         }
     }
 
-    assert!(reviewer_approved, "expected Reviewer review_approved on event bus");
+    assert!(
+        reviewer_approved,
+        "expected Reviewer review_approved on event bus"
+    );
 
     // Verify task reaches Merged state
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut reached_merged = false;
     while std::time::Instant::now() < deadline {
-        let s = store.lock().unwrap();
-        if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(
+                t.state,
+                TaskState::Closed | TaskState::Verified | TaskState::Merged
+            ) {
                 reached_merged = true;
                 break;
             }
         }
-        drop(s);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    assert!(reached_merged, "expected task to reach Merged with single Reviewer");
+    assert!(
+        reached_merged,
+        "expected task to reach Merged with single Reviewer"
+    );
 
     drop(conductor_tx);
     let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
@@ -443,13 +453,7 @@ async fn no_assurance_agents_skips_review() {
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
-    let mut conductor = Conductor::new(
-        conductor_rx,
-        event_tx,
-        store.clone(),
-        gateway,
-        config,
-    );
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
 
     // Register ONLY Backend — no assurance agents
     conductor.register_agent(mailbox::spawn(
@@ -473,20 +477,24 @@ async fn no_assurance_agents_skips_review() {
     });
 
     // Send Handoff from Backend with an artifact
-    conductor_tx.send(make_backend_handoff(task_id)).await.unwrap();
+    conductor_tx
+        .send(make_backend_handoff(task_id))
+        .await
+        .unwrap();
 
     // Verify task reaches Merged directly (no review step)
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut reached_merged = false;
     while std::time::Instant::now() < deadline {
-        let s = store.lock().unwrap();
-        if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(
+                t.state,
+                TaskState::Closed | TaskState::Verified | TaskState::Merged
+            ) {
                 reached_merged = true;
                 break;
             }
         }
-        drop(s);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -532,13 +540,7 @@ async fn defer_clears_assurance_and_advances() {
     let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
     let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
 
-    let mut conductor = Conductor::new(
-        conductor_rx,
-        event_tx,
-        store.clone(),
-        gateway,
-        config,
-    );
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
 
     // Register Backend (execution)
     conductor.register_agent(mailbox::spawn(
@@ -548,13 +550,17 @@ async fn defer_clears_assurance_and_advances() {
 
     // Register Reviewer as a feedback agent (sends ISSUES, not approval)
     conductor.register_agent(mailbox::spawn(
-        Box::new(StubFeedbackAgent { id: AgentId::Reviewer }),
+        Box::new(StubFeedbackAgent {
+            id: AgentId::Reviewer,
+        }),
         outbox_tx.clone(),
     ));
 
     // Register Tester as a normal approval agent (but defer should clear it before it matters)
     conductor.register_agent(mailbox::spawn(
-        Box::new(StubApprovalAgent { id: AgentId::Tester }),
+        Box::new(StubApprovalAgent {
+            id: AgentId::Tester,
+        }),
         outbox_tx.clone(),
     ));
 
@@ -580,20 +586,24 @@ async fn defer_clears_assurance_and_advances() {
     });
 
     // Send Handoff from Backend with an artifact
-    conductor_tx.send(make_backend_handoff(task_id)).await.unwrap();
+    conductor_tx
+        .send(make_backend_handoff(task_id))
+        .await
+        .unwrap();
 
     // Verify task reaches Merged state (via defer path)
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut reached_merged = false;
     while std::time::Instant::now() < deadline {
-        let s = store.lock().unwrap();
-        if let Ok(t) = s.get_task(&task_id) {
-            if matches!(t.state, TaskState::Closed | TaskState::Verified | TaskState::Merged) {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(
+                t.state,
+                TaskState::Closed | TaskState::Verified | TaskState::Merged
+            ) {
                 reached_merged = true;
                 break;
             }
         }
-        drop(s);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 

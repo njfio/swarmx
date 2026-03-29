@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::{Path, Query, State};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::handler::HandlerWithoutStateExt;
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Json};
@@ -13,22 +14,28 @@ use axum::routing::{get, post};
 use axum::Router;
 use futures::stream::Stream;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc};
-use tower_http::cors::CorsLayer;
-use tower_http::services::ServeDir;
-use axum::handler::HandlerWithoutStateExt;
+use swx_actors::streaming::StreamFanOut;
 use swx_core::agent::AgentId;
 use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
-use swx_actors::streaming::StreamFanOut;
 use swx_llm::gateway::{LlmGateway, ModelTiers};
 use swx_store::StoreProxy;
+use tokio::sync::{broadcast, mpsc};
+use tower_http::cors::CorsLayer;
+use tower_http::services::ServeDir;
+
+use crate::task_control::{
+    can_user_approve_review, can_user_lift_veto, can_user_pause_task, can_user_reject_review,
+    can_user_resume_task, can_user_veto_task,
+};
 
 /// Strip the leading '@' from agent ID strings for consistent API output.
 fn strip_at(s: &str) -> String {
     s.strip_prefix('@').unwrap_or(s).to_string()
 }
+
+type InMemorySkillRow = (String, String, String, String, u32, u32, Option<f32>);
 
 /// Shared application state for the HTTP API.
 #[allow(dead_code)]
@@ -57,7 +64,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tasks/{id}/report", get(get_task_report))
         .route("/api/tasks/{id}/messages", get(get_task_messages))
         .route("/api/tasks/{id}/veto", post(veto_task))
+        .route("/api/tasks/{id}/lift-veto", post(lift_veto))
         .route("/api/tasks/{id}/approve", post(approve_task))
+        .route("/api/tasks/{id}/reject", post(reject_task_review))
         .route("/api/tasks/{id}/pause", post(pause_task))
         .route("/api/tasks/{id}/resume", post(resume_task))
         .route("/api/tasks/{id}/feedback", post(send_feedback))
@@ -101,8 +110,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Prometheus metrics (PRD §15.2)
         .route("/metrics", get(prometheus_metrics))
         // Config (hot-reload)
-        .route("/api/config/models", get(get_model_routing).post(set_model_routing))
-        .route("/api/config/tiers", get(get_model_tiers).post(set_model_tiers))
+        .route(
+            "/api/config/models",
+            get(get_model_routing).post(set_model_routing),
+        )
+        .route(
+            "/api/config/tiers",
+            get(get_model_tiers).post(set_model_tiers),
+        )
         // Cost tracking
         .route("/api/cost", get(get_cost))
         // Health
@@ -124,7 +139,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             exe_dir.as_ref().map(|d| d.join("../dashboard/dist")),
             Some(PathBuf::from("dashboard/dist")),
         ];
-        candidates.into_iter()
+        candidates
+            .into_iter()
             .flatten()
             .find(|p| p.join("index.html").exists())
             .unwrap_or_else(|| PathBuf::from("dashboard/dist"))
@@ -241,6 +257,11 @@ struct VetoRequest {
 }
 
 #[derive(Deserialize)]
+struct RejectReviewRequest {
+    reason: String,
+}
+
+#[derive(Deserialize)]
 struct FeedbackRequest {
     message: String,
 }
@@ -250,7 +271,7 @@ struct ReassignRequest {
     agent_id: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct AckJson {
     success: bool,
     message: String,
@@ -309,9 +330,9 @@ struct EpisodeJson {
 struct MemoryBrowseQuery {
     agent_id: Option<String>,
     project_id: Option<String>,
-    outcome: Option<String>,   // "pass" or "fail"
-    after: Option<String>,     // RFC 3339 lower bound
-    before: Option<String>,    // RFC 3339 upper bound
+    outcome: Option<String>, // "pass" or "fail"
+    after: Option<String>,   // RFC 3339 lower bound
+    before: Option<String>,  // RFC 3339 upper bound
     limit: Option<usize>,
     offset: Option<usize>,
 }
@@ -444,6 +465,7 @@ struct HealthJson {
 
 // ── Error handling ──────────────────────────────────────────────────
 
+#[derive(Debug)]
 struct ApiError(StatusCode, String);
 
 impl IntoResponse for ApiError {
@@ -472,9 +494,7 @@ impl ApiError {
 
 // ── Config hot-reload ─────────────────────────────────────────────
 
-async fn get_model_routing(
-    State(state): State<Arc<AppState>>,
-) -> Json<HashMap<String, String>> {
+async fn get_model_routing(State(state): State<Arc<AppState>>) -> Json<HashMap<String, String>> {
     Json(state.gateway.get_model_routing().await)
 }
 
@@ -493,7 +513,10 @@ async fn set_model_routing(
         return Err(ApiError::bad_request("agent and model must be non-empty"));
     }
     tracing::info!(agent = %body.agent, model = %body.model, "hot-reloading model routing");
-    state.gateway.set_agent_model(&body.agent, body.model.clone()).await;
+    state
+        .gateway
+        .set_agent_model(&body.agent, body.model.clone())
+        .await;
 
     // Persist the full routing table to .swx/model_routing.toml so it survives restarts
     if let Some(ref root) = state.default_project_root {
@@ -501,7 +524,8 @@ async fn set_model_routing(
         if !routing.is_empty() {
             let toml_content = format!(
                 "[model_routing]\n{}",
-                routing.iter()
+                routing
+                    .iter()
                     .map(|(k, v)| format!("{} = \"{}\"", k, v))
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -513,12 +537,12 @@ async fn set_model_routing(
         }
     }
 
-    Ok(Json(serde_json::json!({ "ok": true, "agent": body.agent, "model": body.model })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "agent": body.agent, "model": body.model }),
+    ))
 }
 
-async fn get_model_tiers(
-    State(state): State<Arc<AppState>>,
-) -> Json<serde_json::Value> {
+async fn get_model_tiers(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     match state.gateway.get_model_tiers().await {
         Some(tiers) => Json(serde_json::json!({
             "cheap": tiers.cheap,
@@ -539,14 +563,21 @@ async fn set_model_tiers(
     Json(body): Json<SetTiersRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if body.cheap.is_empty() || body.expensive.is_empty() {
-        return Err(ApiError::bad_request("cheap and expensive must be non-empty"));
+        return Err(ApiError::bad_request(
+            "cheap and expensive must be non-empty",
+        ));
     }
     tracing::info!(cheap = %body.cheap, expensive = %body.expensive, "hot-reloading model tiers");
-    state.gateway.set_model_tiers(ModelTiers {
-        cheap: body.cheap.clone(),
-        expensive: body.expensive.clone(),
-    }).await;
-    Ok(Json(serde_json::json!({ "ok": true, "cheap": body.cheap, "expensive": body.expensive })))
+    state
+        .gateway
+        .set_model_tiers(ModelTiers {
+            cheap: body.cheap.clone(),
+            expensive: body.expensive.clone(),
+        })
+        .await;
+    Ok(Json(
+        serde_json::json!({ "ok": true, "cheap": body.cheap, "expensive": body.expensive }),
+    ))
 }
 
 /// GET /api/cost — session LLM cost summary.
@@ -583,8 +614,10 @@ async fn list_tasks(
 
     let state_filter = params.state.as_deref().filter(|s| !s.is_empty());
 
-    let tasks = state.store
-        .list_tasks(project.as_ref(), state_filter).await
+    let tasks = state
+        .store
+        .list_tasks(project.as_ref(), state_filter)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     Ok(Json(tasks.iter().map(task_to_json).collect()))
@@ -597,8 +630,10 @@ async fn get_task(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    let task = state.store
-        .get_task(&task_id).await
+    let task = state
+        .store
+        .get_task(&task_id)
+        .await
         .map_err(|_| ApiError::not_found("task not found"))?;
 
     Ok(Json(task_to_json(&task)))
@@ -626,7 +661,10 @@ async fn create_task(
         Some(pp) => {
             let path = PathBuf::from(pp);
             if !path.exists() {
-                return Err(ApiError::bad_request(format!("project_path '{}' does not exist", pp)));
+                return Err(ApiError::bad_request(format!(
+                    "project_path '{}' does not exist",
+                    pp
+                )));
             }
             let canonical = path.canonicalize().unwrap_or(path);
             // Verify it's a git repository
@@ -661,8 +699,10 @@ async fn create_task(
     task.project_path = project_path;
 
     {
-        state.store
-            .insert_task(&task).await
+        state
+            .store
+            .insert_task(&task)
+            .await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -700,24 +740,25 @@ async fn get_task_diff(
 
     // Get task and its branch info
     let task = {
-        state.store
-            .get_task(&task_id).await
+        state
+            .store
+            .get_task(&task_id)
+            .await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
     // Resolve branch: task's own branch, then parent's branch
-    let branch = task.branch.clone().or_else(|| {
-        // Try parent's branch for sub-tasks
-        task.parent_id.and_then(|pid| {
-            // We already dropped the lock above; re-acquire is fine here
-            None::<String> // Will be resolved below with async
-        })
-    });
+    let branch = task.branch.clone();
     // Async parent branch lookup
     let branch = if branch.is_some() {
         branch
     } else if let Some(parent_id) = task.parent_id {
-        state.store.get_task(&parent_id).await.ok().and_then(|p| p.branch)
+        state
+            .store
+            .get_task(&parent_id)
+            .await
+            .ok()
+            .and_then(|p| p.branch)
     } else {
         None
     };
@@ -737,7 +778,9 @@ async fn get_task_diff(
 
     // Sub-tasks share the parent's worktree directory
     let worktree_owner = task.parent_id.unwrap_or(task_id);
-    let worktree_dir = repo_root.join(".worktrees").join(worktree_owner.to_string());
+    let worktree_dir = repo_root
+        .join(".worktrees")
+        .join(worktree_owner.to_string());
 
     let mut diff = String::new();
     let mut stat = String::new();
@@ -755,11 +798,17 @@ async fn get_task_diff(
     // Strategy 2: If branch diff is empty but worktree exists, diff worktree vs HEAD
     if diff.is_empty() && worktree_dir.exists() {
         // Try the worktree's own branch diff against master
-        if let Ok(wt_branch) = swx_git::ops::git(&worktree_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
+        if let Ok(wt_branch) =
+            swx_git::ops::git(&worktree_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await
+        {
             let wt_branch = wt_branch.trim();
             if !wt_branch.is_empty() && wt_branch != "master" && wt_branch != "main" {
-                diff = swx_git::ops::git(&worktree_dir, &["diff", "master...HEAD"]).await.unwrap_or_default();
-                stat = swx_git::ops::git(&worktree_dir, &["diff", "--stat", "master...HEAD"]).await.unwrap_or_default();
+                diff = swx_git::ops::git(&worktree_dir, &["diff", "master...HEAD"])
+                    .await
+                    .unwrap_or_default();
+                stat = swx_git::ops::git(&worktree_dir, &["diff", "--stat", "master...HEAD"])
+                    .await
+                    .unwrap_or_default();
             }
         }
     }
@@ -770,9 +819,12 @@ async fn get_task_diff(
         let uncommitted = swx_git::ops::git(&worktree_dir, &["diff", "HEAD"])
             .await
             .unwrap_or_default();
-        let untracked = swx_git::ops::git(&worktree_dir, &["ls-files", "--others", "--exclude-standard"])
-            .await
-            .unwrap_or_default();
+        let untracked = swx_git::ops::git(
+            &worktree_dir,
+            &["ls-files", "--others", "--exclude-standard"],
+        )
+        .await
+        .unwrap_or_default();
 
         if !uncommitted.is_empty() || !untracked.is_empty() {
             let mut parts = Vec::new();
@@ -793,7 +845,7 @@ async fn get_task_diff(
                 }
             }
             diff = parts.join("\n");
-            stat = format!("(uncommitted changes in worktree)");
+            stat = "(uncommitted changes in worktree)".to_string();
         }
     }
 
@@ -825,12 +877,12 @@ async fn get_task_diff(
         }
 
         // Re-generate stat to match scoped diff
-        let scoped_file_count = diff
-            .lines()
-            .filter(|l| l.starts_with("diff --git"))
-            .count();
+        let scoped_file_count = diff.lines().filter(|l| l.starts_with("diff --git")).count();
         if scoped_file_count > 0 && stat != "(uncommitted changes in worktree)" {
-            stat = format!("{} files changed (scoped to task artifacts)", scoped_file_count);
+            stat = format!(
+                "{} files changed (scoped to task artifacts)",
+                scoped_file_count
+            );
         }
     }
 
@@ -848,7 +900,10 @@ async fn get_task_diff(
         let cut = diff[..MAX_DIFF_BYTES].rfind('\n').unwrap_or(MAX_DIFF_BYTES);
         diff = format!(
             "{}\n\n... truncated ({} files, {} total bytes — showing first {}KB) ...",
-            &diff[..cut], files_changed, diff.len(), MAX_DIFF_BYTES / 1024
+            &diff[..cut],
+            files_changed,
+            diff.len(),
+            MAX_DIFF_BYTES / 1024
         );
     }
 
@@ -868,12 +923,16 @@ async fn get_task_report(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    let _task = state.store
-        .get_task(&task_id).await
+    let _task = state
+        .store
+        .get_task(&task_id)
+        .await
         .map_err(|_| ApiError::not_found("task not found"))?;
 
-    let messages = state.store
-        .get_messages_for_task(&task_id).await
+    let messages = state
+        .store
+        .get_messages_for_task(&task_id)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let entries: Vec<MessageJson> = messages
@@ -903,12 +962,16 @@ async fn get_task_messages(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    let _task = state.store
-        .get_task(&task_id).await
+    let _task = state
+        .store
+        .get_task(&task_id)
+        .await
         .map_err(|_| ApiError::not_found("task not found"))?;
 
-    let messages = state.store
-        .get_messages_for_task(&task_id).await
+    let messages = state
+        .store
+        .get_messages_for_task(&task_id)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let entries: Vec<RichMessageJson> = messages
@@ -935,22 +998,32 @@ async fn veto_task(
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
     let reason = req.reason.unwrap_or_else(|| "vetoed by arbiter".into());
 
-    let mut task = {
-        state.store
-            .get_task(&task_id).await
+    let task = {
+        state
+            .store
+            .get_task(&task_id)
+            .await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
+    let current_state = format!("{:?}", task.state);
 
-    task.transition(TaskState::ArbiterHold {
-        reason: reason.clone(),
-    })
-    .map_err(|_| ApiError::conflict(format!("cannot veto task in state {:?}", task.state)))?;
-
-    {
-        state.store
-            .update_task(&task).await
-            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    if !can_user_veto_task(&task) {
+        return Err(ApiError::conflict(format!(
+            "cannot veto task in state {current_state}"
+        )));
     }
+
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::ArbiterCommand,
+        task.id,
+        MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Veto {
+            reason: reason.clone(),
+            revert: false,
+        }),
+    );
+    let _ = state.conductor_tx.send(msg).await;
 
     Ok(Json(AckJson {
         success: true,
@@ -965,37 +1038,110 @@ async fn approve_task(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    let mut task = {
-        state.store
-            .get_task(&task_id).await
+    let task = {
+        state
+            .store
+            .get_task(&task_id)
+            .await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
+    let current_state = format!("{:?}", task.state);
 
-    task.transition(TaskState::Approved)
-        .map_err(|_| ApiError::conflict(format!("cannot approve task in state {:?}", task.state)))?;
-
-    {
-        state.store
-            .update_task(&task).await
-            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    if !can_user_approve_review(&task) {
+        return Err(ApiError::conflict(format!(
+            "cannot approve task in state {current_state}"
+        )));
     }
 
-    // Re-dispatch to conductor for merger flow
     let msg = Message::new(
         AgentId::Conductor,
         AgentId::Conductor,
-        MessageKind::TaskAssign,
+        MessageKind::ArbiterCommand,
         task.id,
-        MessagePayload::TaskAssign {
-            description: task.description.clone(),
-            worktree_path: None,
-        },
+        MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Approve),
     );
     let _ = state.conductor_tx.send(msg).await;
 
     Ok(Json(AckJson {
         success: true,
         message: format!("task {task_id} approved"),
+    }))
+}
+
+async fn lift_veto(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<AckJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let task = {
+        state
+            .store
+            .get_task(&task_id)
+            .await
+            .map_err(|_| ApiError::not_found("task not found"))?
+    };
+    let current_state = format!("{:?}", task.state);
+
+    if !can_user_lift_veto(&task) {
+        return Err(ApiError::conflict(format!(
+            "cannot lift veto on task in state {current_state}"
+        )));
+    }
+
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::ArbiterCommand,
+        task.id,
+        MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::LiftVeto),
+    );
+    let _ = state.conductor_tx.send(msg).await;
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("veto lifted on task {task_id}"),
+    }))
+}
+
+async fn reject_task_review(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<RejectReviewRequest>,
+) -> Result<Json<AckJson>, ApiError> {
+    let task_id = TaskId::from_string(&id)
+        .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
+
+    let task = {
+        state
+            .store
+            .get_task(&task_id)
+            .await
+            .map_err(|_| ApiError::not_found("task not found"))?
+    };
+    let current_state = format!("{:?}", task.state);
+
+    if !can_user_reject_review(&task) {
+        return Err(ApiError::conflict(format!(
+            "cannot reject task in state {current_state}"
+        )));
+    }
+
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::ArbiterCommand,
+        task.id,
+        MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Reject {
+            reason: req.reason.clone(),
+        }),
+    );
+    let _ = state.conductor_tx.send(msg).await;
+
+    Ok(Json(AckJson {
+        success: true,
+        message: format!("task {task_id} rejected: {}", req.reason),
     }))
 }
 
@@ -1008,22 +1154,29 @@ async fn pause_task(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    let mut task = {
-        state.store
-            .get_task(&task_id).await
+    let task = {
+        state
+            .store
+            .get_task(&task_id)
+            .await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
+    let current_state = format!("{:?}", task.state);
 
-    task.transition(TaskState::Blocked {
-        reason: "paused by user".into(),
-    })
-    .map_err(|_| ApiError::conflict(format!("cannot pause task in state {:?}", task.state)))?;
-
-    {
-        state.store
-            .update_task(&task).await
-            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    if !can_user_pause_task(&task) {
+        return Err(ApiError::conflict(format!(
+            "cannot pause task in state {current_state}"
+        )));
     }
+
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::ArbiterCommand,
+        task.id,
+        MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Pause),
+    );
+    let _ = state.conductor_tx.send(msg).await;
 
     Ok(Json(AckJson {
         success: true,
@@ -1038,31 +1191,27 @@ async fn resume_task(
     let task_id = TaskId::from_string(&id)
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
-    let mut task = {
-        state.store
-            .get_task(&task_id).await
+    let task = {
+        state
+            .store
+            .get_task(&task_id)
+            .await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
+    let current_state = format!("{:?}", task.state);
 
-    task.transition(TaskState::Assigned)
-        .map_err(|_| ApiError::conflict(format!("cannot resume task in state {:?}", task.state)))?;
-
-    {
-        state.store
-            .update_task(&task).await
-            .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    if !can_user_resume_task(&task) {
+        return Err(ApiError::conflict(format!(
+            "cannot resume task in state {current_state}"
+        )));
     }
 
-    // Re-dispatch to conductor
     let msg = Message::new(
         AgentId::Conductor,
         AgentId::Conductor,
-        MessageKind::TaskAssign,
+        MessageKind::ArbiterCommand,
         task.id,
-        MessagePayload::TaskAssign {
-            description: task.description.clone(),
-            worktree_path: None,
-        },
+        MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Resume),
     );
     let _ = state.conductor_tx.send(msg).await;
 
@@ -1081,8 +1230,10 @@ async fn send_feedback(
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
     let mut task = {
-        state.store
-            .get_task(&task_id).await
+        state
+            .store
+            .get_task(&task_id)
+            .await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
@@ -1092,8 +1243,10 @@ async fn send_feedback(
     task.updated_at = chrono::Utc::now();
 
     {
-        state.store
-            .update_task(&task).await
+        state
+            .store
+            .update_task(&task)
+            .await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -1101,9 +1254,7 @@ async fn send_feedback(
     // picks up the feedback on the next iteration.
     let should_redispatch = matches!(
         &task.state,
-        TaskState::InProgress
-            | TaskState::Assigned
-            | TaskState::Amending { .. }
+        TaskState::InProgress | TaskState::Assigned | TaskState::Amending { .. }
     );
 
     if should_redispatch {
@@ -1134,8 +1285,10 @@ async fn cancel_task(
         .map_err(|e| ApiError::bad_request(format!("invalid task_id: {e}")))?;
 
     let mut task = {
-        state.store
-            .get_task(&task_id).await
+        state
+            .store
+            .get_task(&task_id)
+            .await
             .map_err(|_| ApiError::not_found("task not found"))?
     };
 
@@ -1143,8 +1296,10 @@ async fn cancel_task(
         .map_err(|_| ApiError::conflict(format!("cannot cancel task in state {:?}", task.state)))?;
 
     {
-        state.store
-            .update_task(&task).await
+        state
+            .store
+            .update_task(&task)
+            .await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     }
 
@@ -1168,8 +1323,10 @@ async fn task_graph(
         None => None,
     };
 
-    let tasks = state.store
-        .list_tasks(project.as_ref(), None).await
+    let tasks = state
+        .store
+        .list_tasks(project.as_ref(), None)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let nodes: Vec<TaskGraphNode> = tasks
@@ -1225,7 +1382,8 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>>
         let (total, completed) = match &metrics {
             Some(m) if m.total_tasks > 0 => (m.total_tasks, m.tasks_completed),
             _ => {
-                let (msg_count, task_count) = state.store
+                let (msg_count, task_count) = state
+                    .store
                     .get_agent_message_activity(&name)
                     .await
                     .unwrap_or((0, 0));
@@ -1235,18 +1393,33 @@ async fn list_agents(State(state): State<Arc<AppState>>) -> Json<Vec<AgentJson>>
 
         let gateway_tokens = agent_tokens.get(&name).copied().unwrap_or(0);
         let task_tokens = metrics.as_ref().map(|m| m.tokens_used).unwrap_or(0);
-        let tokens = if gateway_tokens > 0 { gateway_tokens } else { task_tokens };
+        let tokens = if gateway_tokens > 0 {
+            gateway_tokens
+        } else {
+            task_tokens
+        };
 
         agents.push(AgentJson {
             agent_id: name,
             pool: format!("{:?}", id.pool()).to_lowercase(),
-            tasks_completed: metrics.as_ref().map(|m| m.tasks_completed).unwrap_or(completed),
+            tasks_completed: metrics
+                .as_ref()
+                .map(|m| m.tasks_completed)
+                .unwrap_or(completed),
             tasks_in_progress: metrics.as_ref().map(|m| m.tasks_in_progress).unwrap_or(0),
             tasks_failed: metrics.as_ref().map(|m| m.tasks_failed).unwrap_or(0),
-            total_tasks: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.total_tasks).unwrap_or(total),
+            total_tasks: metrics
+                .as_ref()
+                .filter(|m| m.total_tasks > 0)
+                .map(|m| m.total_tasks)
+                .unwrap_or(total),
             tokens_used: tokens,
             avg_tokens_per_task: metrics.as_ref().map(|m| m.avg_tokens_per_task).unwrap_or(0),
-            success_rate: metrics.as_ref().filter(|m| m.total_tasks > 0).map(|m| m.success_rate).unwrap_or(0.0),
+            success_rate: metrics
+                .as_ref()
+                .filter(|m| m.total_tasks > 0)
+                .map(|m| m.success_rate)
+                .unwrap_or(0.0),
         });
     }
     Json(agents)
@@ -1256,11 +1429,14 @@ async fn agent_metrics(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AgentMetricsJson>, ApiError> {
-    let agent_id: AgentId = id.parse()
+    let agent_id: AgentId = id
+        .parse()
         .map_err(|e| ApiError::bad_request(format!("invalid agent_id: {e}")))?;
 
-    let metrics = state.store
-        .get_agent_metrics(&agent_id).await
+    let metrics = state
+        .store
+        .get_agent_metrics(&agent_id)
+        .await
         .map_err(|e| ApiError::internal(format!("metrics query error: {e}")))?;
 
     Ok(Json(AgentMetricsJson {
@@ -1338,8 +1514,8 @@ async fn memory_browse(
     let limit = params.limit.unwrap_or(20);
     let offset = params.offset.unwrap_or(0);
 
-
-    let episodes = state.store
+    let episodes = state
+        .store
         .browse_episodes(
             params.agent_id.as_deref(),
             params.project_id.as_deref(),
@@ -1348,10 +1524,14 @@ async fn memory_browse(
             params.before.as_deref(),
             limit,
             offset,
-        ).await
+        )
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
-    let total = state.store.count_episodes().await
+    let total = state
+        .store
+        .count_episodes()
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let json_episodes: Vec<BrowseEpisodeJson> = episodes
@@ -1387,26 +1567,31 @@ async fn memory_browse(
 async fn list_skills(State(state): State<Arc<AppState>>) -> Json<Vec<SkillJson>> {
     // Snapshot in-memory skill data first, then release the RwLock guard
     // before any async awaits (the std::sync guard is !Send).
-    let in_memory_skills: Vec<(String, String, String, String, u32, u32, Option<f32>)> = {
+    let in_memory_skills: Vec<InMemorySkillRow> = {
         let registry = state.skill_registry.read().unwrap();
         registry
             .all()
             .into_iter()
-            .map(|s| (
-                s.id.clone(),
-                s.name.clone(),
-                s.description.clone(),
-                s.owner.clone(),
-                s.version,
-                s.invocation_count,
-                s.success_rate,
-            ))
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.name.clone(),
+                    s.description.clone(),
+                    s.owner.clone(),
+                    s.version,
+                    s.invocation_count,
+                    s.success_rate,
+                )
+            })
             .collect()
     };
 
     // Load persisted stats from SQLite. Build a lookup map by skill_id.
     let persisted: HashMap<String, (u64, u64, Option<String>)> = {
-        state.store.get_skill_stats().await
+        state
+            .store
+            .get_skill_stats()
+            .await
             .unwrap_or_default()
             .into_iter()
             .map(|(id, count, success, last)| (id, (count, success, last)))
@@ -1415,39 +1600,39 @@ async fn list_skills(State(state): State<Arc<AppState>>) -> Json<Vec<SkillJson>>
 
     let skills: Vec<SkillJson> = in_memory_skills
         .into_iter()
-        .map(|(id, name, description, owner, version, in_mem_count_u32, in_mem_rate)| {
-            // Merge: SQLite persisted counts + in-memory session counts.
-            let in_mem_count = in_mem_count_u32 as u64;
-            let (db_count, db_success, last_invoked) = persisted
-                .get(&id)
-                .cloned()
-                .unwrap_or((0, 0, None));
-            let total_count = db_count + in_mem_count;
+        .map(
+            |(id, name, description, owner, version, in_mem_count_u32, in_mem_rate)| {
+                // Merge: SQLite persisted counts + in-memory session counts.
+                let in_mem_count = in_mem_count_u32 as u64;
+                let (db_count, db_success, last_invoked) =
+                    persisted.get(&id).cloned().unwrap_or((0, 0, None));
+                let total_count = db_count + in_mem_count;
 
-            // Compute merged success rate. In-memory success_rate is an exponential
-            // moving average over in_mem_count invocations; db stores absolute counts.
-            // total_success = db_success + (in_mem_rate * in_mem_count)
-            let success_rate = if total_count > 0 {
-                let in_mem_success = in_mem_rate
-                    .map(|r| (r * in_mem_count as f32).round() as u64)
-                    .unwrap_or(0);
-                let total_success = db_success + in_mem_success;
-                Some(total_success as f64 / total_count as f64)
-            } else {
-                None
-            };
+                // Compute merged success rate. In-memory success_rate is an exponential
+                // moving average over in_mem_count invocations; db stores absolute counts.
+                // total_success = db_success + (in_mem_rate * in_mem_count)
+                let success_rate = if total_count > 0 {
+                    let in_mem_success = in_mem_rate
+                        .map(|r| (r * in_mem_count as f32).round() as u64)
+                        .unwrap_or(0);
+                    let total_success = db_success + in_mem_success;
+                    Some(total_success as f64 / total_count as f64)
+                } else {
+                    None
+                };
 
-            SkillJson {
-                id,
-                name,
-                description,
-                owner,
-                version,
-                invocation_count: total_count,
-                success_rate,
-                last_invoked_at: last_invoked,
-            }
-        })
+                SkillJson {
+                    id,
+                    name,
+                    description,
+                    owner,
+                    version,
+                    invocation_count: total_count,
+                    success_rate,
+                    last_invoked_at: last_invoked,
+                }
+            },
+        )
         .collect();
     Json(skills)
 }
@@ -1467,17 +1652,23 @@ struct ProjectJson {
 async fn list_projects(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<ProjectJson>>, ApiError> {
-    let projects = state.store.list_projects().await
+    let projects = state
+        .store
+        .list_projects()
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
-    let json: Vec<ProjectJson> = projects.into_iter().map(|p| ProjectJson {
-        id: p.id.to_string(),
-        name: p.name,
-        root_path: p.root_path,
-        languages: p.languages,
-        repos: p.repos,
-        created_at: p.created_at,
-    }).collect();
+    let json: Vec<ProjectJson> = projects
+        .into_iter()
+        .map(|p| ProjectJson {
+            id: p.id.to_string(),
+            name: p.name,
+            root_path: p.root_path,
+            languages: p.languages,
+            repos: p.repos,
+            created_at: p.created_at,
+        })
+        .collect();
 
     Ok(Json(json))
 }
@@ -1519,8 +1710,10 @@ async fn approve_evolution(
 ) -> Result<Json<AckJson>, ApiError> {
     // Validate status
     {
-        let row = state.store
-            .get_evolution(&id).await
+        let row = state
+            .store
+            .get_evolution(&id)
+            .await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?
             .ok_or_else(|| ApiError::not_found(format!("evolution '{id}' not found")))?;
 
@@ -1538,9 +1731,14 @@ async fn approve_evolution(
         AgentId::Conductor,
         MessageKind::EvolutionApprove,
         TaskId::new(),
-        MessagePayload::EvolutionApprove { evolution_id: id.clone() },
+        MessagePayload::EvolutionApprove {
+            evolution_id: id.clone(),
+        },
     );
-    state.conductor_tx.send(msg).await
+    state
+        .conductor_tx
+        .send(msg)
+        .await
         .map_err(|_| ApiError::internal("conductor channel closed".to_string()))?;
 
     Ok(Json(AckJson {
@@ -1562,8 +1760,10 @@ async fn events_history(
     Query(params): Query<EventHistoryQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let limit = params.limit.unwrap_or(200);
-    let events = state.store
-        .get_recent_status_events(params.task_id.as_deref(), limit).await
+    let events = state
+        .store
+        .get_recent_status_events(params.task_id.as_deref(), limit)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let json_events: Vec<serde_json::Value> = events
@@ -1635,7 +1835,7 @@ async fn sse_events(
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(std::time::Duration::from_secs(5))
-            .text("ping")
+            .text("ping"),
     )
 }
 
@@ -1672,9 +1872,7 @@ async fn sse_task_events(
 // ── SSE stream for live LLM events (StreamFanOut) ─────────────────
 
 /// SSE endpoint for all streaming LLM events from all agents.
-async fn sse_stream(
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+async fn sse_stream(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     sse_stream_inner(state, None)
 }
 
@@ -1747,7 +1945,7 @@ fn sse_stream_inner(
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(std::time::Duration::from_secs(5))
-            .text("ping")
+            .text("ping"),
     )
 }
 
@@ -1782,9 +1980,13 @@ async fn handle_ws_terminal(
         Some(f) => f,
         None => {
             // No fan-out configured; close with a reason
-            let _ = socket.send(WsMessage::Text(
-                serde_json::json!({"error": "stream fan-out not configured"}).to_string().into(),
-            )).await;
+            let _ = socket
+                .send(WsMessage::Text(
+                    serde_json::json!({"error": "stream fan-out not configured"})
+                        .to_string()
+                        .into(),
+                ))
+                .await;
             return;
         }
     };
@@ -1847,17 +2049,11 @@ async fn handle_ws_terminal(
 
 /// WebSocket endpoint for streaming structured logs from the event bus.
 /// Forwards all conductor messages as structured JSON log entries.
-async fn ws_logs(
-    State(state): State<Arc<AppState>>,
-    ws: WebSocketUpgrade,
-) -> impl IntoResponse {
+async fn ws_logs(State(state): State<Arc<AppState>>, ws: WebSocketUpgrade) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_ws_logs(socket, state))
 }
 
-async fn handle_ws_logs(
-    mut socket: WebSocket,
-    state: Arc<AppState>,
-) {
+async fn handle_ws_logs(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.event_tx.subscribe();
 
     loop {
@@ -1905,9 +2101,7 @@ async fn handle_ws_logs(
 
 /// Prometheus text format metrics endpoint.
 /// Exports task counts, token usage, and agent health counters.
-async fn prometheus_metrics(
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+async fn prometheus_metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     // Gather task counts by state (lock scope limited to sync work)
     let (by_state, total_tasks) = {
         let mut by_state: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
@@ -1940,7 +2134,9 @@ async fn prometheus_metrics(
     out.push_str("# HELP swx_tasks_by_state Number of tasks by state.\n");
     out.push_str("# TYPE swx_tasks_by_state gauge\n");
     for (state_name, count) in &by_state {
-        out.push_str(&format!("swx_tasks_by_state{{state=\"{state_name}\"}} {count}\n"));
+        out.push_str(&format!(
+            "swx_tasks_by_state{{state=\"{state_name}\"}} {count}\n"
+        ));
     }
 
     out.push_str("# HELP swx_tokens_used_total Total tokens consumed in this session.\n");
@@ -1981,11 +2177,15 @@ async fn list_library(
     let limit = params.limit.unwrap_or(50);
 
     let mut rows = match params.status.as_deref().filter(|s| !s.is_empty()) {
-        Some(status) => state.store
-            .list_library_entries_by_status(status, limit).await
+        Some(status) => state
+            .store
+            .list_library_entries_by_status(status, limit)
+            .await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?,
-        None => state.store
-            .list_all_library_entries(limit).await
+        None => state
+            .store
+            .list_all_library_entries(limit)
+            .await
             .map_err(|e| ApiError::internal(format!("store error: {e}")))?,
     };
 
@@ -2021,8 +2221,10 @@ async fn show_library_entry(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let row = state.store
-        .get_library_entry(&id).await
+    let row = state
+        .store
+        .get_library_entry(&id)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
 
@@ -2046,8 +2248,10 @@ async fn show_library_entry(
 async fn library_stats(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<swx_store::library::LibraryStats>, ApiError> {
-    let stats = state.store
-        .library_stats().await
+    let stats = state
+        .store
+        .library_stats()
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
     Ok(Json(stats))
 }
@@ -2055,8 +2259,10 @@ async fn library_stats(
 async fn list_principles(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let rows = state.store
-        .list_active_principles().await
+    let rows = state
+        .store
+        .list_active_principles()
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let json: Vec<serde_json::Value> = rows
@@ -2082,8 +2288,10 @@ async fn list_adoptions(
     State(state): State<Arc<AppState>>,
     Path(project): Path<String>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let rows = state.store
-        .list_adoptions_for_project(&project).await
+    let rows = state
+        .store
+        .list_adoptions_for_project(&project)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     let json: Vec<serde_json::Value> = rows
@@ -2106,13 +2314,17 @@ async fn retire_library_entry(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AckJson>, ApiError> {
-    state.store
-        .get_library_entry(&id).await
+    state
+        .store
+        .get_library_entry(&id)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
 
-    state.store
-        .update_library_entry_status(&id, "retired", None).await
+    state
+        .store
+        .update_library_entry_status(&id, "retired", None)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     Ok(Json(AckJson {
@@ -2125,14 +2337,18 @@ async fn promote_library_entry(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AckJson>, ApiError> {
-    state.store
-        .get_library_entry(&id).await
+    state
+        .store
+        .get_library_entry(&id)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
 
     let promoted_at = chrono::Utc::now().to_rfc3339();
-    state.store
-        .update_library_entry_status(&id, "promoted", Some(&promoted_at)).await
+    state
+        .store
+        .update_library_entry_status(&id, "promoted", Some(&promoted_at))
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     Ok(Json(AckJson {
@@ -2145,17 +2361,300 @@ async fn reject_library_entry(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<AckJson>, ApiError> {
-    state.store
-        .get_library_entry(&id).await
+    state
+        .store
+        .get_library_entry(&id)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("library entry '{id}' not found")))?;
 
-    state.store
-        .update_library_entry_status(&id, "rejected", None).await
+    state
+        .store
+        .update_library_entry_status(&id, "rejected", None)
+        .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
 
     Ok(Json(AckJson {
         success: true,
         message: format!("library entry {id} rejected"),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    use swx_core::id::ProjectId;
+    use swx_llm::mock::{MockProvider, MockResponse};
+    use tempfile::tempdir;
+
+    async fn test_app_state() -> (Arc<AppState>, mpsc::Receiver<Message>) {
+        let store = StoreProxy::new_in_memory().unwrap();
+        let (conductor_tx, conductor_rx) = mpsc::channel(8);
+        let (event_tx, _event_rx) = broadcast::channel(8);
+        let mut gateway = LlmGateway::new("mock".into(), None);
+        let mock = Arc::new(MockProvider::new(vec![MockResponse::text("ok")]).with_cycling(true));
+        gateway.add_provider("mock", mock);
+        gateway.set_model_routing(HashMap::new()).await;
+        let skills_dir = tempdir().unwrap();
+        let registry = swx_memory::skills::SkillRegistry::load(skills_dir.path(), None).unwrap();
+
+        let state = Arc::new(AppState {
+            conductor_tx,
+            event_tx,
+            store,
+            start_time: Instant::now(),
+            gateway: Arc::new(gateway),
+            registered_agents: Arc::new(vec![AgentId::Backend]),
+            skill_registry: Arc::new(std::sync::RwLock::new(registry)),
+            stream_fanout: None,
+            task_project_roots: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            default_project_root: None,
+        });
+
+        (state, conductor_rx)
+    }
+
+    async fn insert_task(state: &Arc<AppState>, task: &Task) {
+        state.store.insert_task(task).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pause_task_sends_arbiter_pause_without_local_state_mutation() {
+        let (state, mut conductor_rx) = test_app_state().await;
+        let mut task = Task::new("pause".into(), "pause desc".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        task.agent = Some(AgentId::Backend);
+        insert_task(&state, &task).await;
+
+        let Json(ack) = pause_task(State(state.clone()), Path(task.id.to_string()))
+            .await
+            .unwrap();
+        assert!(ack.success);
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), conductor_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg.kind, MessageKind::ArbiterCommand);
+        assert!(matches!(
+            msg.payload,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Pause)
+        ));
+
+        let persisted = state.store.get_task(&task.id).await.unwrap();
+        assert!(matches!(persisted.state, TaskState::InProgress));
+    }
+
+    #[tokio::test]
+    async fn resume_task_sends_arbiter_resume_for_legacy_user_pause() {
+        let (state, mut conductor_rx) = test_app_state().await;
+        let mut task = Task::new("resume".into(), "resume desc".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::Blocked {
+            reason: "paused by user".into(),
+        });
+        task.agent = Some(AgentId::Backend);
+        insert_task(&state, &task).await;
+
+        let Json(ack) = resume_task(State(state.clone()), Path(task.id.to_string()))
+            .await
+            .unwrap();
+        assert!(ack.success);
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), conductor_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg.kind, MessageKind::ArbiterCommand);
+        assert!(matches!(
+            msg.payload,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Resume)
+        ));
+
+        let persisted = state.store.get_task(&task.id).await.unwrap();
+        assert!(matches!(persisted.state, TaskState::Blocked { .. }));
+    }
+
+    #[tokio::test]
+    async fn resume_task_rejects_dependency_blocked_task() {
+        let (state, _conductor_rx) = test_app_state().await;
+        let mut task = Task::new("blocked".into(), "blocked desc".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::Blocked {
+            reason: "waiting for dependencies".into(),
+        });
+        insert_task(&state, &task).await;
+
+        let err = resume_task(State(state), Path(task.id.to_string()))
+            .await
+            .unwrap_err();
+        let response = err.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn veto_task_sends_arbiter_veto_without_local_state_mutation() {
+        let (state, mut conductor_rx) = test_app_state().await;
+        let mut task = Task::new("veto".into(), "veto desc".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        task.agent = Some(AgentId::Backend);
+        insert_task(&state, &task).await;
+
+        let Json(ack) = veto_task(
+            State(state.clone()),
+            Path(task.id.to_string()),
+            Json(VetoRequest {
+                reason: Some("needs human review".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(ack.success);
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), conductor_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg.kind, MessageKind::ArbiterCommand);
+        assert!(matches!(
+            msg.payload,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Veto {
+                reason,
+                revert: false
+            }) if reason == "needs human review"
+        ));
+
+        let persisted = state.store.get_task(&task.id).await.unwrap();
+        assert!(matches!(persisted.state, TaskState::InProgress));
+    }
+
+    #[tokio::test]
+    async fn approve_task_sends_arbiter_approve_without_local_state_mutation() {
+        let (state, mut conductor_rx) = test_app_state().await;
+        let mut task = Task::new("approve".into(), "approve desc".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        task.agent = Some(AgentId::Backend);
+        insert_task(&state, &task).await;
+
+        let Json(ack) = approve_task(State(state.clone()), Path(task.id.to_string()))
+            .await
+            .unwrap();
+        assert!(ack.success);
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), conductor_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg.kind, MessageKind::ArbiterCommand);
+        assert!(matches!(
+            msg.payload,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Approve)
+        ));
+
+        let persisted = state.store.get_task(&task.id).await.unwrap();
+        assert!(matches!(persisted.state, TaskState::InReview));
+    }
+
+    #[tokio::test]
+    async fn lift_veto_sends_arbiter_command_without_local_state_mutation() {
+        let (state, mut conductor_rx) = test_app_state().await;
+        let mut task = Task::new(
+            "lift veto".into(),
+            "lift veto desc".into(),
+            ProjectId::new(),
+        );
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::ArbiterHold {
+            reason: "needs review".into(),
+        });
+        task.agent = Some(AgentId::Backend);
+        insert_task(&state, &task).await;
+
+        let Json(ack) = lift_veto(State(state.clone()), Path(task.id.to_string()))
+            .await
+            .unwrap();
+        assert!(ack.success);
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), conductor_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg.kind, MessageKind::ArbiterCommand);
+        assert!(matches!(
+            msg.payload,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::LiftVeto)
+        ));
+
+        let persisted = state.store.get_task(&task.id).await.unwrap();
+        assert!(matches!(persisted.state, TaskState::ArbiterHold { .. }));
+    }
+
+    #[tokio::test]
+    async fn reject_task_review_sends_arbiter_reject_without_local_state_mutation() {
+        let (state, mut conductor_rx) = test_app_state().await;
+        let mut task = Task::new("reject".into(), "reject desc".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        task.agent = Some(AgentId::Backend);
+        insert_task(&state, &task).await;
+
+        let Json(ack) = reject_task_review(
+            State(state.clone()),
+            Path(task.id.to_string()),
+            Json(RejectReviewRequest {
+                reason: "needs revision".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(ack.success);
+
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), conductor_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg.kind, MessageKind::ArbiterCommand);
+        assert!(matches!(
+            msg.payload,
+            MessagePayload::ArbiterCommand(swx_core::message::ArbiterCommand::Reject {
+                reason
+            }) if reason == "needs revision"
+        ));
+
+        let persisted = state.store.get_task(&task.id).await.unwrap();
+        assert!(matches!(persisted.state, TaskState::InReview));
+    }
+
+    #[tokio::test]
+    async fn reject_task_review_rejects_non_review_state() {
+        let (state, _conductor_rx) = test_app_state().await;
+        let mut task = Task::new(
+            "reject blocked".into(),
+            "reject blocked desc".into(),
+            ProjectId::new(),
+        );
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        insert_task(&state, &task).await;
+
+        let err = reject_task_review(
+            State(state),
+            Path(task.id.to_string()),
+            Json(RejectReviewRequest {
+                reason: "needs revision".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        let response = err.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
 }

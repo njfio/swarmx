@@ -365,7 +365,12 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"review_request\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::ReviewRequest { description, handoff_summary, .. } = parsed {
+        if let MessagePayload::ReviewRequest {
+            description,
+            handoff_summary,
+            ..
+        } = parsed
+        {
             assert_eq!(description, "Add auth");
             assert_eq!(handoff_summary, "Implemented JWT middleware");
         } else {
@@ -382,7 +387,11 @@ mod tests {
         };
         let json = serde_json::to_string(&payload).unwrap();
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::TaskAssign { description, worktree_path } = parsed {
+        if let MessagePayload::TaskAssign {
+            description,
+            worktree_path,
+        } = parsed
+        {
             assert_eq!(description, "build feature");
             assert_eq!(worktree_path, Some(PathBuf::from("/tmp/worktree-1")));
         } else {
@@ -418,7 +427,12 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"reflection_request\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::ReflectionRequest { task_description, is_retry, .. } = parsed {
+        if let MessagePayload::ReflectionRequest {
+            task_description,
+            is_retry,
+            ..
+        } = parsed
+        {
             assert_eq!(task_description, "Add auth middleware");
             assert!(!is_retry);
         } else {
@@ -475,7 +489,11 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"skill_evolve_request\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::SkillEvolveRequest { trigger, project_id } = parsed {
+        if let MessagePayload::SkillEvolveRequest {
+            trigger,
+            project_id,
+        } = parsed
+        {
             assert_eq!(trigger, "periodic");
             assert_eq!(project_id, "proj-1");
         } else {
@@ -492,7 +510,11 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"skill_evolve_complete\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::SkillEvolveComplete { evolutions_proposed, evolutions_applied } = parsed {
+        if let MessagePayload::SkillEvolveComplete {
+            evolutions_proposed,
+            evolutions_applied,
+        } = parsed
+        {
             assert_eq!(evolutions_proposed, 3);
             assert_eq!(evolutions_applied, 1);
         } else {
@@ -527,7 +549,11 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"scaffold_evolve_request\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::ScaffoldEvolveRequest { trigger, project_id } = parsed {
+        if let MessagePayload::ScaffoldEvolveRequest {
+            trigger,
+            project_id,
+        } = parsed
+        {
             assert_eq!(trigger, "periodic");
             assert_eq!(project_id, "proj-1");
         } else {
@@ -544,7 +570,11 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"scaffold_evolve_complete\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::ScaffoldEvolveComplete { evolutions_proposed, evolutions_applied } = parsed {
+        if let MessagePayload::ScaffoldEvolveComplete {
+            evolutions_proposed,
+            evolutions_applied,
+        } = parsed
+        {
             assert_eq!(evolutions_proposed, 3);
             assert_eq!(evolutions_applied, 1);
         } else {
@@ -579,7 +609,11 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"consolidate_request\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::ConsolidateRequest { trigger, project_id } = parsed {
+        if let MessagePayload::ConsolidateRequest {
+            trigger,
+            project_id,
+        } = parsed
+        {
             assert_eq!(trigger, "periodic");
             assert_eq!(project_id, "proj-1");
         } else {
@@ -597,7 +631,12 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"consolidate_complete\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::ConsolidateComplete { patterns_created, patterns_merged, episodes_archived } = parsed {
+        if let MessagePayload::ConsolidateComplete {
+            patterns_created,
+            patterns_merged,
+            episodes_archived,
+        } = parsed
+        {
             assert_eq!(patterns_created, 3);
             assert_eq!(patterns_merged, 1);
             assert_eq!(episodes_archived, 10);
@@ -634,7 +673,12 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"tree_search_request\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::TreeSearchRequest { task_description, trigger, project_id } = parsed {
+        if let MessagePayload::TreeSearchRequest {
+            task_description,
+            trigger,
+            project_id,
+        } = parsed
+        {
             assert_eq!(task_description, "Implement auth");
             assert_eq!(trigger, "manual");
             assert_eq!(project_id, "proj-1");
@@ -654,7 +698,13 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"tree_search_complete\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::TreeSearchComplete { winner_node_id, branches_explored, max_depth_reached, winner_score } = parsed {
+        if let MessagePayload::TreeSearchComplete {
+            winner_node_id,
+            branches_explored,
+            max_depth_reached,
+            winner_score,
+        } = parsed
+        {
             assert_eq!(winner_node_id, Some("node-42".into()));
             assert_eq!(branches_explored, 6);
             assert_eq!(max_depth_reached, 3);
@@ -675,7 +725,13 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"branch_complete\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::BranchComplete { node_id, passed, score, summary } = parsed {
+        if let MessagePayload::BranchComplete {
+            node_id,
+            passed,
+            score,
+            summary,
+        } = parsed
+        {
             assert_eq!(node_id, "node-7");
             assert!(passed);
             assert!((score - 0.88).abs() < f64::EPSILON);
@@ -695,7 +751,12 @@ mod tests {
         let json = serde_json::to_string(&payload).unwrap();
         assert!(json.contains("\"type\":\"merge_request\""));
         let parsed: MessagePayload = serde_json::from_str(&json).unwrap();
-        if let MessagePayload::MergeRequest { branch, target, repo_path } = parsed {
+        if let MessagePayload::MergeRequest {
+            branch,
+            target,
+            repo_path,
+        } = parsed
+        {
             assert_eq!(branch, "task/01JARXYZ-add-auth");
             assert_eq!(target, "develop");
             assert!(repo_path.is_none());
@@ -715,7 +776,10 @@ mod tests {
         assert!(json.contains("\"trigger\":\"periodic\""));
         let back: MessagePayload = serde_json::from_str(&json).unwrap();
         match back {
-            MessagePayload::LibraryCurateRequest { trigger, project_id } => {
+            MessagePayload::LibraryCurateRequest {
+                trigger,
+                project_id,
+            } => {
                 assert_eq!(trigger, "periodic");
                 assert_eq!(project_id, "proj-123");
             }
@@ -735,7 +799,12 @@ mod tests {
         assert!(json.contains("\"type\":\"library_curate_complete\""));
         let back: MessagePayload = serde_json::from_str(&json).unwrap();
         match back {
-            MessagePayload::LibraryCurateComplete { promoted, adopted, principles_created, conflicts_resolved } => {
+            MessagePayload::LibraryCurateComplete {
+                promoted,
+                adopted,
+                principles_created,
+                conflicts_resolved,
+            } => {
                 assert_eq!(promoted, 2);
                 assert_eq!(adopted, 1);
                 assert_eq!(principles_created, 1);
