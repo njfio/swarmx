@@ -230,6 +230,31 @@ impl LlmProvider for OpenAiOAuthProvider {
             })
             .collect();
 
+        // Validate function_call/function_call_output pairing.
+        // The Responses API rejects requests where a function_call has no matching output.
+        // Context trimming can create orphans — remove them here.
+        let input = {
+            use std::collections::HashSet;
+            let call_ids: HashSet<&str> = input.iter()
+                .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("function_call"))
+                .filter_map(|item| item.get("call_id").and_then(|c| c.as_str()))
+                .collect();
+            let output_ids: HashSet<&str> = input.iter()
+                .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("function_call_output"))
+                .filter_map(|item| item.get("call_id").and_then(|c| c.as_str()))
+                .collect();
+            // Remove function_calls with no output AND function_call_outputs with no call
+            input.into_iter().filter(|item| {
+                let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                let call_id = item.get("call_id").and_then(|c| c.as_str()).unwrap_or("");
+                match item_type {
+                    "function_call" => output_ids.contains(call_id),
+                    "function_call_output" => call_ids.contains(call_id),
+                    _ => true, // keep messages and other items
+                }
+            }).collect::<Vec<_>>()
+        };
+
         let request = ResponsesRequest {
             model: config.model.clone(),
             instructions,
