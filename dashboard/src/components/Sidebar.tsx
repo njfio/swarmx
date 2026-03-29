@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Task, type Agent } from '../api/client';
+import { parseTaskState } from '../utils/taskState';
 
 const STATE_COLORS: Record<string, string> = {
   created: 'bg-zinc-500',
@@ -24,27 +25,15 @@ const POOL_COLORS: Record<string, string> = {
   delivery: 'text-orange-400',
 };
 
-function parseState(state: string): { status: string; reason?: string } {
-  try {
-    const parsed = JSON.parse(state);
-    if (typeof parsed === 'string') return { status: parsed.toLowerCase() };
-    if (typeof parsed === 'object') {
-      const key = Object.keys(parsed)[0];
-      return { status: key.toLowerCase(), reason: parsed[key]?.reason };
-    }
-  } catch { /* ignore */ }
-  return { status: state.toLowerCase() };
-}
-
 function stateColor(state: string): string {
-  const { status } = parseState(state);
-  return STATE_COLORS[status] ?? 'bg-zinc-500';
+  const parsed = parseTaskState(state);
+  return STATE_COLORS[parsed.normalized] ?? 'bg-zinc-500';
 }
 
 function stateLabel(state: string): string {
-  const { status, reason } = parseState(state);
-  const label = status.replace(/_/g, ' ');
-  if (reason) return `${label}: ${reason}`;
+  const parsed = parseTaskState(state);
+  const label = parsed.normalized.replace(/_/g, ' ');
+  if (parsed.embeddedReason) return `${label}: ${parsed.embeddedReason}`;
   return label;
 }
 
@@ -95,8 +84,8 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
   if (tasks) {
     for (const task of tasks) {
       if (task.agent) {
-        const { status } = parseState(task.state);
-        if (['in_progress', 'assigned', 'in_review'].includes(status)) {
+        const parsed = parseTaskState(task.state);
+        if (['in_progress', 'assigned', 'in_review'].includes(parsed.normalized)) {
           const agentName = task.agent.replace(/^@/, '');
           agentTasks.set(agentName, task.title);
         }

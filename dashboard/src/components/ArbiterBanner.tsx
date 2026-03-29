@@ -3,6 +3,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { Task } from '../api/client';
 import { api } from '../api/client';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
+import { getErrorMessage } from '../utils/errors';
+import { parseTaskState } from '../utils/taskState';
 import { StatusNotice } from './StatusNotice';
 
 interface ArbiterBannerProps {
@@ -13,34 +15,6 @@ interface ActionStatus {
   taskId: string;
   tone: 'success' | 'error';
   message: string;
-}
-
-function parseState(state: string): string {
-  try {
-    const parsed = JSON.parse(state);
-    if (typeof parsed === 'string') return parsed;
-    if (typeof parsed === 'object' && parsed !== null) {
-      if ('status' in parsed && typeof parsed.status === 'string') {
-        return parsed.status;
-      }
-      const [firstKey] = Object.keys(parsed);
-      if (firstKey) {
-        return firstKey;
-      }
-    }
-  } catch {
-    // already a plain state label
-  }
-
-  return state;
-}
-
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message) {
-    return error.message;
-  }
-
-  return fallback;
 }
 
 export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
@@ -110,7 +84,7 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
 
   const heldTasks = tasks?.filter(
     (task: Task) => {
-      const state = parseState(task.state).toLowerCase();
+      const state = parseTaskState(task.state).normalized;
       return state === 'arbiter_hold' || state === 'arbiterhold';
     }
   ) ?? [];

@@ -4,6 +4,8 @@ import { api } from '../api/client';
 import { StatusNotice } from '../components/StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
 import { useTaskMessages } from '../hooks/useTaskMessages';
+import { getErrorMessage } from '../utils/errors';
+import { parseTaskState } from '../utils/taskState';
 
 interface TaskDetailProps {
   taskId: string;
@@ -12,27 +14,6 @@ interface TaskDetailProps {
 interface ActionStatus {
   tone: 'success' | 'error';
   message: string;
-}
-
-function parseState(state: string): string {
-  // Handle both old JSON format and new clean string format
-  try {
-    const parsed = JSON.parse(state);
-    if (typeof parsed === 'string') return parsed;
-    if (typeof parsed === 'object') {
-      // Old format: {"status": "arbiter_hold", ...}
-      if (parsed.status) return parsed.status;
-      return Object.keys(parsed)[0];
-    }
-  } catch { /* already a clean string */ }
-  return state;
-}
-
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message) {
-    return error.message;
-  }
-  return fallback;
 }
 
 const STATE_COLORS: Record<string, string> = {
@@ -283,8 +264,9 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     return <div className="p-4 text-zinc-400">Task not found.</div>;
   }
 
-  const stateLabel = parseState(task.state);
-  const stateLower = stateLabel.toLowerCase();
+  const parsedState = parseTaskState(task.state);
+  const stateLabel = parsedState.raw;
+  const stateLower = parsedState.normalized;
   const stateColor = STATE_COLORS[stateLabel] ?? STATE_COLORS[stateLower] ?? 'bg-zinc-500';
   const isTerminal = ['closed', 'cancelled'].includes(stateLower);
   const isPaused = stateLower === 'blocked';
