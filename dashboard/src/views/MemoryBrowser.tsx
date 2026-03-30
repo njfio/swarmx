@@ -2,6 +2,7 @@ import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { BrowseEpisode, Agent } from '../api/client';
+import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
 import { useAgents } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
@@ -602,13 +603,7 @@ export function MemoryBrowser({ taskId }: { taskId?: string | null }) {
 
   // Browse query (used when not searching)
   const browseQuery = useQuery({
-    queryKey: [
-      'memory-browse',
-      agentFilter,
-      projectFilter,
-      outcomeFilter,
-      page,
-    ],
+    queryKey: dashboardQueryKeys.memoryBrowse(agentFilter, projectFilter, outcomeFilter, page),
     queryFn: () =>
       api.browseMemory({
         agent_id: agentFilter || undefined,
@@ -618,15 +613,15 @@ export function MemoryBrowser({ taskId }: { taskId?: string | null }) {
         offset: page * pageSize,
       }),
     enabled: !isSearchMode,
-    refetchInterval: 15_000,
+    refetchInterval: dashboardPollIntervals.memory,
   });
 
   // Search query (used when searching)
   const searchQueryResult = useQuery({
-    queryKey: ['memory-search', debouncedSearch],
+    queryKey: dashboardQueryKeys.memorySearch(debouncedSearch),
     queryFn: () => api.searchMemory(debouncedSearch),
     enabled: isSearchMode,
-    refetchInterval: 15_000,
+    refetchInterval: dashboardPollIntervals.memory,
   });
 
   const activeQuery = isSearchMode ? searchQueryResult : browseQuery;

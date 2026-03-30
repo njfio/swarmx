@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Agent, type AgentMetrics, type Task, type HistoryEvent } from '../api/client';
+import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
 import { useAgents, useEventHistory, useTasks } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
@@ -134,8 +135,6 @@ const PIPELINE_STAGES = [
   { key: 'verified', label: 'Verified', short: 'VER' },
   { key: 'closed', label: 'Closed', short: 'CLS' },
 ];
-
-const REFETCH_INTERVAL = 5_000;
 
 type FilterMode = 'all' | 'busy' | 'idle';
 type SortMode = 'name' | 'tasks' | 'tokens' | 'rate';
@@ -598,7 +597,7 @@ function AgentLogStream({ agentId, taskId }: { agentId: string; taskId?: string 
   // Also fetch recent history for this agent
   const { data: history } = useEventHistory({
     limit: 50,
-    refetchInterval: 10_000,
+    refetchInterval: dashboardPollIntervals.detail,
   });
 
   const filtered = useMemo(() => {
@@ -1067,22 +1066,22 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
     data: agents,
     isLoading: isAgentsLoading,
     error: agentsError,
-  } = useAgents({ refetchInterval: REFETCH_INTERVAL });
+  } = useAgents({ refetchInterval: dashboardPollIntervals.default });
 
   const {
     data: tasks,
     error: tasksError,
-  } = useTasks({ refetchInterval: REFETCH_INTERVAL });
+  } = useTasks({ refetchInterval: dashboardPollIntervals.default });
 
   const {
     data: eventHistory,
     error: eventHistoryError,
-  } = useEventHistory({ limit: 500, refetchInterval: REFETCH_INTERVAL });
+  } = useEventHistory({ limit: 500, refetchInterval: dashboardPollIntervals.default });
 
   const agentIds = useMemo(() => (agents ?? []).map((a) => a.agent_id), [agents]);
 
   const { data: allMetrics } = useQuery({
-    queryKey: ['agent-metrics', agentIds],
+    queryKey: dashboardQueryKeys.agentMetrics(agentIds),
     queryFn: async () => {
       if (agentIds.length === 0) return [];
       const results = await Promise.allSettled(
@@ -1092,7 +1091,7 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
         .filter((r): r is PromiseFulfilledResult<AgentMetrics> => r.status === 'fulfilled')
         .map((r) => r.value);
     },
-    refetchInterval: 30_000,
+    refetchInterval: dashboardPollIntervals.metrics,
     enabled: agentIds.length > 0,
     retry: false,
   });

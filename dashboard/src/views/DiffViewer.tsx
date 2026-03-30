@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
+import { dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
 import { useTasks } from '../hooks/useDashboardData';
 import { getErrorMessage } from '../utils/errors';
 import type { Task } from '../api/client';
@@ -23,7 +24,7 @@ export function DiffViewer({ taskId }: { taskId?: string | null }) {
     isError: diffIsError,
     error: diffError,
   } = useQuery({
-    queryKey: ['task-diff', selectedTask],
+    queryKey: dashboardQueryKeys.taskDiff(selectedTask),
     queryFn: () => api.getTaskDiff(selectedTask!),
     enabled: !!selectedTask,
   });

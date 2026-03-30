@@ -4,6 +4,7 @@ import type { Task } from '../api/client';
 import { api } from '../api/client';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
 import { useTasks } from '../hooks/useDashboardData';
+import { dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
 import { getErrorMessage } from '../utils/errors';
 import { parseTaskState } from '../utils/taskState';
 import { StatusNotice } from './StatusNotice';
@@ -37,8 +38,8 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
         tone: 'success',
         message: 'Veto lifted successfully',
       });
-      queryClient.invalidateQueries({ queryKey: ['tasks'] });
-      queryClient.invalidateQueries({ queryKey: ['task', id] });
+      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.tasks() });
+      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.task(id) });
     },
     onError: (error, id) => {
       setActionStatus({
@@ -64,8 +65,8 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
         tone: 'success',
         message: 'Task cancelled successfully',
       });
-      queryClient.invalidateQueries({ queryKey: ['tasks'] });
-      queryClient.invalidateQueries({ queryKey: ['task', id] });
+      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.tasks() });
+      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.task(id) });
     },
     onError: (error, id) => {
       setActionStatus({

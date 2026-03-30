@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, type Task, type Agent } from '../api/client';
 import { useAgents, useProjects, useTasks } from '../hooks/useDashboardData';
+import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
 import { PanelPlaceholder } from './PanelPlaceholder';
 import { StatusNotice } from './StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
@@ -64,7 +65,7 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
     data: tasks,
     error: tasksError,
     isLoading: isTasksLoading,
-  } = useTasks({ refetchInterval: 3000 });
+  } = useTasks({ refetchInterval: dashboardPollIntervals.fast });
   const { data: agents } = useAgents();
   const { data: projects } = useProjects();
 
@@ -80,7 +81,7 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
         tone: 'success',
         message: 'Task created successfully',
       });
-      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.tasks() });
       onSelectTask(created.task_id);
     } catch (e) {
       setStatus({

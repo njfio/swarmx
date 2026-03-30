@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { dashboardQueryKeys } from './dashboardQueryConfig';
 
 interface SharedQueryOptions {
   refetchInterval?: number;
@@ -15,7 +16,7 @@ export function useTasks(options: TasksQueryOptions = {}) {
   const { state, refetchInterval, enabled = true, staleTime } = options;
 
   return useQuery({
-    queryKey: state ? ['tasks', state] : ['tasks'],
+    queryKey: dashboardQueryKeys.tasks(state),
     queryFn: () => api.listTasks(state),
     enabled,
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
@@ -27,7 +28,7 @@ export function useAgents(options: SharedQueryOptions = {}) {
   const { refetchInterval, enabled = true, staleTime } = options;
 
   return useQuery({
-    queryKey: ['agents'],
+    queryKey: dashboardQueryKeys.agents(),
     queryFn: api.listAgents,
     enabled,
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
@@ -39,7 +40,7 @@ export function useProjects(options: SharedQueryOptions = {}) {
   const { refetchInterval, enabled = true, staleTime } = options;
 
   return useQuery({
-    queryKey: ['projects'],
+    queryKey: dashboardQueryKeys.projects(),
     queryFn: api.listProjects,
     enabled,
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
@@ -51,7 +52,7 @@ export function useSkills(options: SharedQueryOptions = {}) {
   const { refetchInterval, enabled = true, staleTime } = options;
 
   return useQuery({
-    queryKey: ['skills'],
+    queryKey: dashboardQueryKeys.skills(),
     queryFn: api.listSkills,
     enabled,
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
@@ -72,7 +73,7 @@ export function useEventHistory(options: EventHistoryQueryOptions = {}) {
   } = options;
 
   return useQuery({
-    queryKey: ['event-history', limit],
+    queryKey: dashboardQueryKeys.eventHistory(limit),
     queryFn: () => api.getEventHistory(limit),
     enabled,
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
@@ -88,7 +89,7 @@ export function useEvolutions(options: EvolutionsQueryOptions = {}) {
   const { status, refetchInterval, enabled = true, staleTime } = options;
 
   return useQuery({
-    queryKey: status ? ['evolutions', status] : ['evolutions'],
+    queryKey: dashboardQueryKeys.evolutions(status),
     queryFn: () => api.listEvolutions(status),
     enabled,
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
@@ -100,7 +101,7 @@ export function useTaskGraph(options: SharedQueryOptions = {}) {
   const { refetchInterval, enabled = true, staleTime } = options;
 
   return useQuery({
-    queryKey: ['task-graph'],
+    queryKey: dashboardQueryKeys.taskGraph(),
     queryFn: api.getTaskGraph,
     enabled,
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
