@@ -1,5 +1,7 @@
 import { useState, useCallback, Component, type ErrorInfo, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
+import { PanelPlaceholder } from '../components/PanelPlaceholder';
+import { StatusNotice } from '../components/StatusNotice';
 import { useEventStore, type SseEvent } from '../stores/events';
 import type { RichMessage } from '../api/client';
 import { useTaskMessages } from '../hooks/useTaskMessages';
@@ -395,25 +397,32 @@ function ExpandedTrace({ taskId }: { taskId: string }) {
 
   if (loading) {
     return (
-      <div className="px-4 py-3 text-xs text-zinc-500 animate-pulse">
-        Loading message trace...
-      </div>
+      <PanelPlaceholder
+        message="Loading message trace..."
+        size="xs"
+        animated
+        className="px-4 py-3"
+      />
     );
   }
 
   if (isError) {
     return (
-      <div className="px-4 py-3 text-xs text-red-400">
-        Failed to load messages: {error instanceof Error ? error.message : 'Unknown error'}
-      </div>
+      <StatusNotice
+        tone="error"
+        message={`Failed to load messages: ${error instanceof Error ? error.message : 'Unknown error'}`}
+        className="mx-4 my-3"
+      />
     );
   }
 
   if (!messages || messages.length === 0) {
     return (
-      <div className="px-4 py-3 text-xs text-zinc-600">
-        No messages recorded for this task.
-      </div>
+      <PanelPlaceholder
+        message="No messages recorded for this task."
+        size="xs"
+        className="px-4 py-3 text-zinc-600"
+      />
     );
   }
 
@@ -466,9 +475,10 @@ export function Timeline({ taskId }: { taskId?: string | null }) {
 
   if (events.length === 0) {
     return (
-      <div className="p-4 text-zinc-500">
-        {taskId ? 'No events for this task yet.' : 'No events yet. Events will appear here when tasks are running.'}
-      </div>
+      <PanelPlaceholder
+        message={taskId ? 'No events for this task yet.' : 'No events yet. Events will appear here when tasks are running.'}
+        className="p-4"
+      />
     );
   }
 
