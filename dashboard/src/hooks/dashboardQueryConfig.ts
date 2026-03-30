@@ -7,6 +7,15 @@ export const dashboardPollIntervals = {
   metrics: 30_000,
 } as const;
 
+export const dashboardStaleTimes = {
+  directory: 60_000,
+} as const;
+
+export const dashboardRetryPolicy = {
+  default: 2,
+  metrics: false,
+} as const;
+
 export const dashboardQueryKeys = {
   agents: () => ['agents'] as const,
   tasks: (state?: string) => {

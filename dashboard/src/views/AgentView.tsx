@@ -1,7 +1,11 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Agent, type AgentMetrics, type Task, type HistoryEvent } from '../api/client';
-import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
+import {
+  dashboardPollIntervals,
+  dashboardQueryKeys,
+  dashboardRetryPolicy,
+} from '../hooks/dashboardQueryConfig';
 import { useAgents, useEventHistory, useTasks } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
@@ -1093,7 +1097,7 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
     },
     refetchInterval: dashboardPollIntervals.metrics,
     enabled: agentIds.length > 0,
-    retry: false,
+    retry: dashboardRetryPolicy.metrics,
   });
 
   // Build lookup maps
