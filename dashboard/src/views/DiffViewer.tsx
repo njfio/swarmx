@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { PanelPlaceholder } from '../components/PanelPlaceholder';
+import { StatusNotice } from '../components/StatusNotice';
+import { getErrorMessage } from '../utils/errors';
 import type { Task } from '../api/client';
 
 export function DiffViewer({ taskId }: { taskId?: string | null }) {
@@ -16,7 +19,12 @@ export function DiffViewer({ taskId }: { taskId?: string | null }) {
     queryFn: () => api.listTasks(),
   });
 
-  const { data: diff, isLoading: diffLoading } = useQuery({
+  const {
+    data: diff,
+    isLoading: diffLoading,
+    isError: diffIsError,
+    error: diffError,
+  } = useQuery({
     queryKey: ['task-diff', selectedTask],
     queryFn: () => api.getTaskDiff(selectedTask!),
     enabled: !!selectedTask,
@@ -50,20 +58,33 @@ export function DiffViewer({ taskId }: { taskId?: string | null }) {
           </button>
         ))}
         {(!tasksWithBranch || tasksWithBranch.length === 0) && (
-          <div className="p-4 text-sm text-zinc-500">No tasks available</div>
+          <PanelPlaceholder message="No tasks available" className="p-4" />
         )}
       </div>
 
       {/* Diff display */}
       <div className="flex-1 overflow-hidden flex flex-col min-h-0 min-w-0">
         {!selectedTask && (
-          <div className="flex-1 flex items-center justify-center text-zinc-500">
-            Select a task to view its diff
-          </div>
+          <PanelPlaceholder
+            message="Select a task to view its diff"
+            centered
+            className="flex-1"
+          />
         )}
         {selectedTask && diffLoading && (
-          <div className="flex-1 flex items-center justify-center text-zinc-500">
-            Loading diff...
+          <PanelPlaceholder
+            message="Loading diff..."
+            centered
+            animated
+            className="flex-1"
+          />
+        )}
+        {selectedTask && diffIsError && (
+          <div className="p-4">
+            <StatusNotice
+              tone="error"
+              message={`Failed to load diff: ${getErrorMessage(diffError, 'Unknown error')}`}
+            />
           </div>
         )}
         {selectedTask && diff && (
@@ -107,11 +128,11 @@ export function DiffViewer({ taskId }: { taskId?: string | null }) {
                   })}
                 </pre>
               ) : (
-                <div className="flex-1 flex items-center justify-center text-zinc-500 p-8">
-                  {diff.branch
-                    ? 'No changes on this branch yet'
-                    : 'No branch assigned to this task'}
-                </div>
+                <PanelPlaceholder
+                  message={diff.branch ? 'No changes on this branch yet' : 'No branch assigned to this task'}
+                  centered
+                  className="flex-1 p-8"
+                />
               )}
             </div>
           </>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
 import { useTaskMessages } from '../hooks/useTaskMessages';
@@ -551,13 +552,18 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
             <span className="text-zinc-600 font-normal ml-1">({messages?.length ?? 0})</span>
           </h3>
           {messagesLoading ? (
-            <div className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-500 animate-pulse">
-              Loading message history...
-            </div>
+            <PanelPlaceholder
+              message="Loading message history..."
+              size="xs"
+              animated
+              className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2"
+            />
           ) : !messages || messages.length === 0 ? (
-            <div className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-500">
-              No message history yet.
-            </div>
+            <PanelPlaceholder
+              message="No message history yet."
+              size="xs"
+              className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2"
+            />
           ) : (
             <div className="space-y-1.5 max-h-96 overflow-y-auto">
               {messages.map((msg) => (

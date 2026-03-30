@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import type { Evolution } from '../api/client';
 
 // --- Status badge colors ---
@@ -245,7 +246,12 @@ export function EvolutionView() {
 
       {/* Loading */}
       {isLoading && (
-        <div className="text-sm text-zinc-500 py-12 text-center">Loading evolutions...</div>
+        <PanelPlaceholder
+          message="Loading evolutions..."
+          centered
+          animated
+          className="py-12"
+        />
       )}
 
       {/* Empty state */}
@@ -268,9 +274,11 @@ export function EvolutionView() {
 
       {/* Filtered-empty state */}
       {!isLoading && evolutions && evolutions.length > 0 && sorted.length === 0 && (
-        <div className="py-12 text-center text-sm text-zinc-500">
-          No {FILTER_TABS.find((t) => t.key === activeFilter)?.label.toLowerCase()} evolutions
-        </div>
+        <PanelPlaceholder
+          message={`No ${FILTER_TABS.find((t) => t.key === activeFilter)?.label.toLowerCase()} evolutions`}
+          centered
+          className="py-12"
+        />
       )}
 
       {/* Evolution cards */}
