@@ -1,74 +1,57 @@
 ---
 name: chrome-devtools-debugging
-description: Use Chrome DevTools Protocol (CDP) via Playwright to capture console logs, network errors, performance metrics, and runtime exceptions. Triggers on web project Gate 3 failures.
+description: Use Chrome DevTools Protocol through Playwright to capture richer browser diagnostics such as console errors, failed requests, coverage, and performance metrics when normal logs are insufficient.
 owner: any
-trigger: code_changed
+trigger: null
+version: 2
 ---
 
-# Chrome DevTools Debugging via CDP
+# Chrome DevTools Debugging
 
-Use Playwright's CDP session to get deep browser diagnostics beyond basic page errors.
+Use this when browser issues need deeper diagnostics than standard Playwright assertions or console output.
 
-## Console & Error Capture
+## Good Uses
+
+- runtime exceptions that are hard to reproduce from server logs
+- failed network requests or suspicious slow responses
+- memory or performance regressions
+- JS coverage or dead-code investigation
+- canvas, WebGL, or rendering issues in Chromium
+
+## Core Patterns
+
+### Console and page errors
 ```javascript
 const client = await page.context().newCDPSession(page);
 
-// Capture ALL console output including stack traces
 page.on('console', msg => {
-    const type = msg.type();
-    const text = msg.text();
-    const location = msg.location();
-    console.log(`[${type}] ${text} (${location.url}:${location.lineNumber})`);
+  console.log(`[${msg.type()}] ${msg.text()}`);
 });
 
-// Capture uncaught exceptions with full stack
 page.on('pageerror', error => {
-    console.log('[PAGE ERROR]', error.message);
-    console.log(error.stack);
+  console.log('[PAGE ERROR]', error.message);
+  console.log(error.stack);
 });
 ```
 
-## Network Inspection
+### Failed requests
 ```javascript
-// Monitor failed network requests
 page.on('requestfailed', request => {
-    console.log('[NETWORK FAIL]', request.url(), request.failure().errorText);
-});
-
-// Monitor slow responses
-page.on('response', response => {
-    const timing = response.timing();
-    if (timing && timing.responseEnd > 2000) {
-        console.log('[SLOW]', response.url(), timing.responseEnd + 'ms');
-    }
+  console.log('[NETWORK FAIL]', request.url(), request.failure()?.errorText);
 });
 ```
 
-## Performance Metrics
+### Performance metrics
 ```javascript
-const client = await page.context().newCDPSession(page);
 await client.send('Performance.enable');
 const { metrics } = await client.send('Performance.getMetrics');
-const jsHeap = metrics.find(m => m.name === 'JSHeapUsedSize');
-console.log('JS Heap:', (jsHeap.value / 1024 / 1024).toFixed(1) + 'MB');
 ```
 
-## JS Coverage
+### JS coverage
 ```javascript
 await page.coverage.startJSCoverage();
-// ... interact with page ...
+// ... interact with the page ...
 const coverage = await page.coverage.stopJSCoverage();
-const unused = coverage.filter(entry => {
-    const total = entry.text.length;
-    const used = entry.ranges.reduce((sum, r) => sum + r.end - r.start, 0);
-    return used / total < 0.5; // Less than 50% used
-});
-unused.forEach(f => console.log('[UNUSED JS]', f.url));
 ```
 
-## When to Use
-- WebGL/Canvas errors (CONTEXT_LOST, Framebuffer errors)
-- Asset loading failures (404, CORS)
-- Runtime exceptions that don't surface in basic console.error
-- Performance profiling (slow renders, memory leaks)
-- Dead code detection
+Start with the smallest useful capture and add more only when needed.

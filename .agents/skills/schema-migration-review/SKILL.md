@@ -1,22 +1,35 @@
 ---
 name: schema-migration-review
-description: Review database schema changes and migrations for correctness, reversibility, and data safety. Triggers when migration or schema files change.
+description: Review schema and migration changes for safety, reversibility, rollout risk, and data integrity. Trigger when schema files or migrations change.
 owner: any
 trigger: schema_changed
-version: 1
+version: 2
 ---
 
 # Schema Migration Review
 
-When schema or migration files change, verify safety and correctness.
+Use this when schema or migration files change.
 
 ## Workflow
 
-1. Read the migration files to understand what changes are being made
-2. Check for:
-   - Destructive operations (DROP TABLE, DROP COLUMN) without backup plan
-   - Missing rollback/down migration
-   - Index additions on large tables (may need concurrent index creation)
-   - NOT NULL additions without default values on existing tables
-3. Verify the migration is idempotent where possible
-4. Flag any data loss risks
+1. Identify the exact schema change:
+   new tables, dropped columns, renamed fields, new constraints, backfills, or index changes.
+2. Check safety risks:
+   - destructive operations without a rollback or recovery plan
+   - `NOT NULL` additions on existing data
+   - data rewrites or backfills that may fail mid-flight
+   - long-running or locking index/table changes
+3. Check reversibility:
+   can the migration be rolled back, or is the forward-only nature at least documented?
+4. Check rollout assumptions:
+   whether old and new application versions can coexist during deploy.
+5. Report data-loss or deploy-order risks explicitly.
+
+## Report
+
+- change summary
+- safety concerns
+- rollback story
+- rollout or sequencing concerns
+
+This skill is about migration safety, not just scanning for SQL keywords.
