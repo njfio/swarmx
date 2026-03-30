@@ -1,8 +1,9 @@
 ---
 name: playwright-browser-automation
 description: Use Playwright for browser automation, end-to-end testing, visual regression testing, and web scraping. Covers page navigation, element interaction, network interception, screenshot comparison, and multi-browser testing. Triggers when writing E2E tests, automating browser workflows, or validating UI behavior programmatically.
-owner: "@tester"
-triggers: []
+owner: tester
+trigger: null
+version: 1
 ---
 
 npm init playwright@latest

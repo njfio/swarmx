@@ -1431,9 +1431,6 @@ async fn main() -> anyhow::Result<()> {
     // Wire shared skill registry to Conductor (shared with HTTP API for live invocation counts)
     conductor.set_shared_skill_registry(shared_skill_registry.clone());
 
-    // Wire shared skill registry to ActivateSkillTool global (all agents record invocations)
-    swx_actors::tools::activate_skill::set_global_shared_registry(shared_skill_registry.clone());
-
     // Evolution agents: Reflection, SkillEvolver, ScaffoldEvolver, ConsolidationAgent
     conductor.set_evolution_config(evolution_config.clone());
 

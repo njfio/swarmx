@@ -1,26 +1,14 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use swx_memory::skills::SkillRegistry;
 
 use super::Tool;
 
-/// Global shared skill registry, set once at daemon startup.
-/// Used by all `ActivateSkillTool` instances to record invocations for dashboard telemetry.
-static SHARED_REGISTRY: OnceLock<Arc<std::sync::RwLock<SkillRegistry>>> = OnceLock::new();
-
-/// Set the global shared skill registry. Called once at daemon startup.
-/// Subsequent calls are silently ignored (OnceLock semantics).
-pub fn set_global_shared_registry(registry: Arc<std::sync::RwLock<SkillRegistry>>) {
-    let _ = SHARED_REGISTRY.set(registry);
-}
-
 /// Tool that lets agents load a skill's full SKILL.md body and references.
 /// Stage 2 + Stage 3 activation per PRD §14.1.
 pub struct ActivateSkillTool {
     registry: Arc<SkillRegistry>,
-    /// Shared mutable registry for recording invocations (dashboard telemetry).
-    shared_registry: Option<Arc<std::sync::RwLock<SkillRegistry>>>,
     /// Shared tracker for skill activations — drained by AgentRunner after execution.
     pub skills_tracker: Arc<Mutex<Vec<String>>>,
 }
@@ -29,14 +17,8 @@ impl ActivateSkillTool {
     pub fn new(registry: Arc<SkillRegistry>, skills_tracker: Arc<Mutex<Vec<String>>>) -> Self {
         Self {
             registry,
-            shared_registry: None,
             skills_tracker,
         }
-    }
-
-    pub fn with_shared_registry(mut self, shared: Arc<std::sync::RwLock<SkillRegistry>>) -> Self {
-        self.shared_registry = Some(shared);
-        self
     }
 }
 
@@ -69,14 +51,14 @@ impl Tool for ActivateSkillTool {
             .and_then(|v| v.as_str())
             .ok_or_else(|| "missing required parameter: skill_name".to_string())?;
 
-        // Stage 2: load full SKILL.md body
-        let body = self.registry.load_body(skill_name).map_err(|_| {
-            let available: Vec<&str> = self
+        let skill = self.registry.resolve(skill_name).ok_or_else(|| {
+            let mut available: Vec<String> = self
                 .registry
                 .all()
                 .iter()
-                .map(|s| s.name.as_str())
+                .map(|s| format!("{} ({})", s.id, s.name))
                 .collect();
+            available.sort();
             format!(
                 "skill '{}' not found. Available skills: {}",
                 skill_name,
@@ -88,30 +70,25 @@ impl Tool for ActivateSkillTool {
             )
         })?;
 
-        // Stage 3: load references
-        let refs = self
+        let skill_id = skill.id.clone();
+
+        // Stage 2: load full SKILL.md body
+        let body = self
             .registry
-            .load_references(skill_name)
-            .unwrap_or_default();
+            .load_body(&skill_id)
+            .map_err(|e| e.to_string())?;
+
+        // Stage 3: load references
+        let refs = self.registry.load_references(&skill_id).unwrap_or_default();
 
         // Track this activation — AgentRunner drains this into the handoff,
-        // and the Conductor records the invocation in the shared RwLock registry.
+        // and the Conductor records aggregate telemetry only when a skill
+        // execution actually completes or a handoff explicitly reports usage.
         if let Ok(mut tracker) = self.skills_tracker.lock() {
-            tracker.push(skill_name.to_string());
-        }
-        // Record invocation in shared registry for dashboard telemetry.
-        // Prefer the instance-level shared_registry if set; fall back to the global one.
-        let shared = self
-            .shared_registry
-            .as_ref()
-            .or_else(|| SHARED_REGISTRY.get());
-        if let Some(shared) = shared {
-            if let Ok(mut reg) = shared.write() {
-                reg.record_invocation(skill_name, true);
-            }
+            tracker.push(skill_id.clone());
         }
 
-        let mut result = format!("# Skill: {}\n\n{}", skill_name, body);
+        let mut result = format!("# Skill: {}\n\n{}", skill_id, body);
         for (name, content) in &refs {
             result.push_str(&format!("\n\n--- Reference: {} ---\n{}", name, content));
         }
@@ -186,5 +163,30 @@ mod tests {
         let result = tool.execute(serde_json::json!({})).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("missing required parameter"));
+    }
+
+    #[tokio::test]
+    async fn activate_skill_resolves_by_name_and_tracks_canonical_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("skill-id");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: human-friendly-skill\ndescription: A test skill\nowner: any\n---\n\n## Instructions\n\nDo the thing.\n",
+        )
+        .unwrap();
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        let tracker = Arc::new(Mutex::new(Vec::new()));
+        let tool = ActivateSkillTool::new(Arc::new(registry), tracker.clone());
+
+        let result = tool
+            .execute(serde_json::json!({"skill_name": "human-friendly-skill"}))
+            .await;
+        assert!(result.is_ok());
+        assert!(result.unwrap().contains("# Skill: skill-id"));
+
+        let tracked = tracker.lock().unwrap();
+        assert_eq!(tracked.as_slice(), ["skill-id"]);
     }
 }

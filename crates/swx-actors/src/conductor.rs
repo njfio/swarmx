@@ -1441,7 +1441,7 @@ impl Conductor {
                         let skill_list: Vec<String> = skills
                             .iter()
                             .take(5)
-                            .map(|s| format!("- {} — {}", s.name, s.description))
+                            .map(|s| format!("- {} — {}", s.id, s.description))
                             .collect();
                         let skills_text = format!(
                             "\n## Available Skills\nYou can activate these skills using the activate_skill tool:\n{}\n",
