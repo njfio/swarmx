@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { api, type Task, type Agent } from '../api/client';
 import { useAgents, useProjects, useTasks } from '../hooks/useDashboardData';
-import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
+import { dashboardPollIntervals } from '../hooks/dashboardQueryConfig';
+import { useDashboardInvalidation } from '../hooks/useDashboardInvalidation';
 import { PanelPlaceholder } from './PanelPlaceholder';
 import { StatusNotice } from './StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
@@ -54,7 +54,7 @@ interface SidebarStatus {
 }
 
 export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
-  const queryClient = useQueryClient();
+  const { invalidateTasks } = useDashboardInvalidation();
   const [showCreate, setShowCreate] = useState(false);
   const [newTaskDesc, setNewTaskDesc] = useState('');
   const [selectedProject, setSelectedProject] = useState('');
@@ -81,7 +81,7 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
         tone: 'success',
         message: 'Task created successfully',
       });
-      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.tasks() });
+      void invalidateTasks();
       onSelectTask(created.task_id);
     } catch (e) {
       setStatus({

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
 import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
+import { useDashboardInvalidation } from '../hooks/useDashboardInvalidation';
 import { useTaskMessages } from '../hooks/useTaskMessages';
 import { getErrorMessage } from '../utils/errors';
 import { parseTaskState } from '../utils/taskState';
@@ -89,7 +90,7 @@ function TaskDetailLoadingShell() {
 }
 
 export function TaskDetail({ taskId }: TaskDetailProps) {
-  const queryClient = useQueryClient();
+  const { invalidateTask } = useDashboardInvalidation();
   const [actionStatus, setActionStatus] = useAutoClearingStatus<ActionStatus>();
   const [feedbackText, setFeedbackText] = useState('');
   const [vetoReason, setVetoReason] = useState('');
@@ -114,17 +115,12 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     error: messagesError,
   } = useTaskMessages(taskId);
 
-  const invalidateTask = () => {
-    queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.task(taskId) });
-    queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.tasks() });
-  };
-
   const vetoMutation = useMutation({
     mutationFn: (reason: string) => api.vetoTask(taskId, reason),
     onMutate: () => setActionStatus(null),
     onSuccess: () => {
       setActionStatus({ tone: 'success', message: 'Task vetoed successfully' });
-      invalidateTask();
+      void invalidateTask(taskId);
     },
     onError: (error) => {
       setActionStatus({
@@ -139,7 +135,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     onMutate: () => setActionStatus(null),
     onSuccess: () => {
       setActionStatus({ tone: 'success', message: 'Task approved successfully' });
-      invalidateTask();
+      void invalidateTask(taskId);
     },
     onError: (error) => {
       setActionStatus({
@@ -156,7 +152,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
       setShowRejectInput(false);
       setRejectReason('');
       setActionStatus({ tone: 'success', message: 'Review rejected successfully' });
-      invalidateTask();
+      void invalidateTask(taskId);
     },
     onError: (error) => {
       setActionStatus({
@@ -171,7 +167,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     onMutate: () => setActionStatus(null),
     onSuccess: () => {
       setActionStatus({ tone: 'success', message: 'Task paused successfully' });
-      invalidateTask();
+      void invalidateTask(taskId);
     },
     onError: (error) => {
       setActionStatus({
@@ -186,7 +182,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     onMutate: () => setActionStatus(null),
     onSuccess: () => {
       setActionStatus({ tone: 'success', message: 'Veto lifted successfully' });
-      invalidateTask();
+      void invalidateTask(taskId);
     },
     onError: (error) => {
       setActionStatus({
@@ -201,7 +197,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     onMutate: () => setActionStatus(null),
     onSuccess: () => {
       setActionStatus({ tone: 'success', message: 'Task resumed successfully' });
-      invalidateTask();
+      void invalidateTask(taskId);
     },
     onError: (error) => {
       setActionStatus({
@@ -216,7 +212,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     onMutate: () => setActionStatus(null),
     onSuccess: () => {
       setActionStatus({ tone: 'success', message: 'Task cancelled successfully' });
-      invalidateTask();
+      void invalidateTask(taskId);
     },
     onError: (error) => {
       setActionStatus({
@@ -232,7 +228,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     onSuccess: () => {
       setFeedbackText('');
       setActionStatus({ tone: 'success', message: 'Feedback sent successfully' });
-      invalidateTask();
+      void invalidateTask(taskId);
     },
     onError: (error) => {
       setActionStatus({

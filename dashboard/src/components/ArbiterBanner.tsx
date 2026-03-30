@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import type { Task } from '../api/client';
 import { api } from '../api/client';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
 import { useTasks } from '../hooks/useDashboardData';
-import { dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
+import { useDashboardInvalidation } from '../hooks/useDashboardInvalidation';
 import { getErrorMessage } from '../utils/errors';
 import { parseTaskState } from '../utils/taskState';
 import { StatusNotice } from './StatusNotice';
@@ -20,7 +20,7 @@ interface ActionStatus {
 }
 
 export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
-  const queryClient = useQueryClient();
+  const { invalidateTask } = useDashboardInvalidation();
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useAutoClearingStatus<ActionStatus>();
 
@@ -38,8 +38,7 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
         tone: 'success',
         message: 'Veto lifted successfully',
       });
-      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.tasks() });
-      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.task(id) });
+      void invalidateTask(id);
     },
     onError: (error, id) => {
       setActionStatus({
@@ -65,8 +64,7 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
         tone: 'success',
         message: 'Task cancelled successfully',
       });
-      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.tasks() });
-      queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.task(id) });
+      void invalidateTask(id);
     },
     onError: (error, id) => {
       setActionStatus({
