@@ -48,6 +48,17 @@ interface TaskActionPolicy {
   canSendFeedback: boolean;
 }
 
+interface InlineReasonActionProps {
+  value: string;
+  placeholder: string;
+  disabled: boolean;
+  accentClassName: string;
+  confirmClassName: string;
+  onChange: (value: string) => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
 const STATE_COLORS: Record<string, string> = {
   created:      'bg-zinc-500',
   assigned:     'bg-blue-500',
@@ -114,6 +125,55 @@ function TaskDetailLoadingShell() {
         <div className="h-24 rounded bg-zinc-800/50" />
         <div className="h-9 rounded bg-zinc-800/60" />
       </div>
+    </div>
+  );
+}
+
+function InlineReasonAction({
+  value,
+  placeholder,
+  disabled,
+  accentClassName,
+  confirmClassName,
+  onChange,
+  onConfirm,
+  onCancel,
+}: InlineReasonActionProps) {
+  const canConfirm = value.trim().length > 0 && !disabled;
+
+  return (
+    <div className="flex gap-2">
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        disabled={disabled}
+        className={`flex-1 px-3 py-1.5 text-xs rounded bg-zinc-800 border border-zinc-700 text-zinc-200 placeholder-zinc-500 focus:outline-none ${accentClassName}`}
+        autoFocus
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && value.trim()) {
+            onConfirm();
+          }
+          if (e.key === 'Escape') {
+            onCancel();
+          }
+        }}
+      />
+      <button
+        onClick={onConfirm}
+        disabled={!canConfirm}
+        className={`px-3 py-1.5 text-xs font-medium text-white rounded transition-colors disabled:opacity-50 ${confirmClassName}`}
+      >
+        Confirm
+      </button>
+      <button
+        onClick={onCancel}
+        disabled={disabled}
+        className="px-2 py-1.5 text-xs text-zinc-500 hover:text-zinc-300"
+      >
+        Cancel
+      </button>
     </div>
   );
 }
@@ -271,6 +331,30 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   useEffect(() => {
     setActionStatus(null);
   }, [taskId]);
+
+  const submitVeto = () => {
+    const trimmed = vetoReason.trim();
+    if (!trimmed) return;
+    vetoMutation.mutate(trimmed);
+    setShowVetoInput(false);
+    setVetoReason('');
+  };
+
+  const cancelVeto = () => {
+    setShowVetoInput(false);
+    setVetoReason('');
+  };
+
+  const submitReject = () => {
+    const trimmed = rejectReason.trim();
+    if (!trimmed) return;
+    rejectMutation.mutate(trimmed);
+  };
+
+  const cancelReject = () => {
+    setShowRejectInput(false);
+    setRejectReason('');
+  };
 
   if (taskLoading) {
     return <TaskDetailLoadingShell />;
@@ -436,89 +520,29 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
 
           {/* Veto reason input */}
           {showVetoInput && (
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={vetoReason}
-                onChange={(e) => setVetoReason(e.target.value)}
-                placeholder="Reason for veto..."
-                disabled={isAnyControlPending}
-                className="flex-1 px-3 py-1.5 text-xs rounded bg-zinc-800 border border-zinc-700 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-red-500"
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && vetoReason.trim()) {
-                    vetoMutation.mutate(vetoReason.trim());
-                    setShowVetoInput(false);
-                    setVetoReason('');
-                  }
-                  if (e.key === 'Escape') {
-                    setShowVetoInput(false);
-                    setVetoReason('');
-                  }
-                }}
-              />
-              <button
-                onClick={() => {
-                  if (vetoReason.trim()) {
-                    vetoMutation.mutate(vetoReason.trim());
-                    setShowVetoInput(false);
-                    setVetoReason('');
-                  }
-                }}
-                disabled={!vetoReason.trim() || isAnyControlPending}
-                className="px-3 py-1.5 text-xs font-medium bg-red-700 hover:bg-red-600 text-white rounded transition-colors disabled:opacity-50"
-              >
-                Confirm
-              </button>
-              <button
-                onClick={() => { setShowVetoInput(false); setVetoReason(''); }}
-                disabled={isAnyControlPending}
-                className="px-2 py-1.5 text-xs text-zinc-500 hover:text-zinc-300"
-              >
-                Cancel
-              </button>
-            </div>
+            <InlineReasonAction
+              value={vetoReason}
+              placeholder="Reason for veto..."
+              disabled={isAnyControlPending}
+              accentClassName="focus:border-red-500"
+              confirmClassName="bg-red-700 hover:bg-red-600"
+              onChange={setVetoReason}
+              onConfirm={submitVeto}
+              onCancel={cancelVeto}
+            />
           )}
 
           {showRejectInput && (
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={rejectReason}
-                onChange={(e) => setRejectReason(e.target.value)}
-                placeholder="Reason for rejection..."
-                disabled={isAnyControlPending}
-                className="flex-1 px-3 py-1.5 text-xs rounded bg-zinc-800 border border-zinc-700 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-rose-500"
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && rejectReason.trim()) {
-                    rejectMutation.mutate(rejectReason.trim());
-                  }
-                  if (e.key === 'Escape') {
-                    setShowRejectInput(false);
-                    setRejectReason('');
-                  }
-                }}
-              />
-              <button
-                onClick={() => {
-                  if (rejectReason.trim()) {
-                    rejectMutation.mutate(rejectReason.trim());
-                  }
-                }}
-                disabled={!rejectReason.trim() || isAnyControlPending}
-                className="px-3 py-1.5 text-xs font-medium bg-rose-700 hover:bg-rose-600 text-white rounded transition-colors disabled:opacity-50"
-              >
-                Confirm
-              </button>
-              <button
-                onClick={() => { setShowRejectInput(false); setRejectReason(''); }}
-                disabled={isAnyControlPending}
-                className="px-2 py-1.5 text-xs text-zinc-500 hover:text-zinc-300"
-              >
-                Cancel
-              </button>
-            </div>
+            <InlineReasonAction
+              value={rejectReason}
+              placeholder="Reason for rejection..."
+              disabled={isAnyControlPending}
+              accentClassName="focus:border-rose-500"
+              confirmClassName="bg-rose-700 hover:bg-rose-600"
+              onChange={setRejectReason}
+              onConfirm={submitReject}
+              onCancel={cancelReject}
+            />
           )}
         </div>
       )}
