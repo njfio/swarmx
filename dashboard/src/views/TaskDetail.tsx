@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { api } from '../api/client';
+import type { RichMessage } from '../api/client';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
@@ -100,6 +101,13 @@ interface TaskActionSectionProps {
   onRejectReasonChange: (value: string) => void;
   onSubmitReject: () => void;
   onCancelReject: () => void;
+}
+
+interface TaskMessageHistoryProps {
+  messages?: RichMessage[];
+  isLoading: boolean;
+  isError: boolean;
+  error: unknown;
 }
 
 const STATE_COLORS: Record<string, string> = {
@@ -400,6 +408,66 @@ function InlineReasonAction({
       >
         Cancel
       </button>
+    </div>
+  );
+}
+
+function TaskMessageHistory({
+  messages,
+  isLoading,
+  isError,
+  error,
+}: TaskMessageHistoryProps) {
+  if (isError) {
+    return (
+      <StatusNotice
+        tone="error"
+        message={`Failed to load message history: ${getErrorMessage(error, 'Unknown error')}`}
+      />
+    );
+  }
+
+  return (
+    <div>
+      <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-2">
+        Message History
+        <span className="text-zinc-600 font-normal ml-1">({messages?.length ?? 0})</span>
+      </h3>
+      {isLoading ? (
+        <PanelPlaceholder
+          message="Loading message history..."
+          size="xs"
+          animated
+          className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2"
+        />
+      ) : !messages || messages.length === 0 ? (
+        <PanelPlaceholder
+          message="No message history yet."
+          size="xs"
+          className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2"
+        />
+      ) : (
+        <div className="space-y-1.5 max-h-96 overflow-y-auto">
+          {messages.map((message) => (
+            <div key={message.id} className="p-2 bg-zinc-800/60 rounded text-xs border border-zinc-800">
+              <div className="flex justify-between text-zinc-500">
+                <span className="font-mono">
+                  @{message.from_agent} → @{message.to_agent}
+                </span>
+                <span>{new Date(message.timestamp).toLocaleTimeString()}</span>
+              </div>
+              <div className="text-zinc-300 mt-1">
+                <span className="text-zinc-500">{message.kind}</span>
+                {message.payload && (
+                  <span className="text-zinc-400 ml-1">
+                    {JSON.stringify(message.payload).slice(0, 200)}
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -711,57 +779,12 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
         </div>
       )}
 
-      {/* Message history */}
-      {messagesIsError && (
-        <StatusNotice
-          tone="error"
-          message={`Failed to load message history: ${getErrorMessage(messagesError, 'Unknown error')}`}
-        />
-      )}
-
-      {!messagesIsError && (
-        <div>
-          <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-2">
-            Message History
-            <span className="text-zinc-600 font-normal ml-1">({messages?.length ?? 0})</span>
-          </h3>
-          {messagesLoading ? (
-            <PanelPlaceholder
-              message="Loading message history..."
-              size="xs"
-              animated
-              className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2"
-            />
-          ) : !messages || messages.length === 0 ? (
-            <PanelPlaceholder
-              message="No message history yet."
-              size="xs"
-              className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2"
-            />
-          ) : (
-            <div className="space-y-1.5 max-h-96 overflow-y-auto">
-              {messages.map((msg) => (
-                <div key={msg.id} className="p-2 bg-zinc-800/60 rounded text-xs border border-zinc-800">
-                  <div className="flex justify-between text-zinc-500">
-                    <span className="font-mono">
-                      @{msg.from_agent} → @{msg.to_agent}
-                    </span>
-                    <span>{new Date(msg.timestamp).toLocaleTimeString()}</span>
-                  </div>
-                  <div className="text-zinc-300 mt-1">
-                    <span className="text-zinc-500">{msg.kind}</span>
-                    {msg.payload && (
-                      <span className="text-zinc-400 ml-1">
-                        {JSON.stringify(msg.payload).slice(0, 200)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      <TaskMessageHistory
+        messages={messages}
+        isLoading={messagesLoading}
+        isError={messagesIsError}
+        error={messagesError}
+      />
     </div>
   );
 }
