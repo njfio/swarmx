@@ -1,0 +1,337 @@
+import type { Evolution } from '../../api/client';
+import { PanelPlaceholder } from '../../components/PanelPlaceholder';
+import {
+  FILTER_TABS,
+  formatTimestamp,
+  KIND_LABELS,
+  KIND_LABELS as KIND_META,
+  type StatusFilter,
+  STATUS_STYLES,
+  TIER_CONFIG,
+  relativeTime,
+} from './state';
+
+function ScoreBar({ pre, post }: { pre: number; post: number | null }) {
+  const delta = post != null ? post - pre : null;
+  const maxScore = Math.max(pre, post ?? 0, 1);
+  const preWidth = Math.min((pre / maxScore) * 100, 100);
+  const postWidth = post != null ? Math.min((post / maxScore) * 100, 100) : 0;
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-2 text-xs">
+        <span className="text-zinc-500 w-8">Pre</span>
+        <div className="flex-1 h-2 bg-zinc-700/50 rounded-full overflow-hidden">
+          <div
+            className="h-full bg-zinc-500 rounded-full transition-all"
+            style={{ width: `${preWidth}%` }}
+          />
+        </div>
+        <span className="text-zinc-400 font-mono w-10 text-right">{pre.toFixed(2)}</span>
+      </div>
+      <div className="flex items-center gap-2 text-xs">
+        <span className="text-zinc-500 w-8">Post</span>
+        <div className="flex-1 h-2 bg-zinc-700/50 rounded-full overflow-hidden">
+          <div
+            className={`h-full rounded-full transition-all ${
+              delta != null && delta > 0
+                ? 'bg-emerald-500'
+                : delta != null && delta < 0
+                  ? 'bg-red-500'
+                  : 'bg-zinc-600'
+            }`}
+            style={{ width: post != null ? `${postWidth}%` : '0%' }}
+          />
+        </div>
+        <span className="text-zinc-400 font-mono w-10 text-right">
+          {post != null ? post.toFixed(2) : '\u2014'}
+        </span>
+      </div>
+      {delta != null && (
+        <div className="text-right">
+          <span
+            className={`text-xs font-semibold font-mono ${
+              delta > 0 ? 'text-emerald-400' : delta < 0 ? 'text-red-400' : 'text-zinc-500'
+            }`}
+          >
+            {delta > 0 ? '+' : ''}
+            {delta.toFixed(2)} ({delta !== 0 ? ((delta / pre) * 100).toFixed(1) : '0.0'}%)
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const style = STATUS_STYLES[status] ?? STATUS_STYLES.proposed;
+  return (
+    <span className={`inline-flex items-center text-xs font-medium px-2 py-0.5 rounded-full border ${style.bg} ${style.text} ${style.border}`}>
+      {style.label}
+    </span>
+  );
+}
+
+function TierIndicator({ tier }: { tier: string }) {
+  const config = TIER_CONFIG[tier] ?? { icon: '?', color: 'text-zinc-400', label: tier, description: '' };
+  return (
+    <span className="group relative inline-flex items-center gap-1">
+      <span className={`text-sm ${config.color}`}>{config.icon}</span>
+      <span className={`text-xs ${config.color}`}>{config.label}</span>
+      <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 px-2 py-1 text-xs bg-zinc-900 border border-zinc-700 rounded shadow-lg text-zinc-300 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-10">
+        {config.description}
+      </span>
+    </span>
+  );
+}
+
+function KindBadge({ kind }: { kind: string }) {
+  const config = KIND_META[kind] ?? { label: kind, icon: '\uD83D\uDD27' };
+  return (
+    <span className="inline-flex items-center gap-1 text-xs text-zinc-400 bg-zinc-800 px-1.5 py-0.5 rounded">
+      <span>{config.icon}</span>
+      <span>{config.label}</span>
+    </span>
+  );
+}
+
+function DisabledButton({ label }: { label: string }) {
+  return (
+    <span className="group relative">
+      <button
+        disabled
+        className="px-2.5 py-1 text-xs rounded bg-zinc-700/50 text-zinc-500 cursor-not-allowed"
+      >
+        {label}
+      </button>
+      <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 px-2 py-1 text-xs bg-zinc-900 border border-zinc-700 rounded shadow-lg text-zinc-400 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-10">
+        Coming soon
+      </span>
+    </span>
+  );
+}
+
+function EvolutionCard({
+  evolution,
+  isExpanded,
+  onToggle,
+  onApprove,
+  isApproving,
+}: {
+  evolution: Evolution;
+  isExpanded: boolean;
+  onToggle: () => void;
+  onApprove: () => void;
+  isApproving: boolean;
+}) {
+  const needsApproval = evolution.status === 'proposed' && evolution.safety_tier === 'ArbiterApproval';
+  const canApprove = evolution.status === 'proposed';
+  const canRollback = evolution.status === 'applied';
+
+  return (
+    <div
+      className={`rounded-lg border transition-colors ${
+        isExpanded ? 'border-zinc-600 bg-zinc-800/80' : 'border-zinc-800 bg-zinc-800/40 hover:border-zinc-700'
+      } ${needsApproval ? 'ring-1 ring-amber-500/20' : ''}`}
+    >
+      <button
+        onClick={onToggle}
+        className="w-full text-left p-3 focus:outline-none"
+      >
+        <div className="flex items-center gap-2 flex-wrap">
+          <StatusBadge status={evolution.status} />
+          <TierIndicator tier={evolution.safety_tier} />
+          <KindBadge kind={evolution.kind} />
+          <span className="flex-1" />
+          <span className="text-xs text-zinc-600 font-mono" title={formatTimestamp(evolution.created_at)}>
+            {relativeTime(evolution.created_at)}
+          </span>
+          <span className="text-xs text-zinc-600 select-none">
+            {isExpanded ? '\u25B2' : '\u25BC'}
+          </span>
+        </div>
+
+        <div className="mt-2 flex items-center gap-2">
+          <span className="text-xs text-zinc-500">Target:</span>
+          <span className="text-sm font-mono text-zinc-200">{evolution.target}</span>
+        </div>
+
+        <p className={`mt-1 text-xs text-zinc-400 leading-relaxed ${isExpanded ? '' : 'line-clamp-2'}`}>
+          {evolution.reason}
+        </p>
+
+        <div className="mt-2">
+          <ScoreBar pre={evolution.pre_score} post={evolution.post_score} />
+        </div>
+      </button>
+
+      {isExpanded && (
+        <div className="border-t border-zinc-700/50 px-3 pb-3 pt-2 space-y-3">
+          <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs">
+            <div>
+              <span className="text-zinc-500">ID</span>
+              <div className="text-zinc-300 font-mono mt-0.5">{evolution.id}</div>
+            </div>
+            <div>
+              <span className="text-zinc-500">Kind</span>
+              <div className="text-zinc-300 mt-0.5">{KIND_LABELS[evolution.kind]?.label ?? evolution.kind}</div>
+            </div>
+            <div>
+              <span className="text-zinc-500">Created</span>
+              <div className="text-zinc-300 mt-0.5">{formatTimestamp(evolution.created_at)}</div>
+            </div>
+            <div>
+              <span className="text-zinc-500">Applied</span>
+              <div className="text-zinc-300 mt-0.5">{formatTimestamp(evolution.applied_at)}</div>
+            </div>
+            <div>
+              <span className="text-zinc-500">Safety Tier</span>
+              <div className="mt-0.5"><TierIndicator tier={evolution.safety_tier} /></div>
+            </div>
+            <div>
+              <span className="text-zinc-500">Target</span>
+              <div className="text-zinc-300 font-mono mt-0.5">{evolution.target}</div>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs text-zinc-500 mb-1">Reason</div>
+            <div className="text-xs text-zinc-300 leading-relaxed bg-zinc-900/50 rounded p-2 border border-zinc-700/50">
+              {evolution.reason}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
+            {canApprove && (
+              <button
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onApprove();
+                }}
+                disabled={isApproving}
+                className="px-3 py-1.5 text-xs font-medium rounded bg-emerald-600 hover:bg-emerald-500 text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isApproving ? 'Approving...' : 'Approve'}
+              </button>
+            )}
+            {canApprove && <DisabledButton label="Reject" />}
+            {canRollback && <DisabledButton label="Rollback" />}
+            {!canApprove && !canRollback && (
+              <span className="text-xs text-zinc-600 italic">No actions available</span>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function EvolutionHeader() {
+  return (
+    <div className="flex items-center justify-between mb-4">
+      <div>
+        <h2 className="text-lg font-semibold text-zinc-100">Evolutions</h2>
+        <p className="text-xs text-zinc-500 mt-0.5">
+          Self-improvement proposals from the swarm
+        </p>
+      </div>
+      <div className="flex items-center gap-2 text-xs text-zinc-500">
+        <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+        Auto-refreshing
+      </div>
+    </div>
+  );
+}
+
+export function EvolutionFilterTabs({
+  activeFilter,
+  counts,
+  onSelect,
+}: {
+  activeFilter: StatusFilter;
+  counts: Record<StatusFilter, number>;
+  onSelect: (filter: StatusFilter) => void;
+}) {
+  return (
+    <div className="flex gap-1 mb-4 overflow-x-auto pb-1">
+      {FILTER_TABS.map((tab) => (
+        <button
+          key={tab.key}
+          onClick={() => onSelect(tab.key)}
+          className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md transition-colors whitespace-nowrap ${
+            activeFilter === tab.key
+              ? 'bg-zinc-700 text-zinc-100'
+              : 'bg-zinc-800/50 text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800'
+          }`}
+        >
+          <span>{tab.label}</span>
+          <span className={`font-mono px-1 py-0.5 rounded text-[10px] leading-none ${
+            activeFilter === tab.key
+              ? 'bg-zinc-600 text-zinc-200'
+              : 'bg-zinc-800 text-zinc-600'
+          }`}>
+            {counts[tab.key] ?? 0}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function EvolutionInitialEmptyState() {
+  return (
+    <div className="py-16 text-center">
+      <div className="text-3xl mb-3">{'\uD83E\uDDEC'}</div>
+      <h3 className="text-sm font-medium text-zinc-300 mb-2">No evolutions yet</h3>
+      <p className="text-xs text-zinc-500 max-w-sm mx-auto leading-relaxed">
+        The swarm evolves itself over time. As agents complete tasks, they reflect on what worked
+        and what didn&apos;t. The evolution system proposes improvements to skills and scaffolds
+        based on these patterns. Evolutions will appear here as they are generated.
+      </p>
+      <div className="mt-4 flex justify-center gap-6 text-xs text-zinc-600">
+        <span>{'\u26A1'} Auto-Apply: prompt tweaks</span>
+        <span>{'\u2697\uFE0F'} Propose & Test: new workflows</span>
+        <span>{'\uD83D\uDD12'} Arbiter: spec changes</span>
+      </div>
+    </div>
+  );
+}
+
+export function EvolutionFilteredEmptyState({ activeFilter }: { activeFilter: StatusFilter }) {
+  return (
+    <PanelPlaceholder
+      message={`No ${FILTER_TABS.find((tab) => tab.key === activeFilter)?.label.toLowerCase()} evolutions`}
+      centered
+      className="py-12"
+    />
+  );
+}
+
+export function EvolutionList({
+  evolutions,
+  expandedId,
+  onToggle,
+  onApprove,
+  approvingId,
+}: {
+  evolutions: Evolution[];
+  expandedId: string | null;
+  onToggle: (id: string) => void;
+  onApprove: (id: string) => void;
+  approvingId: string | undefined;
+}) {
+  return (
+    <div className="space-y-2">
+      {evolutions.map((evolution) => (
+        <EvolutionCard
+          key={evolution.id}
+          evolution={evolution}
+          isExpanded={expandedId === evolution.id}
+          onToggle={() => onToggle(evolution.id)}
+          onApprove={() => onApprove(evolution.id)}
+          isApproving={approvingId === evolution.id}
+        />
+      ))}
+    </div>
+  );
+}
