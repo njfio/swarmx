@@ -1,69 +1,33 @@
 ---
 name: external-api-knowledge
-description: Look up current external API docs and common patterns instead of relying on training data. Contains reference docs for PhaserJS, TypeScript patterns, and other frameworks. Activate when working with external libraries.
+description: Look up current third-party API docs and reference material instead of guessing from memory. Use this when external frameworks, SDKs, or platform APIs are part of the task.
 owner: any
 trigger: null
-version: 1
+version: 2
 ---
 
 # External API Knowledge
 
-Reference documentation for external APIs and frameworks that agents commonly work with. Use this skill when you encounter type errors, missing methods, or API mismatches.
+Use this when external libraries or platform APIs are involved and accuracy matters more than recall.
 
-## How to Use
+## Workflow
 
-1. Activate this skill when working with external libraries (PhaserJS, React, etc.)
-2. Check the `references/` directory for framework-specific documentation
-3. Follow the exact patterns shown — don't guess at API signatures
+1. Identify the exact external dependency involved.
+2. Check the skill `references/` directory first for bundled docs that already match the dependency.
+3. If the bundled references are insufficient or the API may have changed, fetch current docs from the authoritative source.
+4. Base code changes on verified signatures, option names, and documented usage patterns.
+5. When the answer is inferred from docs rather than stated directly, say that.
 
-## Incremental Integration Protocol
+## In This Repo
 
-When integrating multiple external systems (e.g., Phaser + Q-learning + procedural generation):
+- Check `references/phaserjs.md` when the task touches PhaserJS.
+- For other dependencies, use the current official docs rather than guessing from training data.
 
-1. **Start with minimal demo**: Verify one system works in isolation before combining
-2. **Test at module boundaries**: Run build/compile checks after adding each dependency
-3. **Add error boundaries**: Wrap integration points with try-catch and logging
-4. **Verify incrementally**: Complete integration gate successfully before adding next system
+## Good Uses
 
-**Warning**: Complex multi-system integration can crash immediately at final verification if issues accumulate. Test each boundary before proceeding.
+- type errors against external SDKs
+- browser automation APIs
+- framework configuration and lifecycle hooks
+- auth or cloud SDK integration work
 
-## Quick Reference: Common TypeScript Patterns
-
-### Null Safety
-```typescript
-// BAD: Object is possibly null
-sprite.body.setVelocityX(100);
-
-// GOOD: Non-null assertion (when you know it exists)
-sprite.body!.setVelocityX(100);
-
-// GOOD: Null check
-if (sprite.body) {
-  sprite.body.setVelocityX(100);
-}
-```
-
-### Type Narrowing
-```typescript
-// BAD: Property X doesn't exist on type A | B
-sprite.body.setVelocityX(100); // body is Body | StaticBody
-
-// GOOD: Cast to specific type
-(sprite.body as Phaser.Physics.Arcade.Body).setVelocityX(100);
-
-// GOOD: Type guard
-if (sprite.body instanceof Phaser.Physics.Arcade.Body) {
-  sprite.body.setVelocityX(100);
-}
-```
-
-### Unused Variables
-```typescript
-// BAD: 'x' is declared but never read
-const x = getValue();
-
-// GOOD: Prefix with underscore
-const _x = getValue();
-
-// GOOD: Just remove it if not needed
-```
+This skill is about verified external knowledge, not generic TypeScript advice.
