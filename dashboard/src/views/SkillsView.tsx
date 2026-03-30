@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { api, type Skill } from '../api/client';
+import type { Skill } from '../api/client';
+import { useSkills } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
 import { getErrorMessage } from '../utils/errors';
@@ -350,11 +350,7 @@ export function SkillsView() {
     data: skills,
     isLoading,
     error,
-  } = useQuery({
-    queryKey: ['skills'],
-    queryFn: api.listSkills,
-    refetchInterval: 5000,
-  });
+  } = useSkills();
 
   const query = searchQuery.toLowerCase().trim();
 

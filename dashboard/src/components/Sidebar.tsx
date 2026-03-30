@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { api, type Task, type Agent } from '../api/client';
-import { useAgents, useTasks } from '../hooks/useDashboardData';
+import { useAgents, useProjects, useTasks } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from './PanelPlaceholder';
 import { StatusNotice } from './StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
@@ -66,10 +66,7 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
     isLoading: isTasksLoading,
   } = useTasks({ refetchInterval: 3000 });
   const { data: agents } = useAgents();
-  const { data: projects } = useQuery({
-    queryKey: ['projects'],
-    queryFn: api.listProjects,
-  });
+  const { data: projects } = useProjects();
 
   const handleCreateTask = async () => {
     if (!newTaskDesc.trim()) return;
