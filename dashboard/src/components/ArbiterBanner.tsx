@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { Task } from '../api/client';
 import { api } from '../api/client';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
+import { useTasks } from '../hooks/useDashboardData';
 import { getErrorMessage } from '../utils/errors';
 import { parseTaskState } from '../utils/taskState';
 import { StatusNotice } from './StatusNotice';
@@ -22,11 +23,7 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useAutoClearingStatus<ActionStatus>();
 
-  const { data: tasks } = useQuery({
-    queryKey: ['tasks'],
-    queryFn: () => api.listTasks(),
-    refetchInterval: 5000,
-  });
+  const { data: tasks } = useTasks();
 
   const liftVetoMutation = useMutation({
     mutationFn: (id: string) => api.liftVeto(id),
