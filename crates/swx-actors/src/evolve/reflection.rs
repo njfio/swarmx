@@ -523,7 +523,7 @@ pub fn format_memory_context(context: &swx_memory::MemoryContext) -> String {
 
     if !context.skills.is_empty() {
         let mut section = String::from(
-            "## Available Skills\nUse activate_skill(\"name\") to load full instructions.\n\n",
+            "## Available Skills\nUse activate_skill(\"skill-id\") to load full instructions.\n\n",
         );
         for skill in &context.skills {
             let trigger_info = skill
@@ -533,7 +533,7 @@ pub fn format_memory_context(context: &swx_memory::MemoryContext) -> String {
                 .unwrap_or_default();
             section.push_str(&format!(
                 "- **{}** — {}{}\n",
-                skill.name, skill.description, trigger_info
+                skill.id, skill.description, trigger_info
             ));
         }
         parts.push(section);
@@ -1020,11 +1020,11 @@ Hope that helps!"#;
                     invocation_count: 0,
                 },
                 SkillMeta {
-                    id: "implementation-strategy".into(),
-                    name: "implementation-strategy".into(),
-                    description: "Assess compatibility before editing runtime code".into(),
-                    owner: "architect".into(),
-                    trigger: Some("api_changed".into()),
+                    id: "dependency-review".into(),
+                    name: "dependency-review".into(),
+                    description: "Audit changed dependencies for risk and compatibility".into(),
+                    owner: "any".into(),
+                    trigger: Some("dependency_added".into()),
                     version: 1,
                     path: PathBuf::from("/fake/SKILL.md"),
                     references: vec![],

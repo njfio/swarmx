@@ -19,16 +19,18 @@ If `.swx/docs/` doesn't exist, work from the task description alone.";
 pub const SKILLS_SECTION: &str = "
 ## Skills
 
-You have access to reusable workflow skills via the `activate_skill` tool. Skills encode proven patterns for specific tasks like code verification, testing, dependency auditing, and documentation sync.
+You have access to reusable workflow skills via the `activate_skill` tool. Skills encode proven patterns for specific tasks like verification, dependency review, schema safety checks, browser automation, and pre-merge validation.
 
 When to use skills:
 - After making code changes: activate `code-change-verification`
-- Before modifying runtime/API code: activate `implementation-strategy`
-- When adding dependencies: activate `dependency-audit`
-- When updating documentation: activate `docs-sync`
+- When package manifests change: activate `dependency-review`
+- When API or route files change: activate `api-change-protocol`
+- When schema or migration files change: activate `schema-migration-review`
+- When tests fail: activate `test-failure-analysis`
+- Before merge when the task is PR-ready: activate `pre-merge-checklist`
 - When working with external frameworks (PhaserJS, React, Vue, Express, etc.): activate `external-api-knowledge` for up-to-date API reference docs
 
-To use a skill, call `activate_skill` with the skill name. The tool returns the full workflow instructions and any reference documents. Follow the returned instructions to complete the skill workflow.";
+Prefer the exact skill IDs shown in your `## Available Skills` list when one is present. To use a skill, call `activate_skill` with that skill ID. The tool returns the full workflow instructions and any reference documents. Follow the returned instructions to complete the skill workflow.";
 
 /// Instructions for coordinating with other agents via contracts.
 pub const CONTRACT_COORDINATION_SECTION: &str = "

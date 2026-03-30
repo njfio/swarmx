@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
+use swx_core::skill::SkillTrigger;
+
 use crate::MemoryError;
 
 /// Metadata for a discoverable skill (Stage 1: Discovery).
@@ -31,6 +33,8 @@ struct SkillFrontmatter {
     owner: Option<String>,
     #[serde(default)]
     trigger: Option<String>,
+    #[serde(default)]
+    triggers: Vec<String>,
     #[serde(default = "default_version")]
     version: u32,
 }
@@ -109,11 +113,8 @@ impl SkillRegistry {
             MemoryError::SkillError(format!("no YAML frontmatter in {}", path.display()))
         })?;
 
-        let fm: SkillFrontmatter = serde_json::from_value(
-            serde_json::to_value(Self::parse_simple_yaml(&frontmatter))
-                .map_err(|e| MemoryError::SkillError(format!("frontmatter error: {e}")))?,
-        )
-        .map_err(|e| MemoryError::SkillError(format!("frontmatter parse error: {e}")))?;
+        let fm: SkillFrontmatter = serde_yaml::from_str(&frontmatter)
+            .map_err(|e| MemoryError::SkillError(format!("frontmatter parse error: {e}")))?;
 
         // Skill ID is the directory name.
         let skill_dir = path.parent().unwrap_or(Path::new("."));
@@ -127,12 +128,15 @@ impl SkillRegistry {
         let scripts = Self::list_dir_entries(&skill_dir.join("scripts"));
         let references = Self::list_dir_entries(&skill_dir.join("references"));
 
+        let owner = Self::normalize_agent_identifier(fm.owner.as_deref().unwrap_or("any"));
+        let trigger = Self::normalize_trigger(&fm)?;
+
         Ok(SkillMeta {
             id,
             name: fm.name,
             description: fm.description,
-            owner: fm.owner.unwrap_or_else(|| "any".to_string()),
-            trigger: fm.trigger,
+            owner,
+            trigger,
             version: fm.version,
             path: path.to_path_buf(),
             scripts,
@@ -168,25 +172,50 @@ impl SkillRegistry {
         Some(rest[..end].trim().to_string())
     }
 
-    fn parse_simple_yaml(yaml: &str) -> HashMap<String, serde_json::Value> {
-        let mut map = HashMap::new();
-        for line in yaml.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((key, val)) = line.split_once(':') {
-                let key = key.trim().to_string();
-                let val = val.trim();
-                // Try to parse as number first, then string.
-                if let Ok(n) = val.parse::<u64>() {
-                    map.insert(key, serde_json::Value::Number(n.into()));
-                } else {
-                    map.insert(key, serde_json::Value::String(val.to_string()));
-                }
-            }
+    fn normalize_agent_identifier(value: &str) -> String {
+        let normalized = value.trim().trim_start_matches('@').to_ascii_lowercase();
+        if normalized.is_empty() || normalized == "any" {
+            "any".to_string()
+        } else {
+            normalized
         }
-        map
+    }
+
+    fn normalize_trigger(fm: &SkillFrontmatter) -> Result<Option<String>, MemoryError> {
+        if fm.trigger.is_some() && !fm.triggers.is_empty() {
+            return Err(MemoryError::SkillError(
+                "frontmatter cannot define both `trigger` and `triggers`".to_string(),
+            ));
+        }
+
+        let trigger = match (&fm.trigger, fm.triggers.as_slice()) {
+            (Some(trigger), []) => Some(trigger.clone()),
+            (None, []) => None,
+            (None, [trigger]) => Some(trigger.clone()),
+            (None, _) => {
+                return Err(MemoryError::SkillError(
+                    "frontmatter `triggers` must be empty or contain exactly one trigger"
+                        .to_string(),
+                ));
+            }
+            (Some(_), _) => unreachable!("checked above"),
+        };
+
+        match trigger {
+            Some(trigger) => {
+                let normalized = trigger.trim().to_ascii_lowercase();
+                if normalized.is_empty() {
+                    return Ok(None);
+                }
+                if SkillTrigger::parse(&normalized).is_none() {
+                    return Err(MemoryError::SkillError(format!(
+                        "unknown trigger `{normalized}`"
+                    )));
+                }
+                Ok(Some(normalized))
+            }
+            None => Ok(None),
+        }
     }
 
     pub fn all(&self) -> Vec<&SkillMeta> {
@@ -197,10 +226,24 @@ impl SkillRegistry {
         self.skills.get(id)
     }
 
+    pub fn resolve(&self, query: &str) -> Option<&SkillMeta> {
+        let query = query.trim();
+        self.skills.get(query).or_else(|| {
+            let mut matches = self.skills.values().filter(|skill| skill.name == query);
+            let first = matches.next()?;
+            if matches.next().is_some() {
+                None
+            } else {
+                Some(first)
+            }
+        })
+    }
+
     pub fn for_agent(&self, agent_id: &str) -> Vec<&SkillMeta> {
+        let agent_id = Self::normalize_agent_identifier(agent_id);
         self.skills
             .values()
-            .filter(|s| s.owner == agent_id || s.owner == "any")
+            .filter(|s| s.owner == "any" || s.owner == agent_id)
             .collect()
     }
 
@@ -275,9 +318,10 @@ impl SkillRegistry {
 
     /// Find skills that match a given trigger string.
     pub fn for_trigger(&self, trigger: &str) -> Vec<&SkillMeta> {
+        let trigger = trigger.trim().to_ascii_lowercase();
         self.skills
             .values()
-            .filter(|s| s.trigger.as_deref() == Some(trigger))
+            .filter(|s| s.trigger.as_deref() == Some(trigger.as_str()))
             .collect()
     }
 }
@@ -350,7 +394,7 @@ mod tests {
         create_skill_dir(
             dir.path(),
             "s1",
-            "name: s1\ndescription: d1\nowner: tester",
+            "name: s1\ndescription: d1\nowner: \"@tester\"",
             "",
         );
         create_skill_dir(
@@ -367,9 +411,10 @@ mod tests {
         );
 
         let registry = SkillRegistry::load(dir.path(), None).unwrap();
-        let tester_skills = registry.for_agent("tester");
+        let tester_skills = registry.for_agent("@tester");
         // s1 (owner=tester) + s3 (owner=any)
         assert_eq!(tester_skills.len(), 2);
+        assert_eq!(registry.get("s1").unwrap().owner, "tester");
     }
 
     #[test]
@@ -402,6 +447,83 @@ mod tests {
         let meta = registry.get("s1").unwrap();
         assert_eq!(meta.invocation_count, 3);
         assert!(meta.success_rate.is_some());
+    }
+
+    #[test]
+    fn test_trigger_null_parses_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(
+            dir.path(),
+            "s1",
+            "name: s1\ndescription: d\nowner: any\ntrigger: null",
+            "",
+        );
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        assert_eq!(registry.get("s1").unwrap().trigger, None);
+    }
+
+    #[test]
+    fn test_empty_triggers_list_parses_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(
+            dir.path(),
+            "s1",
+            "name: s1\ndescription: d\nowner: any\ntriggers: []",
+            "",
+        );
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        assert_eq!(registry.get("s1").unwrap().trigger, None);
+    }
+
+    #[test]
+    fn test_single_trigger_in_triggers_list_is_supported() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(
+            dir.path(),
+            "s1",
+            "name: s1\ndescription: d\nowner: any\ntriggers:\n  - code_changed",
+            "",
+        );
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        assert_eq!(
+            registry.get("s1").unwrap().trigger.as_deref(),
+            Some("code_changed")
+        );
+    }
+
+    #[test]
+    fn test_invalid_trigger_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(
+            dir.path(),
+            "broken",
+            "name: broken\ndescription: d\nowner: any\ntrigger: not_real",
+            "",
+        );
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        assert_eq!(registry.count(), 0);
+    }
+
+    #[test]
+    fn test_resolve_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(
+            dir.path(),
+            "code-verify",
+            "name: code-change-verification\ndescription: d\nowner: any",
+            "",
+        );
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        assert_eq!(registry.resolve("code-verify").unwrap().id, "code-verify");
+        assert_eq!(
+            registry.resolve("code-change-verification").unwrap().id,
+            "code-verify"
+        );
     }
 
     #[test]
