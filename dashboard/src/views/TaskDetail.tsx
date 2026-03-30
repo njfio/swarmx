@@ -94,6 +94,22 @@ interface TaskDetailMutations {
   feedback: ReturnType<typeof useTaskActionMutation<string>>;
 }
 
+interface TaskReasonInputs {
+  vetoReason: string;
+  showVetoInput: boolean;
+  rejectReason: string;
+  showRejectInput: boolean;
+  setVetoReason: (value: string) => void;
+  setShowVetoInput: (value: boolean) => void;
+  setRejectReason: (value: string) => void;
+  setShowRejectInput: (value: boolean) => void;
+  submitVeto: () => void;
+  cancelVeto: () => void;
+  submitReject: () => void;
+  cancelReject: () => void;
+  resetReject: () => void;
+}
+
 interface TaskHeaderProps {
   title: string;
   stateLabel: string;
@@ -652,6 +668,61 @@ function useTaskDetailMutations({
   return { veto, approve, reject, pause, liftVeto, resume, cancel, feedback };
 }
 
+function useTaskReasonInputs(
+  onSubmitVetoReason: (reason: string) => void,
+  onSubmitRejectReason: (reason: string) => void,
+): TaskReasonInputs {
+  const [vetoReason, setVetoReason] = useState('');
+  const [showVetoInput, setShowVetoInput] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [showRejectInput, setShowRejectInput] = useState(false);
+
+  const submitVeto = () => {
+    const trimmed = vetoReason.trim();
+    if (!trimmed) return;
+    onSubmitVetoReason(trimmed);
+    setShowVetoInput(false);
+    setVetoReason('');
+  };
+
+  const cancelVeto = () => {
+    setShowVetoInput(false);
+    setVetoReason('');
+  };
+
+  const submitReject = () => {
+    const trimmed = rejectReason.trim();
+    if (!trimmed) return;
+    onSubmitRejectReason(trimmed);
+  };
+
+  const cancelReject = () => {
+    setShowRejectInput(false);
+    setRejectReason('');
+  };
+
+  const resetReject = () => {
+    setShowRejectInput(false);
+    setRejectReason('');
+  };
+
+  return {
+    vetoReason,
+    showVetoInput,
+    rejectReason,
+    showRejectInput,
+    setVetoReason,
+    setShowVetoInput,
+    setRejectReason,
+    setShowRejectInput,
+    submitVeto,
+    cancelVeto,
+    submitReject,
+    cancelReject,
+    resetReject,
+  };
+}
+
 function getTaskActionPolicy(stateLabel: string, stateLower: string): TaskActionPolicy {
   const isTerminal = ['closed', 'cancelled'].includes(stateLower);
   const isPaused = stateLower === 'blocked';
@@ -721,11 +792,6 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   const [actionStatus, setActionStatus] = useAutoClearingStatus<ActionStatus>();
   const mutationStatus = useDashboardMutationStatus(setActionStatus);
   const [feedbackText, setFeedbackText] = useState('');
-  const [vetoReason, setVetoReason] = useState('');
-  const [showVetoInput, setShowVetoInput] = useState(false);
-  const [rejectReason, setRejectReason] = useState('');
-  const [showRejectInput, setShowRejectInput] = useState(false);
-
   const {
     data: task,
     isLoading: taskLoading,
@@ -746,42 +812,19 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     taskId,
     mutationStatus,
     invalidateTask,
-    onRejectSuccess: () => {
-      setShowRejectInput(false);
-      setRejectReason('');
-    },
+    onRejectSuccess: () => reasonInputs.resetReject(),
     onFeedbackSuccess: () => {
       setFeedbackText('');
     },
   });
+  const reasonInputs = useTaskReasonInputs(
+    (reason) => taskMutations.veto.mutate(reason),
+    (reason) => taskMutations.reject.mutate(reason),
+  );
 
   useEffect(() => {
     setActionStatus(null);
   }, [taskId]);
-
-  const submitVeto = () => {
-    const trimmed = vetoReason.trim();
-    if (!trimmed) return;
-    taskMutations.veto.mutate(trimmed);
-    setShowVetoInput(false);
-    setVetoReason('');
-  };
-
-  const cancelVeto = () => {
-    setShowVetoInput(false);
-    setVetoReason('');
-  };
-
-  const submitReject = () => {
-    const trimmed = rejectReason.trim();
-    if (!trimmed) return;
-    taskMutations.reject.mutate(trimmed);
-  };
-
-  const cancelReject = () => {
-    setShowRejectInput(false);
-    setRejectReason('');
-  };
 
   if (taskLoading) {
     return <TaskDetailLoadingShell />;
@@ -848,32 +891,32 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
       <TaskActionSection
         actionPolicy={actionPolicy}
         isAnyControlPending={isAnyControlPending}
-        showVetoInput={showVetoInput}
-        vetoReason={vetoReason}
-        showRejectInput={showRejectInput}
-        rejectReason={rejectReason}
+        showVetoInput={reasonInputs.showVetoInput}
+        vetoReason={reasonInputs.vetoReason}
+        showRejectInput={reasonInputs.showRejectInput}
+        rejectReason={reasonInputs.rejectReason}
         approvePending={taskMutations.approve.isPending}
         pausePending={taskMutations.pause.isPending}
         liftVetoPending={taskMutations.liftVeto.isPending}
         resumePending={taskMutations.resume.isPending}
         cancelPending={taskMutations.cancel.isPending}
         onApprove={() => taskMutations.approve.mutate()}
-        onShowReject={() => setShowRejectInput(true)}
+        onShowReject={() => reasonInputs.setShowRejectInput(true)}
         onPause={() => taskMutations.pause.mutate()}
         onLiftVeto={() => taskMutations.liftVeto.mutate()}
         onResume={() => taskMutations.resume.mutate()}
-        onShowVeto={() => setShowVetoInput(true)}
+        onShowVeto={() => reasonInputs.setShowVetoInput(true)}
         onCancelTask={() => {
           if (confirm('Cancel this task? This cannot be undone.')) {
             taskMutations.cancel.mutate();
           }
         }}
-        onVetoReasonChange={setVetoReason}
-        onSubmitVeto={submitVeto}
-        onCancelVeto={cancelVeto}
-        onRejectReasonChange={setRejectReason}
-        onSubmitReject={submitReject}
-        onCancelReject={cancelReject}
+        onVetoReasonChange={reasonInputs.setVetoReason}
+        onSubmitVeto={reasonInputs.submitVeto}
+        onCancelVeto={reasonInputs.cancelVeto}
+        onRejectReasonChange={reasonInputs.setRejectReason}
+        onSubmitReject={reasonInputs.submitReject}
+        onCancelReject={reasonInputs.cancelReject}
       />
 
       <TaskFeedbackComposer
