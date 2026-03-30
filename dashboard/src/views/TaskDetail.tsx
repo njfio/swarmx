@@ -37,6 +37,14 @@ interface TaskActionMutationOptions<TVariables> {
   onSuccess?: () => void;
 }
 
+interface TaskDetailMutationsOptions {
+  taskId: string;
+  mutationStatus: TaskActionMutationStatus;
+  invalidateTask: (taskId: string) => Promise<unknown>;
+  onRejectSuccess: () => void;
+  onFeedbackSuccess: () => void;
+}
+
 interface TaskActionPolicy {
   isTerminal: boolean;
   canPause: boolean;
@@ -73,6 +81,17 @@ interface TaskDetailViewModel {
   metadataFields: TaskMetadataFieldProps[];
   isTaskActionPending: boolean;
   isAnyControlPending: boolean;
+}
+
+interface TaskDetailMutations {
+  veto: ReturnType<typeof useTaskActionMutation<string>>;
+  approve: ReturnType<typeof useTaskActionMutation<void>>;
+  reject: ReturnType<typeof useTaskActionMutation<string>>;
+  pause: ReturnType<typeof useTaskActionMutation<void>>;
+  liftVeto: ReturnType<typeof useTaskActionMutation<void>>;
+  resume: ReturnType<typeof useTaskActionMutation<void>>;
+  cancel: ReturnType<typeof useTaskActionMutation<void>>;
+  feedback: ReturnType<typeof useTaskActionMutation<string>>;
 }
 
 interface TaskHeaderProps {
@@ -549,6 +568,90 @@ function useTaskActionMutation<TVariables>({
   });
 }
 
+function useTaskDetailMutations({
+  taskId,
+  mutationStatus,
+  invalidateTask,
+  onRejectSuccess,
+  onFeedbackSuccess,
+}: TaskDetailMutationsOptions): TaskDetailMutations {
+  const veto = useTaskActionMutation({
+    taskId,
+    mutationFn: (reason: string) => api.vetoTask(taskId, reason),
+    successMessage: 'Task vetoed successfully',
+    errorMessage: 'Failed to veto task',
+    mutationStatus,
+    invalidateTask,
+  });
+
+  const approve = useTaskActionMutation<void>({
+    taskId,
+    mutationFn: () => api.approveTask(taskId),
+    successMessage: 'Task approved successfully',
+    errorMessage: 'Failed to approve task',
+    mutationStatus,
+    invalidateTask,
+  });
+
+  const reject = useTaskActionMutation({
+    taskId,
+    mutationFn: (reason: string) => api.rejectTaskReview(taskId, reason),
+    successMessage: 'Review rejected successfully',
+    errorMessage: 'Failed to reject review',
+    mutationStatus,
+    invalidateTask,
+    onSuccess: onRejectSuccess,
+  });
+
+  const pause = useTaskActionMutation<void>({
+    taskId,
+    mutationFn: () => api.pauseTask(taskId),
+    successMessage: 'Task paused successfully',
+    errorMessage: 'Failed to pause task',
+    mutationStatus,
+    invalidateTask,
+  });
+
+  const liftVeto = useTaskActionMutation<void>({
+    taskId,
+    mutationFn: () => api.liftVeto(taskId),
+    successMessage: 'Veto lifted successfully',
+    errorMessage: 'Failed to lift veto',
+    mutationStatus,
+    invalidateTask,
+  });
+
+  const resume = useTaskActionMutation<void>({
+    taskId,
+    mutationFn: () => api.resumeTask(taskId),
+    successMessage: 'Task resumed successfully',
+    errorMessage: 'Failed to resume task',
+    mutationStatus,
+    invalidateTask,
+  });
+
+  const cancel = useTaskActionMutation<void>({
+    taskId,
+    mutationFn: () => api.cancelTask(taskId),
+    successMessage: 'Task cancelled successfully',
+    errorMessage: 'Failed to cancel task',
+    mutationStatus,
+    invalidateTask,
+  });
+
+  const feedback = useTaskActionMutation({
+    taskId,
+    mutationFn: (message: string) => api.sendFeedback(taskId, message),
+    successMessage: 'Feedback sent successfully',
+    errorMessage: 'Failed to send feedback',
+    mutationStatus,
+    invalidateTask,
+    onSuccess: onFeedbackSuccess,
+  });
+
+  return { veto, approve, reject, pause, liftVeto, resume, cancel, feedback };
+}
+
 function getTaskActionPolicy(stateLabel: string, stateLower: string): TaskActionPolicy {
   const isTerminal = ['closed', 'cancelled'].includes(stateLower);
   const isPaused = stateLower === 'blocked';
@@ -639,82 +742,15 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     isError: messagesIsError,
     error: messagesError,
   } = useTaskMessages(taskId);
-
-  const vetoMutation = useTaskActionMutation({
+  const taskMutations = useTaskDetailMutations({
     taskId,
-    mutationFn: (reason: string) => api.vetoTask(taskId, reason),
-    successMessage: 'Task vetoed successfully',
-    errorMessage: 'Failed to veto task',
     mutationStatus,
     invalidateTask,
-  });
-
-  const approveMutation = useTaskActionMutation<void>({
-    taskId,
-    mutationFn: () => api.approveTask(taskId),
-    successMessage: 'Task approved successfully',
-    errorMessage: 'Failed to approve task',
-    mutationStatus,
-    invalidateTask,
-  });
-
-  const rejectMutation = useTaskActionMutation({
-    taskId,
-    mutationFn: (reason: string) => api.rejectTaskReview(taskId, reason),
-    successMessage: 'Review rejected successfully',
-    errorMessage: 'Failed to reject review',
-    mutationStatus,
-    invalidateTask,
-    onSuccess: () => {
+    onRejectSuccess: () => {
       setShowRejectInput(false);
       setRejectReason('');
     },
-  });
-
-  const pauseMutation = useTaskActionMutation<void>({
-    taskId,
-    mutationFn: () => api.pauseTask(taskId),
-    successMessage: 'Task paused successfully',
-    errorMessage: 'Failed to pause task',
-    mutationStatus,
-    invalidateTask,
-  });
-
-  const liftVetoMutation = useTaskActionMutation<void>({
-    taskId,
-    mutationFn: () => api.liftVeto(taskId),
-    successMessage: 'Veto lifted successfully',
-    errorMessage: 'Failed to lift veto',
-    mutationStatus,
-    invalidateTask,
-  });
-
-  const resumeMutation = useTaskActionMutation<void>({
-    taskId,
-    mutationFn: () => api.resumeTask(taskId),
-    successMessage: 'Task resumed successfully',
-    errorMessage: 'Failed to resume task',
-    mutationStatus,
-    invalidateTask,
-  });
-
-  const cancelMutation = useTaskActionMutation<void>({
-    taskId,
-    mutationFn: () => api.cancelTask(taskId),
-    successMessage: 'Task cancelled successfully',
-    errorMessage: 'Failed to cancel task',
-    mutationStatus,
-    invalidateTask,
-  });
-
-  const feedbackMutation = useTaskActionMutation({
-    taskId,
-    mutationFn: (message: string) => api.sendFeedback(taskId, message),
-    successMessage: 'Feedback sent successfully',
-    errorMessage: 'Failed to send feedback',
-    mutationStatus,
-    invalidateTask,
-    onSuccess: () => {
+    onFeedbackSuccess: () => {
       setFeedbackText('');
     },
   });
@@ -726,7 +762,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   const submitVeto = () => {
     const trimmed = vetoReason.trim();
     if (!trimmed) return;
-    vetoMutation.mutate(trimmed);
+    taskMutations.veto.mutate(trimmed);
     setShowVetoInput(false);
     setVetoReason('');
   };
@@ -739,7 +775,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   const submitReject = () => {
     const trimmed = rejectReason.trim();
     if (!trimmed) return;
-    rejectMutation.mutate(trimmed);
+    taskMutations.reject.mutate(trimmed);
   };
 
   const cancelReject = () => {
@@ -774,14 +810,14 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     metadataFields,
     isAnyControlPending,
   } = buildTaskDetailViewModel(task, {
-    veto: vetoMutation.isPending,
-    approve: approveMutation.isPending,
-    reject: rejectMutation.isPending,
-    pause: pauseMutation.isPending,
-    liftVeto: liftVetoMutation.isPending,
-    resume: resumeMutation.isPending,
-    cancel: cancelMutation.isPending,
-    feedback: feedbackMutation.isPending,
+    veto: taskMutations.veto.isPending,
+    approve: taskMutations.approve.isPending,
+    reject: taskMutations.reject.isPending,
+    pause: taskMutations.pause.isPending,
+    liftVeto: taskMutations.liftVeto.isPending,
+    resume: taskMutations.resume.isPending,
+    cancel: taskMutations.cancel.isPending,
+    feedback: taskMutations.feedback.isPending,
   });
 
   return (
@@ -816,20 +852,20 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
         vetoReason={vetoReason}
         showRejectInput={showRejectInput}
         rejectReason={rejectReason}
-        approvePending={approveMutation.isPending}
-        pausePending={pauseMutation.isPending}
-        liftVetoPending={liftVetoMutation.isPending}
-        resumePending={resumeMutation.isPending}
-        cancelPending={cancelMutation.isPending}
-        onApprove={() => approveMutation.mutate()}
+        approvePending={taskMutations.approve.isPending}
+        pausePending={taskMutations.pause.isPending}
+        liftVetoPending={taskMutations.liftVeto.isPending}
+        resumePending={taskMutations.resume.isPending}
+        cancelPending={taskMutations.cancel.isPending}
+        onApprove={() => taskMutations.approve.mutate()}
         onShowReject={() => setShowRejectInput(true)}
-        onPause={() => pauseMutation.mutate()}
-        onLiftVeto={() => liftVetoMutation.mutate()}
-        onResume={() => resumeMutation.mutate()}
+        onPause={() => taskMutations.pause.mutate()}
+        onLiftVeto={() => taskMutations.liftVeto.mutate()}
+        onResume={() => taskMutations.resume.mutate()}
         onShowVeto={() => setShowVetoInput(true)}
         onCancelTask={() => {
           if (confirm('Cancel this task? This cannot be undone.')) {
-            cancelMutation.mutate();
+            taskMutations.cancel.mutate();
           }
         }}
         onVetoReasonChange={setVetoReason}
@@ -844,11 +880,11 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
         canSendFeedback={actionPolicy.canSendFeedback}
         feedbackText={feedbackText}
         isDisabled={isAnyControlPending}
-        isSubmitting={feedbackMutation.isPending}
+        isSubmitting={taskMutations.feedback.isPending}
         onChange={setFeedbackText}
         onSubmit={() => {
           if (feedbackText.trim()) {
-            feedbackMutation.mutate(feedbackText.trim());
+            taskMutations.feedback.mutate(feedbackText.trim());
           }
         }}
       />
