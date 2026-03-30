@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
 import { useEvolutions } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import type { Evolution } from '../api/client';
@@ -166,11 +167,11 @@ export function EvolutionView() {
   const [activeFilter, setActiveFilter] = useState<StatusFilter>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const { data: evolutions, isLoading } = useEvolutions({ refetchInterval: 10_000 });
+  const { data: evolutions, isLoading } = useEvolutions({ refetchInterval: dashboardPollIntervals.detail });
 
   const approveMutation = useMutation({
     mutationFn: (id: string) => api.approveEvolution(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['evolutions'] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.evolutions() }),
   });
 
   // Counts per status

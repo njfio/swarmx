@@ -4,6 +4,7 @@ import { api } from '../api/client';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
+import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
 import { useTaskMessages } from '../hooks/useTaskMessages';
 import { getErrorMessage } from '../utils/errors';
 import { parseTaskState } from '../utils/taskState';
@@ -102,9 +103,9 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     isError: taskIsError,
     error: taskError,
   } = useQuery({
-    queryKey: ['task', taskId],
+    queryKey: dashboardQueryKeys.task(taskId),
     queryFn: () => api.getTask(taskId),
-    refetchInterval: 5000,
+    refetchInterval: dashboardPollIntervals.default,
   });
   const {
     data: messages,
@@ -114,8 +115,8 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   } = useTaskMessages(taskId);
 
   const invalidateTask = () => {
-    queryClient.invalidateQueries({ queryKey: ['task', taskId] });
-    queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.task(taskId) });
+    queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.tasks() });
   };
 
   const vetoMutation = useMutation({
