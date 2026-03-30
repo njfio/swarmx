@@ -1,0 +1,83 @@
+import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { mockApi } = vi.hoisted(() => ({
+  mockApi: {
+    listAgents: vi.fn(),
+    listTasks: vi.fn(),
+    getEventHistory: vi.fn(),
+    getAgentMetrics: vi.fn(),
+  },
+}));
+
+vi.mock('../api/client', () => ({
+  api: mockApi,
+}));
+
+import { AgentView } from './AgentView';
+
+function renderAgentView() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+      },
+    },
+  });
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <AgentView />
+    </QueryClientProvider>,
+  );
+}
+
+describe('AgentView', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockApi.listAgents.mockResolvedValue([]);
+    mockApi.listTasks.mockResolvedValue([]);
+    mockApi.getEventHistory.mockResolvedValue([]);
+    mockApi.getAgentMetrics.mockResolvedValue({
+      agent_id: 'agent-1',
+      tasks_completed: 3,
+      tasks_in_progress: 0,
+      tasks_failed: 1,
+      total_tasks: 4,
+      tokens_used: 1200,
+      avg_tokens_per_task: 300,
+      success_rate: 0.75,
+    });
+  });
+
+  it('shows a blocking error when the agents query fails', async () => {
+    mockApi.listAgents.mockRejectedValue(new Error('API 500: agents unavailable'));
+
+    renderAgentView();
+
+    expect(await screen.findByText('Failed to load agents: API 500: agents unavailable')).toBeInTheDocument();
+  });
+
+  it('shows the empty state when no agents are registered', async () => {
+    renderAgentView();
+
+    expect(await screen.findByText('No agents registered.')).toBeInTheDocument();
+    expect(screen.getByText('Agents will appear here once the swarm daemon is running.')).toBeInTheDocument();
+  });
+
+  it('shows a non-blocking task error when agents load but tasks fail', async () => {
+    mockApi.listAgents.mockResolvedValue([
+      {
+        agent_id: 'agent-1',
+        pool: 'execution',
+      },
+    ]);
+    mockApi.listTasks.mockRejectedValue(new Error('API 500: tasks unavailable'));
+
+    renderAgentView();
+
+    expect(await screen.findByText('Failed to load tasks: API 500: tasks unavailable')).toBeInTheDocument();
+    expect(screen.getByText('Execution')).toBeInTheDocument();
+  });
+});

@@ -1,6 +1,9 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Agent, type AgentMetrics, type Task, type HistoryEvent } from '../api/client';
+import { PanelPlaceholder } from '../components/PanelPlaceholder';
+import { StatusNotice } from '../components/StatusNotice';
+import { getErrorMessage } from '../utils/errors';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -294,6 +297,26 @@ function PipelineProgress({ task }: { task: Task }) {
   );
 }
 
+function AgentViewLoadingShell() {
+  return (
+    <div className="p-4 space-y-4 animate-pulse" aria-label="Agents loading">
+      <div className="flex items-center justify-between">
+        <div className="space-y-2">
+          <div className="h-6 w-24 bg-zinc-800 rounded" />
+          <div className="h-4 w-56 bg-zinc-800 rounded" />
+        </div>
+        <div className="h-4 w-24 bg-zinc-800 rounded" />
+      </div>
+      <div className="h-10 bg-zinc-800 rounded-lg" />
+      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-2">
+        {[1, 2, 3].map((i) => (
+          <div key={i} className="h-32 bg-zinc-800 rounded-lg" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Status indicator
 // ---------------------------------------------------------------------------
@@ -448,7 +471,14 @@ function CommunicationGraph({
   const maxWeight = Math.max(...edges.map((e) => e.count), 1);
 
   if (agents.length === 0) {
-    return <div className="flex items-center justify-center h-64 text-zinc-500 text-sm">No agents to display</div>;
+    return (
+      <PanelPlaceholder
+        message="No agents to display."
+        size="sm"
+        centered
+        className="h-64"
+      />
+    );
   }
 
   return (
@@ -597,7 +627,12 @@ function AgentLogStream({ agentId, taskId }: { agentId: string; taskId?: string 
         className="max-h-48 overflow-y-auto space-y-0.5 font-mono text-[11px]"
       >
         {filtered.length === 0 && (
-          <div className="text-zinc-600 text-center py-3">No events yet</div>
+          <PanelPlaceholder
+            message="No events yet."
+            size="xs"
+            centered
+            className="py-3"
+          />
         )}
         {filtered.map((ev, i) => {
           const isIncoming = ev.to === agentId;
@@ -792,9 +827,12 @@ function AgentDetail({
 
       {/* Empty state */}
       {!metrics && recentTasks.length === 0 && recentEvents.length === 0 && (
-        <div className="text-xs text-zinc-600 text-center py-2">
-          No activity recorded yet
-        </div>
+        <PanelPlaceholder
+          message="No activity recorded yet."
+          size="xs"
+          centered
+          className="py-2"
+        />
       )}
     </div>
   );
@@ -1025,19 +1063,29 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
   const [viewTab, setViewTab] = useState<ViewTab>('grid');
 
   // Fetch agents, tasks, and event history on an auto-refresh loop
-  const { data: agents } = useQuery({
+  const {
+    data: agents,
+    isLoading: isAgentsLoading,
+    error: agentsError,
+  } = useQuery({
     queryKey: ['agents'],
     queryFn: api.listAgents,
     refetchInterval: REFETCH_INTERVAL,
   });
 
-  const { data: tasks } = useQuery({
+  const {
+    data: tasks,
+    error: tasksError,
+  } = useQuery({
     queryKey: ['tasks'],
     queryFn: () => api.listTasks(),
     refetchInterval: REFETCH_INTERVAL,
   });
 
-  const { data: eventHistory } = useQuery({
+  const {
+    data: eventHistory,
+    error: eventHistoryError,
+  } = useQuery({
     queryKey: ['event-history'],
     queryFn: () => api.getEventHistory(500),
     refetchInterval: REFETCH_INTERVAL,
@@ -1200,6 +1248,23 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
   const totalAgents = agents?.length ?? 0;
   const totalBusy = busyAgents.size;
 
+  if (isAgentsLoading) {
+    return <AgentViewLoadingShell />;
+  }
+
+  if (agentsError) {
+    return (
+      <div className="p-4 space-y-4 overflow-y-auto">
+        <h2 className="text-lg font-semibold text-zinc-100">Agents</h2>
+        <StatusNotice
+          tone="error"
+          message={`Failed to load agents: ${getErrorMessage(agentsError, 'Unknown error')}`}
+          size="sm"
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="p-4 space-y-4 overflow-y-auto">
       {/* Header */}
@@ -1239,6 +1304,22 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
         busyCount={totalBusy}
         totalCount={totalAgents}
       />
+
+      {tasksError && (
+        <StatusNotice
+          tone="error"
+          message={`Failed to load tasks: ${getErrorMessage(tasksError, 'Unknown error')}`}
+          size="sm"
+        />
+      )}
+
+      {eventHistoryError && (
+        <StatusNotice
+          tone="error"
+          message={`Failed to load agent history: ${getErrorMessage(eventHistoryError, 'Unknown error')}`}
+          size="sm"
+        />
+      )}
 
       {/* Views */}
       {viewTab === 'heatmap' && (
@@ -1299,18 +1380,23 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
 
       {/* Empty states */}
       {totalAgents === 0 && (
-        <div className="text-center py-12">
-          <div className="text-zinc-500 text-sm">No agents registered</div>
-          <div className="text-zinc-600 text-xs mt-1">
-            Agents will appear here once the swarm daemon is running
-          </div>
+        <div className="py-12 text-center space-y-1">
+          <PanelPlaceholder
+            message="No agents registered."
+            size="sm"
+          />
+          <PanelPlaceholder
+            message="Agents will appear here once the swarm daemon is running."
+            size="xs"
+          />
         </div>
       )}
       {totalAgents > 0 && filteredGrouped.length === 0 && (
-        <div className="text-center py-8">
-          <div className="text-zinc-500 text-sm">
-            No agents match filter "{filter}"
-          </div>
+        <div className="py-8 text-center">
+          <PanelPlaceholder
+            message={`No agents match filter "${filter}".`}
+            size="sm"
+          />
         </div>
       )}
     </div>
