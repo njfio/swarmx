@@ -1,7 +1,8 @@
 import { useState, useMemo } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
+import { dashboardPollIntervals } from '../hooks/dashboardQueryConfig';
+import { useDashboardInvalidation } from '../hooks/useDashboardInvalidation';
 import { useEvolutions } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import type { Evolution } from '../api/client';
@@ -163,7 +164,7 @@ function DisabledButton({ label }: { label: string }) {
 // --- Main component ---
 
 export function EvolutionView() {
-  const queryClient = useQueryClient();
+  const { invalidateEvolutions } = useDashboardInvalidation();
   const [activeFilter, setActiveFilter] = useState<StatusFilter>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
@@ -171,7 +172,9 @@ export function EvolutionView() {
 
   const approveMutation = useMutation({
     mutationFn: (id: string) => api.approveEvolution(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.evolutions() }),
+    onSuccess: () => {
+      void invalidateEvolutions();
+    },
   });
 
   // Counts per status
