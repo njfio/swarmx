@@ -75,6 +75,33 @@ interface TaskHeaderProps {
   actionStatus?: ActionStatus | null;
 }
 
+interface TaskActionSectionProps {
+  actionPolicy: TaskActionPolicy;
+  isAnyControlPending: boolean;
+  showVetoInput: boolean;
+  vetoReason: string;
+  showRejectInput: boolean;
+  rejectReason: string;
+  approvePending: boolean;
+  pausePending: boolean;
+  liftVetoPending: boolean;
+  resumePending: boolean;
+  cancelPending: boolean;
+  onApprove: () => void;
+  onShowReject: () => void;
+  onPause: () => void;
+  onLiftVeto: () => void;
+  onResume: () => void;
+  onShowVeto: () => void;
+  onCancelTask: () => void;
+  onVetoReasonChange: (value: string) => void;
+  onSubmitVeto: () => void;
+  onCancelVeto: () => void;
+  onRejectReasonChange: (value: string) => void;
+  onSubmitReject: () => void;
+  onCancelReject: () => void;
+}
+
 const STATE_COLORS: Record<string, string> = {
   created:      'bg-zinc-500',
   assigned:     'bg-blue-500',
@@ -194,6 +221,134 @@ function TaskHeader({
           tone={actionStatus.tone}
           message={actionStatus.message}
           className="mt-3"
+        />
+      )}
+    </div>
+  );
+}
+
+function TaskActionSection({
+  actionPolicy,
+  isAnyControlPending,
+  showVetoInput,
+  vetoReason,
+  showRejectInput,
+  rejectReason,
+  approvePending,
+  pausePending,
+  liftVetoPending,
+  resumePending,
+  cancelPending,
+  onApprove,
+  onShowReject,
+  onPause,
+  onLiftVeto,
+  onResume,
+  onShowVeto,
+  onCancelTask,
+  onVetoReasonChange,
+  onSubmitVeto,
+  onCancelVeto,
+  onRejectReasonChange,
+  onSubmitReject,
+  onCancelReject,
+}: TaskActionSectionProps) {
+  if (actionPolicy.isTerminal) {
+    return null;
+  }
+
+  return (
+    <div className="space-y-2">
+      <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Actions</h3>
+      <div className="flex flex-wrap gap-2">
+        {actionPolicy.canApprove && (
+          <button
+            onClick={onApprove}
+            disabled={isAnyControlPending}
+            className="px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded transition-colors disabled:opacity-50"
+          >
+            {approvePending ? 'Approving...' : 'Approve'}
+          </button>
+        )}
+        {actionPolicy.canReject && !showRejectInput && (
+          <button
+            onClick={onShowReject}
+            disabled={isAnyControlPending}
+            className="px-3 py-1.5 text-xs font-medium bg-rose-700 hover:bg-rose-600 text-white rounded transition-colors"
+          >
+            Reject
+          </button>
+        )}
+        {actionPolicy.canPause && (
+          <button
+            onClick={onPause}
+            disabled={isAnyControlPending}
+            className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded transition-colors disabled:opacity-50"
+          >
+            {pausePending ? 'Pausing...' : 'Pause'}
+          </button>
+        )}
+        {actionPolicy.canLiftVeto && (
+          <button
+            onClick={onLiftVeto}
+            disabled={isAnyControlPending}
+            className="px-3 py-1.5 text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white rounded transition-colors disabled:opacity-50"
+          >
+            {liftVetoPending ? 'Lifting...' : 'Lift Veto'}
+          </button>
+        )}
+        {actionPolicy.canResume && (
+          <button
+            onClick={onResume}
+            disabled={isAnyControlPending}
+            className="px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded transition-colors disabled:opacity-50"
+          >
+            {resumePending ? 'Resuming...' : 'Resume'}
+          </button>
+        )}
+        {actionPolicy.canVeto && !showVetoInput && (
+          <button
+            onClick={onShowVeto}
+            disabled={isAnyControlPending}
+            className="px-3 py-1.5 text-xs font-medium bg-red-700 hover:bg-red-600 text-white rounded transition-colors"
+          >
+            Veto
+          </button>
+        )}
+        {actionPolicy.canCancel && (
+          <button
+            onClick={onCancelTask}
+            disabled={isAnyControlPending}
+            className="px-3 py-1.5 text-xs font-medium bg-zinc-700 hover:bg-zinc-600 text-zinc-300 rounded transition-colors disabled:opacity-50"
+          >
+            {cancelPending ? 'Cancelling...' : 'Cancel'}
+          </button>
+        )}
+      </div>
+
+      {showVetoInput && (
+        <InlineReasonAction
+          value={vetoReason}
+          placeholder="Reason for veto..."
+          disabled={isAnyControlPending}
+          accentClassName="focus:border-red-500"
+          confirmClassName="bg-red-700 hover:bg-red-600"
+          onChange={onVetoReasonChange}
+          onConfirm={onSubmitVeto}
+          onCancel={onCancelVeto}
+        />
+      )}
+
+      {showRejectInput && (
+        <InlineReasonAction
+          value={rejectReason}
+          placeholder="Reason for rejection..."
+          disabled={isAnyControlPending}
+          accentClassName="focus:border-rose-500"
+          confirmClassName="bg-rose-700 hover:bg-rose-600"
+          onChange={onRejectReasonChange}
+          onConfirm={onSubmitReject}
+          onCancel={onCancelReject}
         />
       )}
     </div>
@@ -497,108 +652,36 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
         ))}
       </div>
 
-      {/* Action buttons */}
-      {!actionPolicy.isTerminal && (
-        <div className="space-y-2">
-          <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Actions</h3>
-          <div className="flex flex-wrap gap-2">
-            {actionPolicy.canApprove && (
-              <button
-                onClick={() => approveMutation.mutate()}
-                disabled={isAnyControlPending}
-                className="px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white rounded transition-colors disabled:opacity-50"
-              >
-                {approveMutation.isPending ? 'Approving...' : 'Approve'}
-              </button>
-            )}
-            {actionPolicy.canReject && !showRejectInput && (
-              <button
-                onClick={() => setShowRejectInput(true)}
-                disabled={isAnyControlPending}
-                className="px-3 py-1.5 text-xs font-medium bg-rose-700 hover:bg-rose-600 text-white rounded transition-colors"
-              >
-                Reject
-              </button>
-            )}
-            {actionPolicy.canPause && (
-              <button
-                onClick={() => pauseMutation.mutate()}
-                disabled={isAnyControlPending}
-                className="px-3 py-1.5 text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white rounded transition-colors disabled:opacity-50"
-              >
-                {pauseMutation.isPending ? 'Pausing...' : 'Pause'}
-              </button>
-            )}
-            {actionPolicy.canLiftVeto && (
-              <button
-                onClick={() => liftVetoMutation.mutate()}
-                disabled={isAnyControlPending}
-                className="px-3 py-1.5 text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white rounded transition-colors disabled:opacity-50"
-              >
-                {liftVetoMutation.isPending ? 'Lifting...' : 'Lift Veto'}
-              </button>
-            )}
-            {actionPolicy.canResume && (
-              <button
-                onClick={() => resumeMutation.mutate()}
-                disabled={isAnyControlPending}
-                className="px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded transition-colors disabled:opacity-50"
-              >
-                {resumeMutation.isPending ? 'Resuming...' : 'Resume'}
-              </button>
-            )}
-            {actionPolicy.canVeto && !showVetoInput && (
-              <button
-                onClick={() => setShowVetoInput(true)}
-                disabled={isAnyControlPending}
-                className="px-3 py-1.5 text-xs font-medium bg-red-700 hover:bg-red-600 text-white rounded transition-colors"
-              >
-                Veto
-              </button>
-            )}
-            {actionPolicy.canCancel && (
-              <button
-                onClick={() => {
-                  if (confirm('Cancel this task? This cannot be undone.')) {
-                    cancelMutation.mutate();
-                  }
-                }}
-                disabled={isAnyControlPending}
-                className="px-3 py-1.5 text-xs font-medium bg-zinc-700 hover:bg-zinc-600 text-zinc-300 rounded transition-colors disabled:opacity-50"
-              >
-                {cancelMutation.isPending ? 'Cancelling...' : 'Cancel'}
-              </button>
-            )}
-          </div>
-
-          {/* Veto reason input */}
-          {showVetoInput && (
-            <InlineReasonAction
-              value={vetoReason}
-              placeholder="Reason for veto..."
-              disabled={isAnyControlPending}
-              accentClassName="focus:border-red-500"
-              confirmClassName="bg-red-700 hover:bg-red-600"
-              onChange={setVetoReason}
-              onConfirm={submitVeto}
-              onCancel={cancelVeto}
-            />
-          )}
-
-          {showRejectInput && (
-            <InlineReasonAction
-              value={rejectReason}
-              placeholder="Reason for rejection..."
-              disabled={isAnyControlPending}
-              accentClassName="focus:border-rose-500"
-              confirmClassName="bg-rose-700 hover:bg-rose-600"
-              onChange={setRejectReason}
-              onConfirm={submitReject}
-              onCancel={cancelReject}
-            />
-          )}
-        </div>
-      )}
+      <TaskActionSection
+        actionPolicy={actionPolicy}
+        isAnyControlPending={isAnyControlPending}
+        showVetoInput={showVetoInput}
+        vetoReason={vetoReason}
+        showRejectInput={showRejectInput}
+        rejectReason={rejectReason}
+        approvePending={approveMutation.isPending}
+        pausePending={pauseMutation.isPending}
+        liftVetoPending={liftVetoMutation.isPending}
+        resumePending={resumeMutation.isPending}
+        cancelPending={cancelMutation.isPending}
+        onApprove={() => approveMutation.mutate()}
+        onShowReject={() => setShowRejectInput(true)}
+        onPause={() => pauseMutation.mutate()}
+        onLiftVeto={() => liftVetoMutation.mutate()}
+        onResume={() => resumeMutation.mutate()}
+        onShowVeto={() => setShowVetoInput(true)}
+        onCancelTask={() => {
+          if (confirm('Cancel this task? This cannot be undone.')) {
+            cancelMutation.mutate();
+          }
+        }}
+        onVetoReasonChange={setVetoReason}
+        onSubmitVeto={submitVeto}
+        onCancelVeto={cancelVeto}
+        onRejectReasonChange={setRejectReason}
+        onSubmitReject={submitReject}
+        onCancelReject={cancelReject}
+      />
 
       {/* Feedback input */}
       {actionPolicy.canSendFeedback && (
