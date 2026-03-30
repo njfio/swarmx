@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { useEvolutions } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import type { Evolution } from '../api/client';
 
@@ -165,11 +166,7 @@ export function EvolutionView() {
   const [activeFilter, setActiveFilter] = useState<StatusFilter>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const { data: evolutions, isLoading } = useQuery({
-    queryKey: ['evolutions'],
-    queryFn: () => api.listEvolutions(),
-    refetchInterval: 10_000,
-  });
+  const { data: evolutions, isLoading } = useEvolutions({ refetchInterval: 10_000 });
 
   const approveMutation = useMutation({
     mutationFn: (id: string) => api.approveEvolution(id),

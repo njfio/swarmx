@@ -35,6 +35,30 @@ export function useAgents(options: SharedQueryOptions = {}) {
   });
 }
 
+export function useProjects(options: SharedQueryOptions = {}) {
+  const { refetchInterval, enabled = true, staleTime } = options;
+
+  return useQuery({
+    queryKey: ['projects'],
+    queryFn: api.listProjects,
+    enabled,
+    ...(refetchInterval !== undefined ? { refetchInterval } : {}),
+    ...(staleTime !== undefined ? { staleTime } : {}),
+  });
+}
+
+export function useSkills(options: SharedQueryOptions = {}) {
+  const { refetchInterval, enabled = true, staleTime } = options;
+
+  return useQuery({
+    queryKey: ['skills'],
+    queryFn: api.listSkills,
+    enabled,
+    ...(refetchInterval !== undefined ? { refetchInterval } : {}),
+    ...(staleTime !== undefined ? { staleTime } : {}),
+  });
+}
+
 interface EventHistoryQueryOptions extends SharedQueryOptions {
   limit?: number;
 }
@@ -50,6 +74,34 @@ export function useEventHistory(options: EventHistoryQueryOptions = {}) {
   return useQuery({
     queryKey: ['event-history', limit],
     queryFn: () => api.getEventHistory(limit),
+    enabled,
+    ...(refetchInterval !== undefined ? { refetchInterval } : {}),
+    ...(staleTime !== undefined ? { staleTime } : {}),
+  });
+}
+
+interface EvolutionsQueryOptions extends SharedQueryOptions {
+  status?: string;
+}
+
+export function useEvolutions(options: EvolutionsQueryOptions = {}) {
+  const { status, refetchInterval, enabled = true, staleTime } = options;
+
+  return useQuery({
+    queryKey: status ? ['evolutions', status] : ['evolutions'],
+    queryFn: () => api.listEvolutions(status),
+    enabled,
+    ...(refetchInterval !== undefined ? { refetchInterval } : {}),
+    ...(staleTime !== undefined ? { staleTime } : {}),
+  });
+}
+
+export function useTaskGraph(options: SharedQueryOptions = {}) {
+  const { refetchInterval, enabled = true, staleTime } = options;
+
+  return useQuery({
+    queryKey: ['task-graph'],
+    queryFn: api.getTaskGraph,
     enabled,
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
     ...(staleTime !== undefined ? { staleTime } : {}),

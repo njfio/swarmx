@@ -1,8 +1,6 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { api } from '../api/client';
 import type { Task, TaskGraphNode, TaskGraphEdge } from '../api/client';
-import { useTasks } from '../hooks/useDashboardData';
+import { useTaskGraph, useTasks } from '../hooks/useDashboardData';
 
 // ── Colour Palette ──────────────────────────────────────────────────────────
 
@@ -851,11 +849,7 @@ export function TaskGraphView({ taskId }: { taskId?: string | null }) {
     if (taskId) setSelectedId(taskId);
   }, [taskId]);
 
-  const { data: graph, isLoading: graphLoading } = useQuery({
-    queryKey: ['task-graph'],
-    queryFn: api.getTaskGraph,
-    refetchInterval: 5000,
-  });
+  const { data: graph, isLoading: graphLoading } = useTaskGraph();
 
   const { data: tasks } = useTasks();
 
