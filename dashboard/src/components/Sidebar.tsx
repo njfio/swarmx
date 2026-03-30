@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Task, type Agent } from '../api/client';
+import { useAgents, useTasks } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from './PanelPlaceholder';
 import { StatusNotice } from './StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
@@ -63,16 +64,8 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
     data: tasks,
     error: tasksError,
     isLoading: isTasksLoading,
-  } = useQuery({
-    queryKey: ['tasks'],
-    queryFn: () => api.listTasks(),
-    refetchInterval: 3000,
-  });
-  const { data: agents } = useQuery({
-    queryKey: ['agents'],
-    queryFn: api.listAgents,
-    refetchInterval: 5000,
-  });
+  } = useTasks({ refetchInterval: 3000 });
+  const { data: agents } = useAgents();
   const { data: projects } = useQuery({
     queryKey: ['projects'],
     queryFn: api.listProjects,

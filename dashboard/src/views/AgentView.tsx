@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Agent, type AgentMetrics, type Task, type HistoryEvent } from '../api/client';
+import { useAgents, useEventHistory, useTasks } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
 import { getErrorMessage } from '../utils/errors';
@@ -595,9 +596,8 @@ function AgentLogStream({ agentId, taskId }: { agentId: string; taskId?: string 
   }, [events.length]);
 
   // Also fetch recent history for this agent
-  const { data: history } = useQuery({
-    queryKey: ['agent-events', agentId],
-    queryFn: () => api.getEventHistory(50),
+  const { data: history } = useEventHistory({
+    limit: 50,
     refetchInterval: 10_000,
   });
 
@@ -1067,29 +1067,17 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
     data: agents,
     isLoading: isAgentsLoading,
     error: agentsError,
-  } = useQuery({
-    queryKey: ['agents'],
-    queryFn: api.listAgents,
-    refetchInterval: REFETCH_INTERVAL,
-  });
+  } = useAgents({ refetchInterval: REFETCH_INTERVAL });
 
   const {
     data: tasks,
     error: tasksError,
-  } = useQuery({
-    queryKey: ['tasks'],
-    queryFn: () => api.listTasks(),
-    refetchInterval: REFETCH_INTERVAL,
-  });
+  } = useTasks({ refetchInterval: REFETCH_INTERVAL });
 
   const {
     data: eventHistory,
     error: eventHistoryError,
-  } = useQuery({
-    queryKey: ['event-history'],
-    queryFn: () => api.getEventHistory(500),
-    refetchInterval: REFETCH_INTERVAL,
-  });
+  } = useEventHistory({ limit: 500, refetchInterval: REFETCH_INTERVAL });
 
   const agentIds = useMemo(() => (agents ?? []).map((a) => a.agent_id), [agents]);
 
