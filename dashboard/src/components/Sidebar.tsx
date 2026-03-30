@@ -3,6 +3,7 @@ import { api, type Task, type Agent } from '../api/client';
 import { useAgents, useProjects, useTasks } from '../hooks/useDashboardData';
 import { dashboardPollIntervals } from '../hooks/dashboardQueryConfig';
 import { useDashboardInvalidation } from '../hooks/useDashboardInvalidation';
+import { useDashboardMutationStatus } from '../hooks/useDashboardMutationStatus';
 import { PanelPlaceholder } from './PanelPlaceholder';
 import { StatusNotice } from './StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
@@ -60,6 +61,7 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
   const [selectedProject, setSelectedProject] = useState('');
   const [creating, setCreating] = useState(false);
   const [status, setStatus] = useAutoClearingStatus<SidebarStatus>();
+  const mutationStatus = useDashboardMutationStatus(setStatus);
 
   const {
     data: tasks,
@@ -72,22 +74,16 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
   const handleCreateTask = async () => {
     if (!newTaskDesc.trim()) return;
     setCreating(true);
-    setStatus(null);
+    mutationStatus.clearStatus();
     try {
       const created = await api.createTask(newTaskDesc, undefined, selectedProject || undefined);
       setNewTaskDesc('');
       setShowCreate(false);
-      setStatus({
-        tone: 'success',
-        message: 'Task created successfully',
-      });
+      mutationStatus.setSuccessStatus('Task created successfully');
       void invalidateTasks();
       onSelectTask(created.task_id);
     } catch (e) {
-      setStatus({
-        tone: 'error',
-        message: getErrorMessage(e, 'Failed to create task'),
-      });
+      mutationStatus.setErrorStatus(e, 'Failed to create task');
     } finally {
       setCreating(false);
     }

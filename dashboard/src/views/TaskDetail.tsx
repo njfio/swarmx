@@ -6,6 +6,7 @@ import { StatusNotice } from '../components/StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
 import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
 import { useDashboardInvalidation } from '../hooks/useDashboardInvalidation';
+import { useDashboardMutationStatus } from '../hooks/useDashboardMutationStatus';
 import { useTaskMessages } from '../hooks/useTaskMessages';
 import { getErrorMessage } from '../utils/errors';
 import { parseTaskState } from '../utils/taskState';
@@ -92,6 +93,7 @@ function TaskDetailLoadingShell() {
 export function TaskDetail({ taskId }: TaskDetailProps) {
   const { invalidateTask } = useDashboardInvalidation();
   const [actionStatus, setActionStatus] = useAutoClearingStatus<ActionStatus>();
+  const mutationStatus = useDashboardMutationStatus(setActionStatus);
   const [feedbackText, setFeedbackText] = useState('');
   const [vetoReason, setVetoReason] = useState('');
   const [showVetoInput, setShowVetoInput] = useState(false);
@@ -117,125 +119,85 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
 
   const vetoMutation = useMutation({
     mutationFn: (reason: string) => api.vetoTask(taskId, reason),
-    onMutate: () => setActionStatus(null),
+    onMutate: mutationStatus.clearStatus,
     onSuccess: () => {
-      setActionStatus({ tone: 'success', message: 'Task vetoed successfully' });
+      mutationStatus.setSuccessStatus('Task vetoed successfully');
       void invalidateTask(taskId);
     },
-    onError: (error) => {
-      setActionStatus({
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to veto task'),
-      });
-    },
+    onError: (error) => mutationStatus.setErrorStatus(error, 'Failed to veto task'),
   });
 
   const approveMutation = useMutation({
     mutationFn: () => api.approveTask(taskId),
-    onMutate: () => setActionStatus(null),
+    onMutate: mutationStatus.clearStatus,
     onSuccess: () => {
-      setActionStatus({ tone: 'success', message: 'Task approved successfully' });
+      mutationStatus.setSuccessStatus('Task approved successfully');
       void invalidateTask(taskId);
     },
-    onError: (error) => {
-      setActionStatus({
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to approve task'),
-      });
-    },
+    onError: (error) => mutationStatus.setErrorStatus(error, 'Failed to approve task'),
   });
 
   const rejectMutation = useMutation({
     mutationFn: (reason: string) => api.rejectTaskReview(taskId, reason),
-    onMutate: () => setActionStatus(null),
+    onMutate: mutationStatus.clearStatus,
     onSuccess: () => {
       setShowRejectInput(false);
       setRejectReason('');
-      setActionStatus({ tone: 'success', message: 'Review rejected successfully' });
+      mutationStatus.setSuccessStatus('Review rejected successfully');
       void invalidateTask(taskId);
     },
-    onError: (error) => {
-      setActionStatus({
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to reject review'),
-      });
-    },
+    onError: (error) => mutationStatus.setErrorStatus(error, 'Failed to reject review'),
   });
 
   const pauseMutation = useMutation({
     mutationFn: () => api.pauseTask(taskId),
-    onMutate: () => setActionStatus(null),
+    onMutate: mutationStatus.clearStatus,
     onSuccess: () => {
-      setActionStatus({ tone: 'success', message: 'Task paused successfully' });
+      mutationStatus.setSuccessStatus('Task paused successfully');
       void invalidateTask(taskId);
     },
-    onError: (error) => {
-      setActionStatus({
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to pause task'),
-      });
-    },
+    onError: (error) => mutationStatus.setErrorStatus(error, 'Failed to pause task'),
   });
 
   const liftVetoMutation = useMutation({
     mutationFn: () => api.liftVeto(taskId),
-    onMutate: () => setActionStatus(null),
+    onMutate: mutationStatus.clearStatus,
     onSuccess: () => {
-      setActionStatus({ tone: 'success', message: 'Veto lifted successfully' });
+      mutationStatus.setSuccessStatus('Veto lifted successfully');
       void invalidateTask(taskId);
     },
-    onError: (error) => {
-      setActionStatus({
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to lift veto'),
-      });
-    },
+    onError: (error) => mutationStatus.setErrorStatus(error, 'Failed to lift veto'),
   });
 
   const resumeMutation = useMutation({
     mutationFn: () => api.resumeTask(taskId),
-    onMutate: () => setActionStatus(null),
+    onMutate: mutationStatus.clearStatus,
     onSuccess: () => {
-      setActionStatus({ tone: 'success', message: 'Task resumed successfully' });
+      mutationStatus.setSuccessStatus('Task resumed successfully');
       void invalidateTask(taskId);
     },
-    onError: (error) => {
-      setActionStatus({
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to resume task'),
-      });
-    },
+    onError: (error) => mutationStatus.setErrorStatus(error, 'Failed to resume task'),
   });
 
   const cancelMutation = useMutation({
     mutationFn: () => api.cancelTask(taskId),
-    onMutate: () => setActionStatus(null),
+    onMutate: mutationStatus.clearStatus,
     onSuccess: () => {
-      setActionStatus({ tone: 'success', message: 'Task cancelled successfully' });
+      mutationStatus.setSuccessStatus('Task cancelled successfully');
       void invalidateTask(taskId);
     },
-    onError: (error) => {
-      setActionStatus({
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to cancel task'),
-      });
-    },
+    onError: (error) => mutationStatus.setErrorStatus(error, 'Failed to cancel task'),
   });
 
   const feedbackMutation = useMutation({
     mutationFn: (message: string) => api.sendFeedback(taskId, message),
-    onMutate: () => setActionStatus(null),
+    onMutate: mutationStatus.clearStatus,
     onSuccess: () => {
       setFeedbackText('');
-      setActionStatus({ tone: 'success', message: 'Feedback sent successfully' });
+      mutationStatus.setSuccessStatus('Feedback sent successfully');
       void invalidateTask(taskId);
     },
-    onError: (error) => {
-      setActionStatus({
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to send feedback'),
-      });
-    }
+    onError: (error) => mutationStatus.setErrorStatus(error, 'Failed to send feedback'),
   });
 
   useEffect(() => {

@@ -5,7 +5,7 @@ import { api } from '../api/client';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
 import { useTasks } from '../hooks/useDashboardData';
 import { useDashboardInvalidation } from '../hooks/useDashboardInvalidation';
-import { getErrorMessage } from '../utils/errors';
+import { useDashboardMutationStatus } from '../hooks/useDashboardMutationStatus';
 import { parseTaskState } from '../utils/taskState';
 import { StatusNotice } from './StatusNotice';
 
@@ -23,6 +23,7 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
   const { invalidateTask } = useDashboardInvalidation();
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useAutoClearingStatus<ActionStatus>();
+  const mutationStatus = useDashboardMutationStatus(setActionStatus);
 
   const { data: tasks } = useTasks();
 
@@ -30,23 +31,14 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
     mutationFn: (id: string) => api.liftVeto(id),
     onMutate: (id: string) => {
       setActiveTaskId(id);
-      setActionStatus(null);
+      mutationStatus.clearStatus();
     },
     onSuccess: (_result, id) => {
-      setActionStatus({
-        taskId: id,
-        tone: 'success',
-        message: 'Veto lifted successfully',
-      });
+      mutationStatus.setSuccessStatus('Veto lifted successfully', { taskId: id });
       void invalidateTask(id);
     },
-    onError: (error, id) => {
-      setActionStatus({
-        taskId: id,
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to lift veto'),
-      });
-    },
+    onError: (error, id) =>
+      mutationStatus.setErrorStatus(error, 'Failed to lift veto', { taskId: id }),
     onSettled: () => {
       setActiveTaskId(null);
     },
@@ -56,23 +48,14 @@ export function ArbiterBanner({ onSelectTask }: ArbiterBannerProps) {
     mutationFn: (id: string) => api.cancelTask(id),
     onMutate: (id: string) => {
       setActiveTaskId(id);
-      setActionStatus(null);
+      mutationStatus.clearStatus();
     },
     onSuccess: (_result, id) => {
-      setActionStatus({
-        taskId: id,
-        tone: 'success',
-        message: 'Task cancelled successfully',
-      });
+      mutationStatus.setSuccessStatus('Task cancelled successfully', { taskId: id });
       void invalidateTask(id);
     },
-    onError: (error, id) => {
-      setActionStatus({
-        taskId: id,
-        tone: 'error',
-        message: getErrorMessage(error, 'Failed to cancel task'),
-      });
-    },
+    onError: (error, id) =>
+      mutationStatus.setErrorStatus(error, 'Failed to cancel task', { taskId: id }),
     onSettled: () => {
       setActiveTaskId(null);
     },
