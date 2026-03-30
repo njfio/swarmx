@@ -36,6 +36,18 @@ interface TaskActionMutationOptions<TVariables> {
   onSuccess?: () => void;
 }
 
+interface TaskActionPolicy {
+  isTerminal: boolean;
+  canPause: boolean;
+  canResume: boolean;
+  canLiftVeto: boolean;
+  canApprove: boolean;
+  canReject: boolean;
+  canVeto: boolean;
+  canCancel: boolean;
+  canSendFeedback: boolean;
+}
+
 const STATE_COLORS: Record<string, string> = {
   created:      'bg-zinc-500',
   assigned:     'bg-blue-500',
@@ -125,6 +137,29 @@ function useTaskActionMutation<TVariables>({
     },
     onError: (error) => mutationStatus.setErrorStatus(error, errorMessage),
   });
+}
+
+function getTaskActionPolicy(stateLabel: string, stateLower: string): TaskActionPolicy {
+  const isTerminal = ['closed', 'cancelled'].includes(stateLower);
+  const isPaused = stateLower === 'blocked';
+  const isBudgetExhausted = stateLower === 'budget_exhausted';
+  const isHeld = stateLower === 'arbiter_hold' || stateLabel === 'ArbiterHold';
+  const isActive =
+    ['in_progress', 'assigned', 'inprogress'].includes(stateLower) ||
+    stateLower.startsWith('amending');
+  const isInReview = stateLower === 'in_review' || stateLabel === 'InReview';
+
+  return {
+    isTerminal,
+    canPause: isActive,
+    canResume: isPaused || isBudgetExhausted,
+    canLiftVeto: isHeld,
+    canApprove: isInReview,
+    canReject: isInReview,
+    canVeto: isActive || isInReview,
+    canCancel: !isTerminal,
+    canSendFeedback: !isTerminal,
+  };
 }
 
 export function TaskDetail({ taskId }: TaskDetailProps) {
@@ -261,20 +296,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   const stateLabel = parsedState.raw;
   const stateLower = parsedState.normalized;
   const stateColor = STATE_COLORS[stateLabel] ?? STATE_COLORS[stateLower] ?? 'bg-zinc-500';
-  const isTerminal = ['closed', 'cancelled'].includes(stateLower);
-  const isPaused = stateLower === 'blocked';
-  const isBudgetExhausted = stateLower === 'budget_exhausted';
-  const isHeld = stateLower === 'arbiter_hold' || stateLabel === 'ArbiterHold';
-  const isActive = ['in_progress', 'assigned', 'inprogress'].includes(stateLower) || stateLower.startsWith('amending');
-  const isInReview = stateLower === 'in_review' || stateLabel === 'InReview';
-  const canPause = isActive;
-  const canResume = isPaused || isBudgetExhausted;
-  const canLiftVeto = isHeld;
-  const canApprove = isInReview;
-  const canReject = isInReview;
-  const canVeto = isActive || isInReview;
-  const canCancel = !isTerminal;
-  const canSendFeedback = !isTerminal;
+  const actionPolicy = getTaskActionPolicy(stateLabel, stateLower);
   const isTaskActionPending =
     vetoMutation.isPending ||
     approveMutation.isPending ||
@@ -339,11 +361,11 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
       </div>
 
       {/* Action buttons */}
-      {!isTerminal && (
+      {!actionPolicy.isTerminal && (
         <div className="space-y-2">
           <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Actions</h3>
           <div className="flex flex-wrap gap-2">
-            {canApprove && (
+            {actionPolicy.canApprove && (
               <button
                 onClick={() => approveMutation.mutate()}
                 disabled={isAnyControlPending}
@@ -352,7 +374,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                 {approveMutation.isPending ? 'Approving...' : 'Approve'}
               </button>
             )}
-            {canReject && !showRejectInput && (
+            {actionPolicy.canReject && !showRejectInput && (
               <button
                 onClick={() => setShowRejectInput(true)}
                 disabled={isAnyControlPending}
@@ -361,7 +383,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                 Reject
               </button>
             )}
-            {canPause && (
+            {actionPolicy.canPause && (
               <button
                 onClick={() => pauseMutation.mutate()}
                 disabled={isAnyControlPending}
@@ -370,7 +392,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                 {pauseMutation.isPending ? 'Pausing...' : 'Pause'}
               </button>
             )}
-            {canLiftVeto && (
+            {actionPolicy.canLiftVeto && (
               <button
                 onClick={() => liftVetoMutation.mutate()}
                 disabled={isAnyControlPending}
@@ -379,7 +401,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                 {liftVetoMutation.isPending ? 'Lifting...' : 'Lift Veto'}
               </button>
             )}
-            {canResume && (
+            {actionPolicy.canResume && (
               <button
                 onClick={() => resumeMutation.mutate()}
                 disabled={isAnyControlPending}
@@ -388,7 +410,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                 {resumeMutation.isPending ? 'Resuming...' : 'Resume'}
               </button>
             )}
-            {canVeto && !showVetoInput && (
+            {actionPolicy.canVeto && !showVetoInput && (
               <button
                 onClick={() => setShowVetoInput(true)}
                 disabled={isAnyControlPending}
@@ -397,7 +419,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
                 Veto
               </button>
             )}
-            {canCancel && (
+            {actionPolicy.canCancel && (
               <button
                 onClick={() => {
                   if (confirm('Cancel this task? This cannot be undone.')) {
@@ -502,7 +524,7 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
       )}
 
       {/* Feedback input */}
-      {canSendFeedback && (
+      {actionPolicy.canSendFeedback && (
         <div className="space-y-2">
           <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Send Feedback</h3>
           <div className="space-y-2">
