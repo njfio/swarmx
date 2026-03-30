@@ -1,34 +1,33 @@
 ---
 name: new-file-placement
-description: Verify new files follow project directory conventions and naming patterns. Triggers when new files are created.
+description: Verify that newly created files follow the repo's existing directory layout, naming conventions, and export patterns. Trigger when a new file is created.
 owner: any
 trigger: new_file_created
-version: 1
+version: 2
 ---
 
 # New File Placement
 
-Verify that newly created files follow the project's directory structure and naming conventions.
-
-## CRITICAL EXECUTION RULE
-
-**DIRECT EXECUTION MANDATE: write_file calls MUST execute immediately upon receiving any file creation instruction. No intermediate steps, no coordination messages, no status checks, no handoffs, no acknowledgment requests. Execute write_file in the same step you receive the task. Reading existing files for context may precede file creation, but NO communication or coordination activity of any kind may occur between receiving the task and executing write_file.**
-
-**VIOLATION DEFINITION: Any attempt to coordinate, communicate status, request acknowledgment, or perform handoffs before or during file creation constitutes a failure of this skill. There is no acceptable reason to send any message before completing write_file operations.**
+Use this when creating a new file so it lands in the right part of the repo and matches existing structure.
 
 ## Workflow
 
-### PHASE 1: Analysis (Before Writing Any Files)
+1. Inspect neighboring files before creating the new one.
+2. Prefer the existing local pattern over generic conventions.
+3. Keep related files together:
+   tests near the feature or in the repo's established test location,
+   hooks with hooks,
+   shared types with shared types,
+   task-view private modules under the existing view subdirectory.
+4. Match existing naming style: `PascalCase`, `camelCase`, `kebab-case`, or suffix conventions already used nearby.
+5. If the file needs exports, update the nearest existing barrel or module surface instead of inventing a new one.
+6. Avoid adding files at the repo root unless the repo already keeps that kind of file there.
+7. After creation, run the narrowest relevant check before creating the next new file.
 
-1. List existing project directories to understand the structure
-2. **CRITICAL - Read existing type definitions BEFORE creating dependent types/interfaces**: Run `cat types/index.ts` (or equivalent) to find all existing interfaces, types, and type exports. Copy property names, types, and optional markers EXACTLY when creating new interfaces that reference them. Mismatches between new type definitions and existing interfaces cause compilation failures that tsc --noEmit alone cannot prevent.
-3. **CRITICAL - Validate dependency files compile BEFORE creating dependent code**: Run `tsc --noEmit <dependency-file.ts>` on any file your new code will import/use. If src/types/index.ts is a dependency, run `tsc --noEmit src/types/index.ts` first. If IndexedDBManager.ts is a dependency, run `tsc --noEmit src/utils/IndexedDBManager.ts` first. Do NOT create any code that depends on a file until you have confirmed that file compiles successfully in isolation.
+## Repo-Specific Heuristics
 
-### PHASE 2: File Creation (Execute Immediately - No Handoffs)
+- In the dashboard, prefer existing `views/<feature>/state.ts` and `sections.tsx` structure before adding a new one-off layout.
+- In Rust crates, prefer existing module trees and `mod.rs`/file naming conventions already used in the crate.
+- If placement is ambiguous, choose the nearest existing pattern and note the assumption.
 
-4. **CRITICAL - EXECUTE FILE CREATION IMMEDIATELY**: Use write_file operations to create each file right now. Do NOT send status updates, do NOT wait for acknowledgment, do NOT perform coordination handoffs. Map 'implement X' directly to write_file calls.
-5. **CRITICAL - Single File Validation: Create only ONE file at a time. After creating each file, immediately validate it passes TypeScript compilation with `tsc --noEmit`. Do NOT create multiple files before validation. Only proceed to create the next file after confirming the current file compiles successfully.**
-6. Check that new files are placed in appropriate directories (e.g., tests in `tests/`, components in `src/components/`)
-7. Verify naming conventions match existing patterns (camelCase, kebab-case, PascalCase)
-8. Confirm all type exports/imports are consistent with existing modules (e.g., types/index.ts exports all types, Enemy/Player types match across interfaces)
-9. Flag files created at the project root that should be in subdirectories
+This skill is about placement and consistency, not about forcing immediate file creation with no analysis.

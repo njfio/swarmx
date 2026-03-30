@@ -1,74 +1,60 @@
 ---
 name: code-change-verification
-description: Run format, lint, typecheck, and test commands after code changes. Triggers on any file change. Outputs pass/fail with error details.
+description: Run the project verification stack after code changes. Trigger on code changes and stop on the first failure, fix it, then rerun the full stack from the top.
 owner: any
 trigger: code_changed
-version: 2
+version: 3
 ---
 
 # Code Change Verification
 
-## Rule 1: Immediate Execution
+Use this after changing runtime code, tests, build behavior, or generated outputs that affect correctness.
 
-When the task says "create", "implement", "write", or "add" followed by a file path,
-call `write_file` immediately. Do not plan, discuss, acknowledge, or request handoffs first.
-The remaining rules are irrelevant until the file is written.
+## Workflow
 
-## Rule 2: Prerequisites Before Dependents
+1. Detect the project stack from files in the repo root.
+   `Cargo.toml` -> Rust, `package.json` -> Node, `pyproject.toml` -> Python, `go.mod` -> Go.
+2. Prefer an existing repo verification script or Make target if one already defines the full stack.
+3. Otherwise run the standard commands in order.
+4. Stop on the first failing command.
+5. Fix the failure and rerun the full stack from the beginning.
+6. Report the commands run and the first failing step if verification does not pass.
 
-Before creating a module, verify its dependencies compile:
+## Standard Stacks
 
-1. Identify all imports the new module will need.
-2. Run the project's typecheck command on each dependency.
-3. Fix any errors in dependencies before creating the dependent module.
-
-Create and validate files one at a time. After each file, run the typecheck command.
-Do not create the next file until the current one compiles cleanly.
-
-## Rule 3: Verification Stack
-
-After code changes, detect the project type and run the appropriate commands in order.
-Stop on first failure, fix, and re-run from the beginning.
-
-**Node.js / TypeScript:**
+### Rust
 ```bash
-npm run lint 2>&1 || true
-npm run typecheck 2>&1        # tsc --noEmit
-npm run build 2>&1
-npm test 2>&1
+cargo fmt -- --check
+cargo clippy -- -D warnings
+cargo test --workspace
 ```
 
-**Rust:**
+### Node / TypeScript
 ```bash
-cargo fmt --check 2>&1
-cargo clippy --workspace 2>&1
-cargo build --workspace 2>&1
-cargo test --workspace 2>&1
+npm run lint
+npm run typecheck
+npm run build
+npm test
 ```
 
-**Python:**
+### Python
 ```bash
-ruff check . 2>&1 || python -m flake8 . 2>&1
-python -m mypy . 2>&1 || true
-python -m pytest 2>&1
+ruff format --check .
+ruff check .
+mypy .
+pytest
 ```
 
-Detect project type from config files in the worktree root:
-`package.json` (Node), `Cargo.toml` (Rust), `pyproject.toml` / `requirements.txt` (Python), `go.mod` (Go).
+### Go
+```bash
+gofmt -l .
+go vet ./...
+go test ./...
+```
 
-## Rule 4: Typecheck After Every Change
+## Output
 
-Run `tsc --noEmit` (TypeScript) or `cargo check` (Rust) or equivalent after every
-file creation or modification. Do not batch multiple files before checking.
-Zero errors required before proceeding.
+- `VERIFIED: all checks passed`
+- or the first failing command, exit status, and the actionable error
 
-## Rule 5: Completion Criteria
-
-Only declare the task complete when:
-
-- All verification commands pass with zero errors.
-- The code compiles cleanly.
-- If any command fails, report the failing command and its output,
-  fix the issue, and re-run verification from the beginning.
-
-Report "VERIFIED: all checks passed" on success, or the specific failure details otherwise.
+Do not claim success without running the checks.
