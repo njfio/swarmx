@@ -2,6 +2,9 @@ import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { BrowseEpisode, Agent } from '../api/client';
+import { PanelPlaceholder } from '../components/PanelPlaceholder';
+import { StatusNotice } from '../components/StatusNotice';
+import { getErrorMessage } from '../utils/errors';
 
 // ── Pool colors (matches AgentView) ────────────────────────────────────
 const POOL_COLORS: Record<string, string> = {
@@ -514,18 +517,24 @@ function EmptyState({ hasFilters }: { hasFilters: boolean }) {
       </div>
       {hasFilters ? (
         <>
-          <div className="text-sm text-zinc-400 mb-1">
-            No episodes match your filters
-          </div>
-          <div className="text-xs text-zinc-600 max-w-sm">
-            Try broadening your search or removing some filters.
-          </div>
+          <PanelPlaceholder
+            message="No episodes match your filters"
+            size="sm"
+            className="mb-1"
+          />
+          <PanelPlaceholder
+            message="Try broadening your search or removing some filters."
+            size="xs"
+            className="max-w-sm"
+          />
         </>
       ) : (
         <>
-          <div className="text-sm text-zinc-400 mb-1">
-            No memory episodes yet
-          </div>
+          <PanelPlaceholder
+            message="No memory episodes yet"
+            size="sm"
+            className="mb-1"
+          />
           <div className="text-xs text-zinc-600 max-w-md leading-relaxed">
             Memory episodes are created when agents complete tasks. Each episode
             captures what worked, what failed, root causes, and generalizable
@@ -535,6 +544,20 @@ function EmptyState({ hasFilters }: { hasFilters: boolean }) {
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+function MemoryLoadingShell() {
+  return (
+    <div className="py-16" aria-label="Memory browser loading">
+      <PanelPlaceholder
+        message="Loading episodes..."
+        centered
+        animated
+        size="sm"
+        className="min-h-20"
+      />
     </div>
   );
 }
@@ -614,6 +637,7 @@ export function MemoryBrowser({ taskId }: { taskId?: string | null }) {
   const episodes = taskId ? allEpisodes.filter((ep) => ep.task_id === taskId) : allEpisodes;
   const total = taskId ? episodes.length : (activeQuery.data?.total || 0);
   const isLoading = activeQuery.isLoading;
+  const error = activeQuery.error;
   const totalPages = Math.ceil(total / pageSize);
 
   const hasFilters =
@@ -796,46 +820,33 @@ export function MemoryBrowser({ taskId }: { taskId?: string | null }) {
         </div>
       )}
 
+      {error && (
+        <div className="mb-4">
+          <StatusNotice
+            tone="error"
+            message={`Failed to load memory episodes: ${getErrorMessage(error, 'Unknown error')}`}
+            size="sm"
+          />
+        </div>
+      )}
+
       {/* Summary cards */}
-      {!isLoading && episodes.length > 0 && (
+      {!isLoading && !error && episodes.length > 0 && (
         <SummaryCards episodes={episodes} total={total} agentPool={agentPool} />
       )}
 
       {/* Loading */}
       {isLoading && (
-        <div className="flex items-center justify-center py-16">
-          <div className="flex items-center gap-3 text-zinc-500">
-            <svg
-              className="animate-spin w-5 h-5"
-              fill="none"
-              viewBox="0 0 24 24"
-            >
-              <circle
-                className="opacity-25"
-                cx="12"
-                cy="12"
-                r="10"
-                stroke="currentColor"
-                strokeWidth="4"
-              />
-              <path
-                className="opacity-75"
-                fill="currentColor"
-                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-              />
-            </svg>
-            <span className="text-sm">Loading episodes...</span>
-          </div>
-        </div>
+        <MemoryLoadingShell />
       )}
 
       {/* Empty state */}
-      {!isLoading && episodes.length === 0 && (
+      {!isLoading && !error && episodes.length === 0 && (
         <EmptyState hasFilters={hasFilters} />
       )}
 
       {/* Episodes */}
-      {!isLoading && episodes.length > 0 && (
+      {!isLoading && !error && episodes.length > 0 && (
         <>
           {viewMode === 'cards' ? (
             <div className="space-y-2">
