@@ -59,6 +59,12 @@ interface InlineReasonActionProps {
   onCancel: () => void;
 }
 
+interface TaskMetadataFieldProps {
+  label: string;
+  value: string;
+  valueClassName?: string;
+}
+
 const STATE_COLORS: Record<string, string> = {
   created:      'bg-zinc-500',
   assigned:     'bg-blue-500',
@@ -125,6 +131,19 @@ function TaskDetailLoadingShell() {
         <div className="h-24 rounded bg-zinc-800/50" />
         <div className="h-9 rounded bg-zinc-800/60" />
       </div>
+    </div>
+  );
+}
+
+function TaskMetadataField({
+  label,
+  value,
+  valueClassName,
+}: TaskMetadataFieldProps) {
+  return (
+    <div className="bg-zinc-800/50 rounded p-2">
+      <span className="text-zinc-500">{label}</span>
+      <div className={`mt-0.5 text-zinc-300 ${valueClassName ?? ''}`.trim()}>{value}</div>
     </div>
   );
 }
@@ -220,6 +239,10 @@ function getTaskActionPolicy(stateLabel: string, stateLower: string): TaskAction
     canCancel: !isTerminal,
     canSendFeedback: !isTerminal,
   };
+}
+
+function formatTaskTimestamp(value: string) {
+  return new Date(value).toLocaleString();
 }
 
 export function TaskDetail({ taskId }: TaskDetailProps) {
@@ -381,6 +404,12 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   const stateLower = parsedState.normalized;
   const stateColor = STATE_COLORS[stateLabel] ?? STATE_COLORS[stateLower] ?? 'bg-zinc-500';
   const actionPolicy = getTaskActionPolicy(stateLabel, stateLower);
+  const metadataFields = [
+    { label: 'ID', value: task.id, valueClassName: 'font-mono break-all' },
+    { label: 'Tokens', value: task.tokens_used.toLocaleString() },
+    { label: 'Created', value: formatTaskTimestamp(task.created_at) },
+    { label: 'Updated', value: formatTaskTimestamp(task.updated_at) },
+  ];
   const isTaskActionPending =
     vetoMutation.isPending ||
     approveMutation.isPending ||
@@ -426,22 +455,14 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
 
       {/* Metadata grid */}
       <div className="grid grid-cols-2 gap-2 text-xs">
-        <div className="bg-zinc-800/50 rounded p-2">
-          <span className="text-zinc-500">ID</span>
-          <div className="text-zinc-300 font-mono mt-0.5 break-all">{task.id}</div>
-        </div>
-        <div className="bg-zinc-800/50 rounded p-2">
-          <span className="text-zinc-500">Tokens</span>
-          <div className="text-zinc-300 mt-0.5">{task.tokens_used.toLocaleString()}</div>
-        </div>
-        <div className="bg-zinc-800/50 rounded p-2">
-          <span className="text-zinc-500">Created</span>
-          <div className="text-zinc-300 mt-0.5">{new Date(task.created_at).toLocaleString()}</div>
-        </div>
-        <div className="bg-zinc-800/50 rounded p-2">
-          <span className="text-zinc-500">Updated</span>
-          <div className="text-zinc-300 mt-0.5">{new Date(task.updated_at).toLocaleString()}</div>
-        </div>
+        {metadataFields.map((field) => (
+          <TaskMetadataField
+            key={field.label}
+            label={field.label}
+            value={field.value}
+            valueClassName={field.valueClassName}
+          />
+        ))}
       </div>
 
       {/* Action buttons */}
