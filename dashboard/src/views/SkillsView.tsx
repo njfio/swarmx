@@ -1,6 +1,9 @@
 import { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Skill } from '../api/client';
+import { PanelPlaceholder } from '../components/PanelPlaceholder';
+import { StatusNotice } from '../components/StatusNotice';
+import { getErrorMessage } from '../utils/errors';
 
 // --- Constants ---
 
@@ -295,11 +298,29 @@ function EmptyState() {
 
 function FilteredEmptyState({ query }: { query: string }) {
   return (
-    <div className="flex flex-col items-center justify-center py-12 text-center">
-      <p className="text-sm text-zinc-500">
-        No skills match "<span className="text-zinc-300">{query}</span>"
-      </p>
-      <p className="text-xs text-zinc-600 mt-1">Try a different search term</p>
+    <div className="py-12 text-center space-y-1">
+      <PanelPlaceholder
+        message={`No skills match "${query}"`}
+        size="sm"
+      />
+      <PanelPlaceholder
+        message="Try a different search term."
+        size="xs"
+      />
+    </div>
+  );
+}
+
+function SkillsLoadingShell() {
+  return (
+    <div className="p-4 space-y-4 animate-pulse" aria-label="Skills loading">
+      <div className="h-6 w-24 bg-zinc-800 rounded" />
+      <div className="h-10 bg-zinc-800 rounded-lg" />
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        {[1, 2, 3, 4, 5, 6].map((i) => (
+          <div key={i} className="h-40 bg-zinc-800 rounded-lg" />
+        ))}
+      </div>
     </div>
   );
 }
@@ -325,7 +346,11 @@ export function SkillsView() {
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
 
-  const { data: skills, isLoading } = useQuery({
+  const {
+    data: skills,
+    isLoading,
+    error,
+  } = useQuery({
     queryKey: ['skills'],
     queryFn: api.listSkills,
     refetchInterval: 5000,
@@ -374,17 +399,18 @@ export function SkillsView() {
 
   // Loading state
   if (isLoading) {
+    return <SkillsLoadingShell />;
+  }
+
+  if (error) {
     return (
-      <div className="p-4">
-        <div className="animate-pulse space-y-4">
-          <div className="h-6 w-24 bg-zinc-800 rounded" />
-          <div className="h-10 bg-zinc-800 rounded-lg" />
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {[1, 2, 3, 4, 5, 6].map((i) => (
-              <div key={i} className="h-40 bg-zinc-800 rounded-lg" />
-            ))}
-          </div>
-        </div>
+      <div className="p-4 space-y-4">
+        <h2 className="text-lg font-semibold text-zinc-100">Skills</h2>
+        <StatusNotice
+          tone="error"
+          message={`Failed to load skills: ${getErrorMessage(error, 'Unknown error')}`}
+          size="sm"
+        />
       </div>
     );
   }
