@@ -1,30 +1,30 @@
 ---
 name: pre-merge-checklist
-description: Final verification before merge - ensure all gates passed, tests green, no TODO/FIXME debt, and documentation current. Triggers when all gates pass (PR ready).
+description: Final merge-readiness check after gates pass. Confirms verification is green, changed files are clean, and obvious release blockers are gone before merge.
 owner: any
 trigger: pr_ready
-version: 1
+version: 2
 ---
 
 # Pre-Merge Checklist
 
-Final verification before a task branch is merged.
+Use this when a task is ready to merge.
 
-## Workflow
+## Checklist
 
-1. Verify all quality gates passed (Gate 3 + Gate 5)
-1. Verify minimal type graph viability (Gate 3 preflight):
-   - Run `tsc --noEmit --skipLibCheck` in dry-run mode (e.g., via `echo '' > /tmp/dummy.ts && tsc --project . --noEmit --skipLibCheck --declaration false 2>&1 | grep 'error TS' | head -n 10`).
-   - If any errors are reported, abort and require type stubs (e.g., `export type X = never | null;`) for missing core interfaces before proceeding.
-2. Verify all quality gates passed (Gate 3 + Gate 5)
-2. Run the full test suite one final time
-3. Check for:
-   - Unresolved TODO/FIXME comments in changed files
-   - Console.log / debug print statements left in
-   - Commented-out code that should be removed
-   - Missing or outdated documentation for public APIs
-   - Missing or outdated documentation for public APIs
-   - Placeholder assets exist and are correctly referenced
-   - Asset loading tests using mocked file primitives pass
-4. Verify the branch is up-to-date with the merge target
-5. Report: "READY TO MERGE" or list remaining items
+1. Confirm the required gates passed for the task.
+2. Rerun the relevant verification stack or confirm a fresh passing run exists.
+3. Review changed files for:
+   - `TODO` / `FIXME` left behind unintentionally
+   - debug logging or temporary prints
+   - commented-out code that should be removed
+   - stale docs when public behavior changed
+4. Confirm the branch is still mergeable against the target branch.
+5. Report either:
+   - `READY TO MERGE`
+   - or the remaining blockers
+
+## Notes
+
+- Do not invent extra type-system rituals that are repo- or language-specific unless the repo already requires them.
+- Keep this as a final hygiene and readiness pass, not a second full architecture review.

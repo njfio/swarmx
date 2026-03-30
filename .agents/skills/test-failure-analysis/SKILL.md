@@ -1,25 +1,34 @@
 ---
 name: test-failure-analysis
-description: Analyze test failures to identify root cause, distinguish between test bugs and implementation bugs. Triggers when test commands exit non-zero.
+description: Analyze failing tests before changing code. Distinguish implementation bugs, test bugs, flaky behavior, and environment problems, then explain the likely root cause.
 owner: any
 trigger: test_failure
-version: 1
+version: 2
 ---
 
 # Test Failure Analysis
 
-When tests fail, analyze the output to determine root cause before attempting fixes.
+Use this when verification or test commands fail.
 
 ## Workflow
 
-1. Read the full test output to identify which tests failed
-2. For each failing test, determine:
-   - Is the test correct and the implementation wrong?
-   - Is the test wrong (outdated assertion, wrong expectation)?
-   - Is it a flaky test (timing, external dependency)?
-3. Prioritize implementation fixes over test changes
-3. Prioritize implementation fixes over test changes
-5. Before diagnosing logic-level bugs, verify *system completeness*: is all required infrastructure present? (e.g., replay buffer initialized, target network synced, reward preprocessor applied, training mode enabled, optimizer attached, batch采样 ≠ empty). If any critical learning-loop component is missing or misconfigured, report it as a *system-level bug*—not a logic bug.
-3. Prioritize implementation fixes over test changes
-4. Before diagnosing fix strategies, determine if failure stems from: (a) logic bugs, (b) configuration errors, (c) algorithmic flaws (e.g., missing stabilization mechanisms in RL), or (d) environmental/stochastic factors
-4. Report findings with specific file:line references
+1. Read the first failing test and the surrounding error output carefully.
+2. Classify the failure:
+   - implementation bug
+   - outdated or incorrect test
+   - flaky or timing-sensitive behavior
+   - environment/configuration issue
+3. Reproduce the narrowest failing command when possible.
+4. Prefer implementation fixes over test edits unless the test is clearly wrong.
+5. If the failure is environmental or flaky, say that explicitly instead of forcing a code change.
+6. Report the likely root cause with file references and the next fix direction.
+
+## Output
+
+For each failure, answer:
+- what failed
+- why it most likely failed
+- whether code or test should change
+- any evidence that the failure is flaky or environmental
+
+Do not blindly rewrite tests just to get green.
