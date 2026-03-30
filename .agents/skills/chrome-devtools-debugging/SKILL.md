@@ -18,40 +18,15 @@ Use this when browser issues need deeper diagnostics than standard Playwright as
 - JS coverage or dead-code investigation
 - canvas, WebGL, or rendering issues in Chromium
 
-## Core Patterns
+## References
 
-### Console and page errors
-```javascript
-const client = await page.context().newCDPSession(page);
+- Read `references/chrome-devtools-recipes.md` when you need concrete CDP snippets for console capture, failed requests, performance metrics, or JS coverage.
+- Keep the SKILL body focused on when CDP is justified; load the reference only for the specific capture you need.
 
-page.on('console', msg => {
-  console.log(`[${msg.type()}] ${msg.text()}`);
-});
+## Workflow
 
-page.on('pageerror', error => {
-  console.log('[PAGE ERROR]', error.message);
-  console.log(error.stack);
-});
-```
-
-### Failed requests
-```javascript
-page.on('requestfailed', request => {
-  console.log('[NETWORK FAIL]', request.url(), request.failure()?.errorText);
-});
-```
-
-### Performance metrics
-```javascript
-await client.send('Performance.enable');
-const { metrics } = await client.send('Performance.getMetrics');
-```
-
-### JS coverage
-```javascript
-await page.coverage.startJSCoverage();
-// ... interact with the page ...
-const coverage = await page.coverage.stopJSCoverage();
-```
+1. Start from the smallest useful capture.
+2. Add one diagnostic dimension at a time: console, network, performance, then coverage.
+3. Prefer short-lived instrumentation around the failing flow instead of broad always-on logging.
 
 Start with the smallest useful capture and add more only when needed.

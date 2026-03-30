@@ -51,8 +51,8 @@ export class HUD {
   private messageTimer: Phaser.Time.TimerEvent | null;
 
   // Minimap
-  private minimapContainer: Phaser.GameObjects.Container;
-  private minimapGraphics: Phaser.GameObjects.Graphics;
+  private minimapContainer: Phaser.GameObjects.Container | null;
+  private minimapGraphics: Phaser.GameObjects.Graphics | null;
 
   /**
    * @constructor
@@ -89,6 +89,8 @@ export class HUD {
     this.floorText = this.createText('Floor: 1', 0, 65);
     this.messageText = this.createText('', 0, 0, { fontSize: '18px', color: '#ffffff' });
     this.messageText.setVisible(false);
+    this.minimapContainer = null;
+    this.minimapGraphics = null;
 
     // Add to container
     this.container.add([
@@ -334,6 +336,8 @@ export class HUD {
     this.container.destroy();
     if (this.minimapContainer) {
       this.minimapContainer.destroy();
+      this.minimapContainer = null;
+      this.minimapGraphics = null;
     }
   }
 }
