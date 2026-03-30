@@ -110,6 +110,15 @@ interface TaskMessageHistoryProps {
   error: unknown;
 }
 
+interface TaskFeedbackComposerProps {
+  canSendFeedback: boolean;
+  feedbackText: string;
+  isDisabled: boolean;
+  isSubmitting: boolean;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+}
+
 const STATE_COLORS: Record<string, string> = {
   created:      'bg-zinc-500',
   assigned:     'bg-blue-500',
@@ -472,6 +481,44 @@ function TaskMessageHistory({
   );
 }
 
+function TaskFeedbackComposer({
+  canSendFeedback,
+  feedbackText,
+  isDisabled,
+  isSubmitting,
+  onChange,
+  onSubmit,
+}: TaskFeedbackComposerProps) {
+  if (!canSendFeedback) {
+    return null;
+  }
+
+  const canSubmit = feedbackText.trim().length > 0 && !isDisabled;
+
+  return (
+    <div className="space-y-2">
+      <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Send Feedback</h3>
+      <div className="space-y-2">
+        <textarea
+          value={feedbackText}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="Send a message to the agent working on this task..."
+          rows={3}
+          disabled={isDisabled}
+          className="w-full px-3 py-2 text-xs rounded bg-zinc-800 border border-zinc-700 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-emerald-500 resize-y"
+        />
+        <button
+          onClick={onSubmit}
+          disabled={!canSubmit}
+          className="px-3 py-1.5 text-xs font-medium bg-emerald-700 hover:bg-emerald-600 text-white rounded transition-colors disabled:opacity-50 w-full"
+        >
+          {isSubmitting ? 'Sending...' : 'Send Feedback'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function useTaskActionMutation<TVariables>({
   taskId,
   mutationFn,
@@ -751,33 +798,18 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
         onCancelReject={cancelReject}
       />
 
-      {/* Feedback input */}
-      {actionPolicy.canSendFeedback && (
-        <div className="space-y-2">
-          <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Send Feedback</h3>
-          <div className="space-y-2">
-            <textarea
-              value={feedbackText}
-              onChange={(e) => setFeedbackText(e.target.value)}
-              placeholder="Send a message to the agent working on this task..."
-              rows={3}
-              disabled={isAnyControlPending}
-              className="w-full px-3 py-2 text-xs rounded bg-zinc-800 border border-zinc-700 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-emerald-500 resize-y"
-            />
-            <button
-              onClick={() => {
-                if (feedbackText.trim()) {
-                  feedbackMutation.mutate(feedbackText.trim());
-                }
-              }}
-              disabled={!feedbackText.trim() || isAnyControlPending}
-              className="px-3 py-1.5 text-xs font-medium bg-emerald-700 hover:bg-emerald-600 text-white rounded transition-colors disabled:opacity-50 w-full"
-            >
-              {feedbackMutation.isPending ? 'Sending...' : 'Send Feedback'}
-            </button>
-          </div>
-        </div>
-      )}
+      <TaskFeedbackComposer
+        canSendFeedback={actionPolicy.canSendFeedback}
+        feedbackText={feedbackText}
+        isDisabled={isAnyControlPending}
+        isSubmitting={feedbackMutation.isPending}
+        onChange={setFeedbackText}
+        onSubmit={() => {
+          if (feedbackText.trim()) {
+            feedbackMutation.mutate(feedbackText.trim());
+          }
+        }}
+      />
 
       <TaskMessageHistory
         messages={messages}
