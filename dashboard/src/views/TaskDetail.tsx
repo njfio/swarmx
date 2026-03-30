@@ -65,6 +65,16 @@ interface TaskMetadataFieldProps {
   valueClassName?: string;
 }
 
+interface TaskHeaderProps {
+  title: string;
+  stateLabel: string;
+  stateColor: string;
+  agent?: string | null;
+  stateReason?: string;
+  description?: string | null;
+  actionStatus?: ActionStatus | null;
+}
+
 const STATE_COLORS: Record<string, string> = {
   created:      'bg-zinc-500',
   assigned:     'bg-blue-500',
@@ -144,6 +154,48 @@ function TaskMetadataField({
     <div className="bg-zinc-800/50 rounded p-2">
       <span className="text-zinc-500">{label}</span>
       <div className={`mt-0.5 text-zinc-300 ${valueClassName ?? ''}`.trim()}>{value}</div>
+    </div>
+  );
+}
+
+function TaskHeader({
+  title,
+  stateLabel,
+  stateColor,
+  agent,
+  stateReason,
+  description,
+  actionStatus,
+}: TaskHeaderProps) {
+  return (
+    <div>
+      <h2 className="text-lg font-semibold text-zinc-100">{title}</h2>
+      <div className="flex items-center gap-2 mt-2">
+        <span className={`inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded ${stateColor} text-white`}>
+          {stateLabel}
+        </span>
+        {agent && (
+          <span className="text-xs px-1.5 py-0.5 rounded bg-zinc-800 text-emerald-400 font-mono">
+            @{agent}
+          </span>
+        )}
+      </div>
+      {stateReason && (
+        <div className="mt-2 p-2 rounded bg-red-950/50 border border-red-800/30">
+          <span className="text-xs font-medium text-red-300">Reason: </span>
+          <span className="text-xs text-red-400">{stateReason}</span>
+        </div>
+      )}
+      {description && (
+        <p className="text-sm text-zinc-400 mt-2 leading-relaxed">{description}</p>
+      )}
+      {actionStatus && (
+        <StatusNotice
+          tone={actionStatus.tone}
+          message={actionStatus.message}
+          className="mt-3"
+        />
+      )}
     </div>
   );
 }
@@ -423,35 +475,15 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   return (
     <div className="p-4 space-y-4 overflow-y-auto">
       {/* Title + State */}
-      <div>
-        <h2 className="text-lg font-semibold text-zinc-100">{task.title}</h2>
-        <div className="flex items-center gap-2 mt-2">
-          <span className={`inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded ${stateColor} text-white`}>
-            {stateLabel}
-          </span>
-          {task.agent && (
-            <span className="text-xs px-1.5 py-0.5 rounded bg-zinc-800 text-emerald-400 font-mono">
-              @{task.agent}
-            </span>
-          )}
-        </div>
-        {task.state_reason && (
-          <div className="mt-2 p-2 rounded bg-red-950/50 border border-red-800/30">
-            <span className="text-xs font-medium text-red-300">Reason: </span>
-            <span className="text-xs text-red-400">{task.state_reason}</span>
-          </div>
-        )}
-        {task.description && (
-          <p className="text-sm text-zinc-400 mt-2 leading-relaxed">{task.description}</p>
-        )}
-        {actionStatus && (
-          <StatusNotice
-            tone={actionStatus.tone}
-            message={actionStatus.message}
-            className="mt-3"
-          />
-        )}
-      </div>
+      <TaskHeader
+        title={task.title}
+        stateLabel={stateLabel}
+        stateColor={stateColor}
+        agent={task.agent}
+        stateReason={task.state_reason}
+        description={task.description}
+        actionStatus={actionStatus}
+      />
 
       {/* Metadata grid */}
       <div className="grid grid-cols-2 gap-2 text-xs">
