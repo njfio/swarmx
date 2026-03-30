@@ -12,12 +12,7 @@ Use this when you need to validate browser behavior with real interactions inste
 
 ## Setup
 
-If Playwright is not already present in the repo:
-
-```bash
-npm init playwright@latest
-npx playwright install
-```
+If Playwright is not already present in the repo, install it before writing tests.
 
 ## Locator Priority
 
@@ -25,37 +20,10 @@ npx playwright install
 2. `getByTestId`
 3. CSS selectors only as a last resort
 
-## Core Patterns
+## References
 
-### Navigation
-```typescript
-await page.goto('/');
-await page.waitForURL('**/dashboard');
-await page.waitForLoadState('networkidle');
-```
-
-### Assertions
-```typescript
-await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
-await expect(page).toHaveURL(/dashboard/);
-await expect(page.getByRole('button', { name: 'Save' })).toBeEnabled();
-```
-
-### Network interception
-```typescript
-await page.route('**/api/tasks', async route => {
-  await route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify([{ id: 1, title: 'Task' }]),
-  });
-});
-```
-
-### Authentication reuse
-```typescript
-test.use({ storageState: '.auth/admin.json' });
-```
+- Read `references/playwright-patterns.md` when you need concrete examples for navigation, assertions, network interception, auth reuse, or local test commands.
+- Keep the SKILL body focused on when to use Playwright and how to structure the work; keep the code snippets in the reference file.
 
 ## Good Uses
 
@@ -65,14 +33,11 @@ test.use({ storageState: '.auth/admin.json' });
 - Screenshot-based checks when visual output matters
 - Reproducing browser-only failures
 
-## Running
+## Workflow
 
-```bash
-npx playwright test
-npx playwright test --project=chromium
-npx playwright test --headed
-npx playwright test --debug
-npx playwright show-report
-```
+1. Reproduce the browser-facing problem with the smallest realistic flow.
+2. Prefer resilient locators and user-visible assertions over DOM-coupled selectors.
+3. Add request interception or stored auth only when the scenario needs it.
+4. Keep tests focused on externally visible behavior, not implementation details.
 
 Keep tests focused on user-visible behavior and resilient locators.

@@ -6,5 +6,6 @@
  * the player character with Q-learning and experience replay.
  */
 
-export { RLAgent, AgentStats, SavedModel } from './RLAgent';
+export { RLAgent } from './RLAgent';
+export type { AgentStats, SavedModel } from './RLAgent';
 export { ModelStorage, modelStorage } from './ModelStorage';
