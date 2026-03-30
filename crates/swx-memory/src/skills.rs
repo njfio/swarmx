@@ -49,6 +49,12 @@ pub struct SkillRegistry {
 }
 
 impl SkillRegistry {
+    fn sorted_skills<'a>(iter: impl Iterator<Item = &'a SkillMeta>) -> Vec<&'a SkillMeta> {
+        let mut skills: Vec<&SkillMeta> = iter.collect();
+        skills.sort_by(|a, b| a.id.cmp(&b.id));
+        skills
+    }
+
     /// Load skills from global and project skill directories.
     /// Project skills override global skills with the same ID.
     pub fn load(global_path: &Path, project_path: Option<&Path>) -> Result<Self, MemoryError> {
@@ -219,7 +225,7 @@ impl SkillRegistry {
     }
 
     pub fn all(&self) -> Vec<&SkillMeta> {
-        self.skills.values().collect()
+        Self::sorted_skills(self.skills.values())
     }
 
     pub fn get(&self, id: &str) -> Option<&SkillMeta> {
@@ -241,10 +247,11 @@ impl SkillRegistry {
 
     pub fn for_agent(&self, agent_id: &str) -> Vec<&SkillMeta> {
         let agent_id = Self::normalize_agent_identifier(agent_id);
-        self.skills
-            .values()
-            .filter(|s| s.owner == "any" || s.owner == agent_id)
-            .collect()
+        Self::sorted_skills(
+            self.skills
+                .values()
+                .filter(|s| s.owner == "any" || s.owner == agent_id),
+        )
     }
 
     /// Load the full SKILL.md body (Stage 2: Activation).
@@ -319,10 +326,11 @@ impl SkillRegistry {
     /// Find skills that match a given trigger string.
     pub fn for_trigger(&self, trigger: &str) -> Vec<&SkillMeta> {
         let trigger = trigger.trim().to_ascii_lowercase();
-        self.skills
-            .values()
-            .filter(|s| s.trigger.as_deref() == Some(trigger.as_str()))
-            .collect()
+        Self::sorted_skills(
+            self.skills
+                .values()
+                .filter(|s| s.trigger.as_deref() == Some(trigger.as_str())),
+        )
     }
 }
 
@@ -524,6 +532,17 @@ mod tests {
             registry.resolve("code-change-verification").unwrap().id,
             "code-verify"
         );
+    }
+
+    #[test]
+    fn test_all_skills_are_sorted_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        create_skill_dir(dir.path(), "z-skill", "name: z-skill\ndescription: z", "");
+        create_skill_dir(dir.path(), "a-skill", "name: a-skill\ndescription: a", "");
+
+        let registry = SkillRegistry::load(dir.path(), None).unwrap();
+        let ids: Vec<&str> = registry.all().into_iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["a-skill", "z-skill"]);
     }
 
     #[test]
