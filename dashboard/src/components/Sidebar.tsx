@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Task, type Agent } from '../api/client';
+import { PanelPlaceholder } from './PanelPlaceholder';
+import { StatusNotice } from './StatusNotice';
+import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
+import { getErrorMessage } from '../utils/errors';
 import { parseTaskState } from '../utils/taskState';
 
 const STATE_COLORS: Record<string, string> = {
@@ -42,14 +46,24 @@ interface SidebarProps {
   onSelectTask: (id: string) => void;
 }
 
+interface SidebarStatus {
+  tone: 'success' | 'error';
+  message: string;
+}
+
 export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
   const queryClient = useQueryClient();
   const [showCreate, setShowCreate] = useState(false);
   const [newTaskDesc, setNewTaskDesc] = useState('');
   const [selectedProject, setSelectedProject] = useState('');
   const [creating, setCreating] = useState(false);
+  const [status, setStatus] = useAutoClearingStatus<SidebarStatus>();
 
-  const { data: tasks } = useQuery({
+  const {
+    data: tasks,
+    error: tasksError,
+    isLoading: isTasksLoading,
+  } = useQuery({
     queryKey: ['tasks'],
     queryFn: () => api.listTasks(),
     refetchInterval: 3000,
@@ -67,13 +81,22 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
   const handleCreateTask = async () => {
     if (!newTaskDesc.trim()) return;
     setCreating(true);
+    setStatus(null);
     try {
-      await api.createTask(newTaskDesc, undefined, selectedProject || undefined);
+      const created = await api.createTask(newTaskDesc, undefined, selectedProject || undefined);
       setNewTaskDesc('');
       setShowCreate(false);
+      setStatus({
+        tone: 'success',
+        message: 'Task created successfully',
+      });
       queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      onSelectTask(created.task_id);
     } catch (e) {
-      console.error('Failed to create task:', e);
+      setStatus({
+        tone: 'error',
+        message: getErrorMessage(e, 'Failed to create task'),
+      });
     } finally {
       setCreating(false);
     }
@@ -105,6 +128,16 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
           +
         </button>
       </div>
+
+      {status && (
+        <div className="p-3 border-b border-zinc-700">
+          <StatusNotice
+            tone={status.tone}
+            message={status.message}
+            size="sm"
+          />
+        </div>
+      )}
 
       {showCreate && (
         <div className="p-3 border-b border-zinc-700 space-y-2">
@@ -148,7 +181,11 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
               {creating ? 'Creating...' : 'Create Task'}
             </button>
             <button
-              onClick={() => { setShowCreate(false); setNewTaskDesc(''); }}
+              onClick={() => {
+                setShowCreate(false);
+                setNewTaskDesc('');
+                setStatus(null);
+              }}
               className="px-2 text-zinc-500 hover:text-zinc-300 text-xs"
             >
               Cancel
@@ -158,10 +195,27 @@ export function Sidebar({ selectedTask, onSelectTask }: SidebarProps) {
       )}
 
       <div className="flex-1 overflow-y-auto">
-        {tasks?.length === 0 && (
-          <p className="p-3 text-xs text-zinc-500">No tasks</p>
-        )}
-        {(() => {
+        {isTasksLoading ? (
+          <PanelPlaceholder
+            message="Loading tasks..."
+            className="p-3 min-h-20"
+            size="xs"
+          />
+        ) : tasksError ? (
+          <div className="p-3">
+            <StatusNotice
+              tone="error"
+              message={`Failed to load tasks: ${getErrorMessage(tasksError, 'Unknown error')}`}
+              size="sm"
+            />
+          </div>
+        ) : tasks?.length === 0 ? (
+          <PanelPlaceholder
+            message="No tasks yet."
+            className="p-3 min-h-20"
+            size="xs"
+          />
+        ) : (() => {
           if (!tasks) return null;
           // Group: parent tasks (no parent_id) at top, sub-tasks nested underneath
           const parentTasks = tasks.filter((t) => !t.parent_id);
