@@ -94,6 +94,17 @@ interface TaskDetailMutations {
   feedback: ReturnType<typeof useTaskActionMutation<string>>;
 }
 
+interface TaskDetailData {
+  task: Task | undefined;
+  taskLoading: boolean;
+  taskIsError: boolean;
+  taskError: unknown;
+  messages: RichMessage[] | undefined;
+  messagesLoading: boolean;
+  messagesIsError: boolean;
+  messagesError: unknown;
+}
+
 interface TaskReasonInputs {
   vetoReason: string;
   showVetoInput: boolean;
@@ -723,6 +734,37 @@ function useTaskReasonInputs(
   };
 }
 
+function useTaskDetailData(taskId: string): TaskDetailData {
+  const {
+    data: task,
+    isLoading: taskLoading,
+    isError: taskIsError,
+    error: taskError,
+  } = useQuery({
+    queryKey: dashboardQueryKeys.task(taskId),
+    queryFn: () => api.getTask(taskId),
+    refetchInterval: dashboardPollIntervals.default,
+  });
+
+  const {
+    data: messages,
+    isLoading: messagesLoading,
+    isError: messagesIsError,
+    error: messagesError,
+  } = useTaskMessages(taskId);
+
+  return {
+    task,
+    taskLoading,
+    taskIsError,
+    taskError,
+    messages,
+    messagesLoading,
+    messagesIsError,
+    messagesError,
+  };
+}
+
 function getTaskActionPolicy(stateLabel: string, stateLower: string): TaskActionPolicy {
   const isTerminal = ['closed', 'cancelled'].includes(stateLower);
   const isPaused = stateLower === 'blocked';
@@ -793,21 +835,15 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   const mutationStatus = useDashboardMutationStatus(setActionStatus);
   const [feedbackText, setFeedbackText] = useState('');
   const {
-    data: task,
-    isLoading: taskLoading,
-    isError: taskIsError,
-    error: taskError,
-  } = useQuery({
-    queryKey: dashboardQueryKeys.task(taskId),
-    queryFn: () => api.getTask(taskId),
-    refetchInterval: dashboardPollIntervals.default,
-  });
-  const {
-    data: messages,
-    isLoading: messagesLoading,
-    isError: messagesIsError,
-    error: messagesError,
-  } = useTaskMessages(taskId);
+    task,
+    taskLoading,
+    taskIsError,
+    taskError,
+    messages,
+    messagesLoading,
+    messagesIsError,
+    messagesError,
+  } = useTaskDetailData(taskId);
   const taskMutations = useTaskDetailMutations({
     taskId,
     mutationStatus,
