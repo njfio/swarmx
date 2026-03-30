@@ -7,6 +7,6 @@ export function useTaskMessages(taskId: string) {
     queryKey: dashboardQueryKeys.taskMessages(taskId),
     queryFn: () => api.getTaskMessages(taskId),
     enabled: taskId.length > 0,
-    refetchInterval: dashboardPollIntervals.detail,
+    refetchInterval: dashboardPollIntervals.taskMessages,
   });
 }

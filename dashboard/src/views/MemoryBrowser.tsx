@@ -2,7 +2,11 @@ import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { BrowseEpisode, Agent } from '../api/client';
-import { dashboardPollIntervals, dashboardQueryKeys } from '../hooks/dashboardQueryConfig';
+import {
+  dashboardPollIntervals,
+  dashboardQueryKeys,
+  dashboardStaleTimes,
+} from '../hooks/dashboardQueryConfig';
 import { useAgents } from '../hooks/useDashboardData';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
@@ -589,7 +593,7 @@ export function MemoryBrowser({ taskId }: { taskId?: string | null }) {
   }, [searchQuery]);
 
   // Fetch agents for dropdown and pool coloring
-  const { data: agents } = useAgents({ staleTime: 60_000 });
+  const { data: agents } = useAgents({ staleTime: dashboardStaleTimes.directory });
 
   const agentPool = useMemo(() => {
     const m = new Map<string, string>();
