@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { RichMessage } from '../api/client';
+import type { RichMessage, Task } from '../api/client';
 import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
@@ -64,6 +64,15 @@ interface TaskMetadataFieldProps {
   label: string;
   value: string;
   valueClassName?: string;
+}
+
+interface TaskDetailViewModel {
+  stateLabel: string;
+  stateColor: string;
+  actionPolicy: TaskActionPolicy;
+  metadataFields: TaskMetadataFieldProps[];
+  isTaskActionPending: boolean;
+  isAnyControlPending: boolean;
 }
 
 interface TaskHeaderProps {
@@ -567,6 +576,43 @@ function formatTaskTimestamp(value: string) {
   return new Date(value).toLocaleString();
 }
 
+function buildTaskDetailViewModel(task: Task, mutationPending: {
+  veto: boolean;
+  approve: boolean;
+  reject: boolean;
+  pause: boolean;
+  liftVeto: boolean;
+  resume: boolean;
+  cancel: boolean;
+  feedback: boolean;
+}): TaskDetailViewModel {
+  const parsedState = parseTaskState(task.state);
+  const stateLabel = parsedState.raw;
+  const stateLower = parsedState.normalized;
+  const isTaskActionPending =
+    mutationPending.veto ||
+    mutationPending.approve ||
+    mutationPending.reject ||
+    mutationPending.pause ||
+    mutationPending.liftVeto ||
+    mutationPending.resume ||
+    mutationPending.cancel;
+
+  return {
+    stateLabel,
+    stateColor: STATE_COLORS[stateLabel] ?? STATE_COLORS[stateLower] ?? 'bg-zinc-500',
+    actionPolicy: getTaskActionPolicy(stateLabel, stateLower),
+    metadataFields: [
+      { label: 'ID', value: task.id, valueClassName: 'font-mono break-all' },
+      { label: 'Tokens', value: task.tokens_used.toLocaleString() },
+      { label: 'Created', value: formatTaskTimestamp(task.created_at) },
+      { label: 'Updated', value: formatTaskTimestamp(task.updated_at) },
+    ],
+    isTaskActionPending,
+    isAnyControlPending: isTaskActionPending || mutationPending.feedback,
+  };
+}
+
 export function TaskDetail({ taskId }: TaskDetailProps) {
   const { invalidateTask } = useDashboardInvalidation();
   const [actionStatus, setActionStatus] = useAutoClearingStatus<ActionStatus>();
@@ -721,26 +767,22 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     return <div className="p-4 text-zinc-400">Task not found.</div>;
   }
 
-  const parsedState = parseTaskState(task.state);
-  const stateLabel = parsedState.raw;
-  const stateLower = parsedState.normalized;
-  const stateColor = STATE_COLORS[stateLabel] ?? STATE_COLORS[stateLower] ?? 'bg-zinc-500';
-  const actionPolicy = getTaskActionPolicy(stateLabel, stateLower);
-  const metadataFields = [
-    { label: 'ID', value: task.id, valueClassName: 'font-mono break-all' },
-    { label: 'Tokens', value: task.tokens_used.toLocaleString() },
-    { label: 'Created', value: formatTaskTimestamp(task.created_at) },
-    { label: 'Updated', value: formatTaskTimestamp(task.updated_at) },
-  ];
-  const isTaskActionPending =
-    vetoMutation.isPending ||
-    approveMutation.isPending ||
-    rejectMutation.isPending ||
-    pauseMutation.isPending ||
-    liftVetoMutation.isPending ||
-    resumeMutation.isPending ||
-    cancelMutation.isPending;
-  const isAnyControlPending = isTaskActionPending || feedbackMutation.isPending;
+  const {
+    stateLabel,
+    stateColor,
+    actionPolicy,
+    metadataFields,
+    isAnyControlPending,
+  } = buildTaskDetailViewModel(task, {
+    veto: vetoMutation.isPending,
+    approve: approveMutation.isPending,
+    reject: rejectMutation.isPending,
+    pause: pauseMutation.isPending,
+    liftVeto: liftVetoMutation.isPending,
+    resume: resumeMutation.isPending,
+    cancel: cancelMutation.isPending,
+    feedback: feedbackMutation.isPending,
+  });
 
   return (
     <div className="p-4 space-y-4 overflow-y-auto">
