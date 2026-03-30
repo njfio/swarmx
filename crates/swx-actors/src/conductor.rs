@@ -1440,7 +1440,7 @@ impl Conductor {
                     if !skills.is_empty() {
                         let skill_list: Vec<String> = skills
                             .iter()
-                            .take(5)
+                            .take(8)
                             .map(|s| format!("- {} — {}", s.id, s.description))
                             .collect();
                         let skills_text = format!(

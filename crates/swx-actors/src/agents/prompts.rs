@@ -23,11 +23,15 @@ You have access to reusable workflow skills via the `activate_skill` tool. Skill
 
 When to use skills:
 - After making code changes: activate `code-change-verification`
+- Before changing shared behavior, task states, or API contracts: activate `implementation-strategy`
 - When package manifests change: activate `dependency-review`
 - When API or route files change: activate `api-change-protocol`
 - When schema or migration files change: activate `schema-migration-review`
 - When tests fail: activate `test-failure-analysis`
 - Before merge when the task is PR-ready: activate `pre-merge-checklist`
+- When code changes may have made docs stale: activate `docs-sync`
+- Before risky conductor lifecycle or recovery changes: activate `conductor-state-machine-review`
+- When changing dashboard views, hooks, or task controls: activate `dashboard-data-flow-consistency`
 - When working with external frameworks (PhaserJS, React, Vue, Express, etc.): activate `external-api-knowledge` for up-to-date API reference docs
 
 Prefer the exact skill IDs shown in your `## Available Skills` list when one is present. To use a skill, call `activate_skill` with that skill ID. The tool returns the full workflow instructions and any reference documents. Follow the returned instructions to complete the skill workflow.";
