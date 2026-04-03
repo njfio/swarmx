@@ -810,8 +810,7 @@ mod tests {
     #[test]
     fn compress_utf8_safe_truncation() {
         let emoji_line = "result: \u{1F600}".to_string();
-        let content = std::iter::repeat(emoji_line.as_str())
-            .take(10000)
+        let content = std::iter::repeat_n(emoji_line.as_str(), 10000)
             .collect::<Vec<_>>()
             .join("\n");
         let result = ToolResult {
@@ -826,8 +825,7 @@ mod tests {
     #[test]
     fn compress_head_tail_utf8_safe() {
         let emoji_line = "diff: \u{1F4A5}".to_string();
-        let content = std::iter::repeat(emoji_line.as_str())
-            .take(5000)
+        let content = std::iter::repeat_n(emoji_line.as_str(), 5000)
             .collect::<Vec<_>>()
             .join("\n");
         let result = ToolResult {

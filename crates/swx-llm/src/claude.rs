@@ -517,7 +517,7 @@ mod tests {
             }],
             tool_results: vec![],
         };
-        let messages = vec![msg];
+        let messages = [msg];
         let claude_messages: Vec<ClaudeMessage> = messages
             .iter()
             .filter(|m| !matches!(m.role, Role::System))
@@ -577,7 +577,7 @@ mod tests {
                 is_error: false,
             }],
         };
-        let messages = vec![msg];
+        let messages = [msg];
         let claude_messages: Vec<ClaudeMessage> = messages
             .iter()
             .filter(|m| !matches!(m.role, Role::System))

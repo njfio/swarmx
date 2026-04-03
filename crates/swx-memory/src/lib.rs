@@ -479,7 +479,7 @@ mod facade_tests {
         let files: Vec<_> = std::fs::read_dir(export_dir.path())
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().map_or(false, |ext| ext == "md"))
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
             .collect();
         assert_eq!(files.len(), 1);
 

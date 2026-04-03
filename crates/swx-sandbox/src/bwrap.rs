@@ -229,7 +229,7 @@ mod tests {
             a == "--bind"
                 && args
                     .get(args.iter().position(|a| a == "--bind").unwrap() + 1)
-                    .map_or(false, |v| v == "/tmp/test-worktree")
+                    .is_some_and(|v| v == "/tmp/test-worktree")
         });
         assert!(bind_idx.is_some());
     }

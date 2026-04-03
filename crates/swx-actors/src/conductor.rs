@@ -5945,6 +5945,7 @@ fn truncate_output(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    type CapturedReviewCall = StdArc<StdMutex<Option<(String, Option<String>, Vec<String>, ReviewMode, Option<PathBuf>)>>>;
     use super::*;
     use crate::assurance_policy::{docs_review_relevant, perf_review_relevant};
     use crate::mailbox;
@@ -5992,13 +5993,13 @@ mod tests {
     fn merge_task_outputs_preserves_prior_artifacts_across_amends() {
         let mut existing = vec![
             Artifact {
-                path: "src/main.ts".into(),
+                path: std::path::PathBuf::from("src/main.ts"),
                 action: ArtifactAction::Created,
                 checksum: Sha256("111".into()),
                 description: "initial".into(),
             },
             Artifact {
-                path: "index.html".into(),
+                path: std::path::PathBuf::from("index.html"),
                 action: ArtifactAction::Created,
                 checksum: Sha256("222".into()),
                 description: "initial".into(),
@@ -6007,13 +6008,13 @@ mod tests {
 
         let updates = vec![
             Artifact {
-                path: "tests/main-entry.test.ts".into(),
+                path: std::path::PathBuf::from("tests/main-entry.test.ts"),
                 action: ArtifactAction::Created,
                 checksum: Sha256("333".into()),
                 description: "amend".into(),
             },
             Artifact {
-                path: "src/main.ts".into(),
+                path: std::path::PathBuf::from("src/main.ts"),
                 action: ArtifactAction::Modified,
                 checksum: Sha256("444".into()),
                 description: "amend".into(),
@@ -6025,13 +6026,13 @@ mod tests {
         assert_eq!(existing.len(), 3);
         assert!(existing
             .iter()
-            .any(|a| a.path == std::path::PathBuf::from("index.html")));
+            .any(|a| a.path == std::path::Path::new("index.html")));
         assert!(existing
             .iter()
-            .any(|a| a.path == std::path::PathBuf::from("tests/main-entry.test.ts")));
+            .any(|a| a.path == std::path::Path::new("tests/main-entry.test.ts")));
         let main = existing
             .iter()
-            .find(|a| a.path == std::path::PathBuf::from("src/main.ts"))
+            .find(|a| a.path == std::path::Path::new("src/main.ts"))
             .unwrap();
         assert!(matches!(main.action, ArtifactAction::Modified));
         assert_eq!(main.checksum.0, "444");
@@ -6168,7 +6169,7 @@ mod tests {
             MessagePayload::Handoff(Handoff {
                 summary: "## Acceptance Criteria\n1. done\n\n## Edge Cases\n- none\n\n## Non-Functional Requirements\n- fast\n\n## Scope\n- only this".into(),
                 artifacts: vec![Artifact {
-                    path: ".swx/runtime-docs/spec.md".into(),
+                    path: std::path::PathBuf::from(".swx/runtime-docs/spec.md"),
                     action: ArtifactAction::Created,
                     checksum: Sha256("spec".into()),
                     description: "planning deliverable written by @spec".into(),
@@ -6202,7 +6203,7 @@ mod tests {
                 .outputs
                 .iter()
                 .any(|artifact| artifact.path
-                    == std::path::PathBuf::from(".swx/runtime-docs/spec.md"))
+                    == std::path::Path::new(".swx/runtime-docs/spec.md"))
         );
 
         let task_skills = conductor.task_skills_invoked.get(&task.id).unwrap();
@@ -7467,8 +7468,10 @@ mod tests {
         let (_tx, rx) = mpsc::channel::<Message>(1);
         let (event_tx, _event_rx) = broadcast::channel::<Message>(8);
         let (outbox_tx, _outbox_rx) = mpsc::channel::<Message>(8);
-        let mut config = ConductorConfig::default();
-        config.merge_target = "release/2026.03".into();
+        let config = ConductorConfig {
+            merge_target: "release/2026.03".into(),
+            ..ConductorConfig::default()
+        };
 
         let mut conductor = Conductor::new(rx, event_tx, store.clone(), gateway, config.clone());
         let (seen_tx, mut seen_rx) = mpsc::channel::<Message>(1);
@@ -8280,17 +8283,7 @@ mod tests {
         let qa_called = StdArc::new(StdMutex::new(false));
 
         struct CaptureReviewer {
-            captured: StdArc<
-                StdMutex<
-                    Option<(
-                        String,
-                        Option<String>,
-                        Vec<String>,
-                        ReviewMode,
-                        Option<PathBuf>,
-                    )>,
-                >,
-            >,
+            captured: CapturedReviewCall,
         }
 
         #[async_trait::async_trait]

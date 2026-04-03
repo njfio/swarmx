@@ -2058,7 +2058,7 @@ mod tests {
 
     #[test]
     fn summarize_skipped_when_under_threshold() {
-        let messages = vec![
+        let messages = [
             ChatMessage::new(Role::System, "system"),
             ChatMessage::new(Role::User, "task"),
             ChatMessage::new(Role::Assistant, "response"),
@@ -2320,8 +2320,8 @@ mod tests {
     fn trim_context_heavy_trim_preserves_integrity() {
         // Force the heavy-trim path (preserved messages exceed budget)
         let mut messages = vec![
-            ChatMessage::new(Role::System, &"s".repeat(200)),
-            ChatMessage::new(Role::User, &"u".repeat(200)),
+            ChatMessage::new(Role::System, "s".repeat(200)),
+            ChatMessage::new(Role::User, "u".repeat(200)),
         ];
         // Add tool-call pairs
         for i in 0..5 {

@@ -92,8 +92,7 @@ mod tests {
     use swx_core::task::Task;
 
     fn test_store() -> Store {
-        let store = Store::open_in_memory().unwrap();
-        store
+        Store::open_in_memory().unwrap()
     }
 
     fn insert_test_task(store: &Store) -> TaskId {

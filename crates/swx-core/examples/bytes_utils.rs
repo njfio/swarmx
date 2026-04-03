@@ -49,11 +49,7 @@ fn main() -> Result<(), ParseBytesError> {
     for &original in &test_values {
         let formatted = format_bytes(original);
         let parsed = parse_bytes(&formatted)?;
-        let diff = if original > parsed {
-            original - parsed
-        } else {
-            parsed - original
-        };
+        let diff = original.abs_diff(parsed);
 
         println!(
             "  {} -> {} -> {} (diff: {})",

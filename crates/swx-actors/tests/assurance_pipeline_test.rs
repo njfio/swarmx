@@ -516,14 +516,9 @@ async fn no_assurance_agents_skips_review() {
     // Also verify no ReviewRequest appeared on the event bus during this time
     // (drain any remaining events and check none are ReviewRequest)
     let mut found_review_request = false;
-    loop {
-        match event_rx.try_recv() {
-            Ok(msg) => {
-                if matches!(msg.kind, MessageKind::ReviewRequest) {
-                    found_review_request = true;
-                }
-            }
-            Err(_) => break,
+    while let Ok(msg) = event_rx.try_recv() {
+        if matches!(msg.kind, MessageKind::ReviewRequest) {
+            found_review_request = true;
         }
     }
     assert!(
@@ -624,14 +619,9 @@ async fn defer_clears_assurance_and_advances() {
 
     // Verify that a Feedback message appeared on the event bus (confirming the feedback path was exercised)
     let mut found_feedback = false;
-    loop {
-        match event_rx.try_recv() {
-            Ok(msg) => {
-                if matches!(msg.kind, MessageKind::Feedback) {
-                    found_feedback = true;
-                }
-            }
-            Err(_) => break,
+    while let Ok(msg) = event_rx.try_recv() {
+        if matches!(msg.kind, MessageKind::Feedback) {
+            found_feedback = true;
         }
     }
     assert!(

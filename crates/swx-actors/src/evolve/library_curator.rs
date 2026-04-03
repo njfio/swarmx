@@ -1128,9 +1128,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
 
         // Config with low thresholds so the test evolution passes
-        let mut config = LibraryConfig::default();
-        config.min_evidence_score = 0.05;
-        config.min_generalizability = 0.5;
+        let config = LibraryConfig {
+            min_evidence_score: 0.05,
+            min_generalizability: 0.5,
+            ..LibraryConfig::default()
+        };
 
         // Insert an evolution that should be promoted (evidence = post - pre = 0.9 - 0.6 = 0.3)
         let evo = make_evolution("evo-test-1", Some("proj-alpha"), 0.6, Some(0.9));
