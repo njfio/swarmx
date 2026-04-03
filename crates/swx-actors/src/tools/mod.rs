@@ -310,6 +310,7 @@ impl ToolRegistry {
 pub struct AgentRunResult {
     pub summary: String,
     pub artifacts: Vec<swx_core::artifact::Artifact>,
+    pub planning_manifest: Option<serde_json::Value>,
     pub iterations: u32,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
@@ -481,6 +482,7 @@ pub fn build_handoff(agent_id: AgentId, task_id: TaskId, result: AgentRunResult)
             limitations: vec![],
             next_focus: vec![],
             deviations: vec![],
+            planning_manifest: result.planning_manifest,
             verification_report: None,
             tokens_used: result.total_input_tokens + result.total_output_tokens,
             tools_used: result.tools_used,
@@ -584,6 +586,7 @@ mod tests {
                 checksum: Sha256("placeholder".into()),
                 description: "write_file by agent".into(),
             }],
+            planning_manifest: None,
             iterations: 3,
             total_input_tokens: 1000,
             total_output_tokens: 500,

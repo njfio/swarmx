@@ -776,11 +776,19 @@ async fn get_task_diff(
             .ok_or_else(|| ApiError::internal("cannot determine project root".to_string()))?
     };
 
-    // Sub-tasks share the parent's worktree directory
-    let worktree_owner = task.parent_id.unwrap_or(task_id);
-    let worktree_dir = repo_root
-        .join(".worktrees")
-        .join(worktree_owner.to_string());
+    // Prefer the task's own worktree directory. Fall back to the parent's
+    // worktree only for legacy shared-worktree runs.
+    let task_worktree_dir = repo_root.join(".worktrees").join(task_id.to_string());
+    let legacy_parent_worktree_dir = task
+        .parent_id
+        .map(|parent_id| repo_root.join(".worktrees").join(parent_id.to_string()));
+    let worktree_dir = if task_worktree_dir.exists() {
+        task_worktree_dir
+    } else if let Some(parent_dir) = legacy_parent_worktree_dir {
+        parent_dir
+    } else {
+        task_worktree_dir
+    };
 
     let mut diff = String::new();
     let mut stat = String::new();
@@ -797,18 +805,21 @@ async fn get_task_diff(
 
     // Strategy 2: If branch diff is empty but worktree exists, diff worktree vs HEAD
     if diff.is_empty() && worktree_dir.exists() {
-        // Try the worktree's own branch diff against master
+        // Try the worktree's own branch diff against the repo default branch
         if let Ok(wt_branch) =
             swx_git::ops::git(&worktree_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await
         {
             let wt_branch = wt_branch.trim();
             if !wt_branch.is_empty() && wt_branch != "master" && wt_branch != "main" {
-                diff = swx_git::ops::git(&worktree_dir, &["diff", "master...HEAD"])
-                    .await
-                    .unwrap_or_default();
-                stat = swx_git::ops::git(&worktree_dir, &["diff", "--stat", "master...HEAD"])
-                    .await
-                    .unwrap_or_default();
+                if let Ok(default_branch) = swx_git::ops::default_branch(&repo_root).await {
+                    let diff_range = format!("{default_branch}...HEAD");
+                    diff = swx_git::ops::git(&worktree_dir, &["diff", &diff_range])
+                        .await
+                        .unwrap_or_default();
+                    stat = swx_git::ops::git(&worktree_dir, &["diff", "--stat", &diff_range])
+                        .await
+                        .unwrap_or_default();
+                }
             }
         }
     }
@@ -2418,6 +2429,72 @@ mod tests {
 
     async fn insert_task(state: &Arc<AppState>, task: &Task) {
         state.store.insert_task(task).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn get_task_diff_fallback_uses_main_default_branch() {
+        let store = StoreProxy::new_in_memory().unwrap();
+        let (conductor_tx, _conductor_rx) = mpsc::channel(8);
+        let (event_tx, _event_rx) = broadcast::channel(8);
+        let mut gateway = LlmGateway::new("mock".into(), None);
+        let mock = Arc::new(MockProvider::new(vec![MockResponse::text("ok")]).with_cycling(true));
+        gateway.add_provider("mock", mock);
+        gateway.set_model_routing(HashMap::new()).await;
+        let skills_dir = tempdir().unwrap();
+        let registry = swx_memory::skills::SkillRegistry::load(skills_dir.path(), None).unwrap();
+
+        let repo_dir = tempdir().unwrap();
+        let repo = repo_dir.path().to_path_buf();
+        swx_git::ops::git(&repo, &["init", "-b", "main"])
+            .await
+            .unwrap();
+        swx_git::ops::git(&repo, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        swx_git::ops::git(&repo, &["config", "user.name", "Test User"])
+            .await
+            .unwrap();
+        std::fs::write(repo.join("app.ts"), "export const value = 1;\n").unwrap();
+        swx_git::ops::git(&repo, &["add", "app.ts"]).await.unwrap();
+        swx_git::ops::git(&repo, &["commit", "-m", "base"])
+            .await
+            .unwrap();
+
+        let mut task = Task::new("diff".into(), "diff desc".into(), ProjectId::new());
+        task.project_path = Some(repo.clone());
+        store.insert_task(&task).await.unwrap();
+
+        let worktree_dir = repo.join(".worktrees").join(task.id.to_string());
+        swx_git::worktree::create(&repo, &worktree_dir, "task/test-diff")
+            .await
+            .unwrap();
+        std::fs::write(worktree_dir.join("app.ts"), "export const value = 2;\n").unwrap();
+        swx_git::ops::git(&worktree_dir, &["add", "app.ts"])
+            .await
+            .unwrap();
+        swx_git::ops::git(&worktree_dir, &["commit", "-m", "change"])
+            .await
+            .unwrap();
+
+        let state = Arc::new(AppState {
+            conductor_tx,
+            event_tx,
+            store,
+            start_time: Instant::now(),
+            gateway: Arc::new(gateway),
+            registered_agents: Arc::new(vec![AgentId::Backend]),
+            skill_registry: Arc::new(std::sync::RwLock::new(registry)),
+            stream_fanout: None,
+            task_project_roots: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            default_project_root: Some(repo.clone()),
+        });
+
+        let Json(diff) = get_task_diff(State(state), Path(task.id.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(diff.branch, None);
+        assert!(diff.diff.contains("app.ts"));
+        assert!(diff.files_changed >= 1);
     }
 
     #[tokio::test]
