@@ -179,7 +179,7 @@ pub fn planning_consistency_failure_action(
     if attempts < MAX_CONSISTENCY_RETRIES {
         PlanningFailureAction::Retry {
             description: format!(
-                "{}\n\n[PLANNING CONSISTENCY FAILED]: {}. Regenerate the architecture and its `planning_manifest` so every shared field/function from the spec remains present with the same requiredness. Type-text differences are allowed, but missing shared fields/functions and required/optional drift are not.",
+                "{}\n\n[PLANNING CONSISTENCY FAILED]: {}.\n\nDo NOT redesign the model. This is a repair pass, not a fresh architecture rewrite.\n\nRequired repair rules:\n1. Preserve every shared entity/function name from the spec exactly.\n2. Preserve spec requiredness exactly for every shared field/parameter.\n3. Add back any shared field/function missing from the architecture manifest.\n4. Keep the architecture content and `planning_manifest` narrowly aligned to the spec contract.\n5. Type-text differences are allowed, but missing shared fields/functions and required/optional drift are not.\n\nYour next submit_deliverable MUST focus on eliminating only the listed contract drift while keeping the rest of the architecture stable.",
                 architect_assignment, reason
             ),
         }
@@ -697,6 +697,20 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn planning_consistency_failure_action_uses_narrow_repair_prompt() {
+        let outcome = planning_consistency_failure_action("architect assignment", "drift here", 0);
+
+        match outcome {
+            PlanningFailureAction::Retry { description } => {
+                assert!(description.contains("Do NOT redesign the model"));
+                assert!(description.contains("Preserve spec requiredness exactly"));
+                assert!(description.contains("repair pass"));
+            }
+            other => panic!("expected retry, got {other:?}"),
+        }
     }
 
     #[test]
