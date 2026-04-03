@@ -54,6 +54,12 @@ describe('AgentView', () => {
       current_manual_intervention_tasks: 1,
       current_blocked_tasks: 3,
       current_budget_exhausted_tasks: 1,
+      policy: {
+        max_healthy_retrying_tasks: 0,
+        max_healthy_blocked_tasks: 0,
+        max_healthy_manual_intervention_tasks: 0,
+        max_healthy_budget_exhausted_tasks: 0,
+      },
       verdict: {
         tone: "needs_intervention",
         label: "Needs intervention",
@@ -100,6 +106,7 @@ describe('AgentView', () => {
     expect(await screen.findByText('Autonomy summary')).toBeInTheDocument();
     expect(screen.getByText('Needs intervention')).toBeInTheDocument();
     expect(screen.getByText('1 task(s) still require human attention.')).toBeInTheDocument();
+    expect(screen.getByText('healthy max retrying: 0')).toBeInTheDocument();
   });
 
   it('shows recovery summary counts when the query succeeds', async () => {

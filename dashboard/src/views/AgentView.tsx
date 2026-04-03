@@ -127,6 +127,16 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
               <div className="text-xs text-zinc-500">events: {recoverySummary.window_events}</div>
             </div>
             <p className="mt-2 text-sm text-zinc-300">{recoveryVerdict.summary}</p>
+            <div className="mt-3 grid gap-1 text-xs text-zinc-500 sm:grid-cols-2 xl:grid-cols-4">
+              <div>healthy max retrying: {recoverySummary.policy.max_healthy_retrying_tasks}</div>
+              <div>healthy max blocked: {recoverySummary.policy.max_healthy_blocked_tasks}</div>
+              <div>
+                healthy max manual intervention: {recoverySummary.policy.max_healthy_manual_intervention_tasks}
+              </div>
+              <div>
+                healthy max budget exhausted: {recoverySummary.policy.max_healthy_budget_exhausted_tasks}
+              </div>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
