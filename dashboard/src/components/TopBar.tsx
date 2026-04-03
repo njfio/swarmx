@@ -47,9 +47,17 @@ function HealthIndicator() {
   }, []);
 
   useEffect(() => {
-    check();
-    const interval = setInterval(check, 5000);
-    return () => clearInterval(interval);
+    const initialCheck = window.setTimeout(() => {
+      void check();
+    }, 0);
+    const interval = window.setInterval(() => {
+      void check();
+    }, 5000);
+
+    return () => {
+      window.clearTimeout(initialCheck);
+      window.clearInterval(interval);
+    };
   }, [check]);
 
   const uptime = health?.uptime_seconds ?? 0;

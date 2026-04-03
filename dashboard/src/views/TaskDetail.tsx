@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StatusNotice } from '../components/StatusNotice';
 import { useAutoClearingStatus } from '../hooks/useAutoClearingStatus';
 import { useDashboardInvalidation } from '../hooks/useDashboardInvalidation';
@@ -40,9 +40,12 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
     messagesError,
   } = useTaskDetailData(taskId);
 
+  const vetoReasonSubmitRef = useRef<(reason: string) => void>(() => undefined);
+  const rejectReasonSubmitRef = useRef<(reason: string) => void>(() => undefined);
+
   const reasonInputs = useTaskReasonInputs(
-    (reason) => taskMutations.veto.mutate(reason),
-    (reason) => taskMutations.reject.mutate(reason),
+    (reason) => vetoReasonSubmitRef.current(reason),
+    (reason) => rejectReasonSubmitRef.current(reason),
   );
 
   const taskMutations = useTaskDetailMutations({
@@ -56,8 +59,23 @@ export function TaskDetail({ taskId }: TaskDetailProps) {
   });
 
   useEffect(() => {
-    setActionStatus(null);
-  }, [taskId]);
+    vetoReasonSubmitRef.current = (reason) => {
+      taskMutations.veto.mutate(reason);
+    };
+    rejectReasonSubmitRef.current = (reason) => {
+      taskMutations.reject.mutate(reason);
+    };
+  }, [taskMutations.reject, taskMutations.veto]);
+
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      setActionStatus(null);
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [setActionStatus, taskId]);
 
   if (taskLoading) {
     return <TaskDetailLoadingShell />;

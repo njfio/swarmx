@@ -9,7 +9,7 @@ export interface ActionStatus {
   message: string;
 }
 
-interface TaskMetadataFieldProps extends TaskMetadataFieldValue {}
+type TaskMetadataFieldProps = TaskMetadataFieldValue;
 
 interface TaskHeaderProps {
   title: string;

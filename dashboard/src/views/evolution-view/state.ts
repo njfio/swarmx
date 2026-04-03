@@ -87,7 +87,7 @@ function buildSortedEvolutions(evolutions: Evolution[], activeFilter: StatusFilt
 
 export function useEvolutionViewData(activeFilter: StatusFilter) {
   const evolutionsQuery = useEvolutions({ refetchInterval: dashboardPollIntervals.detail });
-  const evolutions = evolutionsQuery.data ?? [];
+  const evolutions = useMemo(() => evolutionsQuery.data ?? [], [evolutionsQuery.data]);
 
   const counts = useMemo(() => buildCounts(evolutions), [evolutions]);
   const sorted = useMemo(

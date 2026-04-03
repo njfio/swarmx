@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "type-check": "tsc --noEmit",
+    "typecheck": "npm run type-check",
     "lint": "echo 'Linting not configured yet'",
     "test": "vitest run",
     "test:watch": "vitest",
