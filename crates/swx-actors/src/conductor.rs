@@ -175,6 +175,12 @@ fn task_output_files(task: &Task) -> Vec<String> {
         .collect()
 }
 
+fn merge_failure_requires_external_cleanup(detail: &str) -> bool {
+    detail.contains("would be overwritten by merge")
+        || detail.contains("Please commit your changes or stash them before you merge")
+        || detail.contains("Please move or remove them before you merge")
+}
+
 fn merge_task_outputs(
     existing: &mut Vec<swx_core::artifact::Artifact>,
     updates: &[swx_core::artifact::Artifact],
@@ -4722,6 +4728,23 @@ impl Conductor {
             "merge failed".into()
         };
 
+        if merge_failure_requires_external_cleanup(&detail) {
+            let reason = format!(
+                "merge blocked by dirty target worktree outside the task branch: {}",
+                detail
+            );
+            warn!(task = %task_id, %reason, "merge requires external cleanup");
+            self.emit_state_change(
+                task_id,
+                Some(AgentId::Merger),
+                "merge_blocked_dirty_target",
+                Some("target repo has local changes or untracked files that would be overwritten by merge".into()),
+            )
+            .await;
+            self.escalate_to_arbiter_hold(task_id, &reason).await;
+            return;
+        }
+
         // Route merge failures through the amend cycle so the execution agent
         // can fix the issue (resolve conflicts, push missing commits, etc.)
         // instead of dead-ending in ArbiterHold.
@@ -6584,6 +6607,53 @@ mod tests {
 
         drop(conductor_tx);
         let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[tokio::test]
+    async fn dirty_target_merge_conflict_escalates_instead_of_reentering_amend() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let mut task = Task::new("merge".into(), "merge proof".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        let _ = task.transition(TaskState::Approved);
+        task.agent = Some(AgentId::Backend);
+        store.insert_task(&task).await.unwrap();
+
+        let conflict = Message::new(
+            AgentId::Merger,
+            AgentId::Conductor,
+            MessageKind::Status,
+            task.id,
+            MessagePayload::Status {
+                state: "merge_conflict".into(),
+                detail: Some(
+                    "conflict merging task into main: git command failed: error: Your local changes to the following files would be overwritten by merge:\n\tsrc/live_provider_proof.ts\nPlease commit your changes or stash them before you merge.".into(),
+                ),
+            },
+        );
+
+        conductor.handle_merge_failed(&conflict).await;
+
+        let loaded = store.get_task(&task.id).await.unwrap();
+        match loaded.state {
+            TaskState::ArbiterHold { reason } => {
+                assert!(reason.contains("dirty target worktree"));
+            }
+            other => panic!("expected ArbiterHold, got {other:?}"),
+        }
+        assert_eq!(loaded.amend_count, 0);
     }
 
     #[tokio::test]
