@@ -1,10 +1,10 @@
 # Live-provider retry proof runbook
 
 ## Purpose
-Run a deterministic retry/recovery proof against a real provider-backed `swxd` instance instead of relying only on synthetic test doubles.
+Run a deterministic retry/recovery proof against a real provider-backed `swxd` instance instead of relying only on synthetic test doubles. The script launches `swxd` from inside the temporary proof repo (while still using the canonical `swarmx` manifest) so the proof repo's `.swx/project.toml` settings actually govern the daemon.
 
 ## What it proves
-The smoke path creates a temporary git repo whose verification script fails once, forcing a Gate 3 retry. It then creates a task through the real HTTP API and validates that:
+The smoke path creates a temporary git repo whose verification script fails once, forcing a Gate 3 retry. The temporary repo also writes `.swx/project.toml` with `planning_enabled = false` so the proof reaches execution directly instead of getting trapped in planning-contract validation. It then creates a task through the real HTTP API and validates that:
 1. the daemon starts successfully,
 2. task creation works through the real service entrypoint,
 3. Gate 3 fails once on purpose,
@@ -21,6 +21,10 @@ The script prefers, in order:
 2. `ANTHROPIC_API_KEY`
 3. `~/.codex/auth.json` via OpenAI OAuth
 4. `--allow-mock` fallback for non-live smoke validation only
+
+## Proof-repo settings
+- `.swx/project.toml` is written with `planning_enabled = false` so the smoke path targets execution/retry directly.
+- `.swx/verification.sh` fails once, then passes once `src/live_provider_proof.ts` exists.
 
 ## Preconditions
 - ports `3000` and `50051` must be free
