@@ -61,6 +61,12 @@ saves/
 
 # Git worktrees
 .worktrees/
+.swx/runtime-docs/
+.swx/review-snapshots/
 
 # Rust build artifacts
 target/
+.zigrep_archive
+.claude/ralph-loop.local.md
+.omx/
+.codex

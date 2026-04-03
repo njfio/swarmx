@@ -17,7 +17,15 @@ export function TaskGraphView({ taskId }: { taskId?: string | null }) {
   const [selectedId, setSelectedId] = useState<string | null>(taskId ?? null);
 
   useEffect(() => {
-    if (taskId) setSelectedId(taskId);
+    if (!taskId) return undefined;
+
+    const timeoutId = window.setTimeout(() => {
+      setSelectedId(taskId);
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
   }, [taskId]);
 
   const {

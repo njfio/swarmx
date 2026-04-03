@@ -5,8 +5,10 @@
 //! 2. Planning disabled skips pipeline and routes directly
 //! 3. Gate 1 failure escalates to ArbiterHold
 
+use std::path::PathBuf;
 use std::time::Duration;
 
+use serde_json::{json, Value};
 use swx_actors::actor::Actor;
 use swx_actors::conductor::Conductor;
 use swx_actors::mailbox;
@@ -82,6 +84,66 @@ AuthToken defined in src/types.rs
         .to_string()
 }
 
+fn valid_spec_manifest() -> Value {
+    json!({
+        "schema_version": 1,
+        "entities": [
+            {
+                "name": "LoginRequest",
+                "fields": [
+                    { "name": "email", "required": true, "type": "string" },
+                    { "name": "password", "required": true, "type": "string" }
+                ]
+            },
+            {
+                "name": "LoginResponse",
+                "fields": [
+                    { "name": "token", "required": true, "type": "string" }
+                ]
+            }
+        ],
+        "functions": [
+            {
+                "name": "login",
+                "params": [
+                    { "name": "request", "required": true, "type": "LoginRequest" }
+                ],
+                "returns": "LoginResponse"
+            }
+        ]
+    })
+}
+
+fn valid_architecture_manifest() -> Value {
+    json!({
+        "schema_version": 1,
+        "entities": [
+            {
+                "name": "LoginRequest",
+                "fields": [
+                    { "name": "email", "required": true, "type": "EmailAddress" },
+                    { "name": "password", "required": true, "type": "SecretString" }
+                ]
+            },
+            {
+                "name": "LoginResponse",
+                "fields": [
+                    { "name": "token", "required": true, "type": "AuthToken" }
+                ]
+            }
+        ],
+        "functions": [
+            {
+                "name": "login",
+                "params": [
+                    { "name": "request", "required": true, "type": "LoginRequest" }
+                ],
+                "returns": "LoginResponse"
+            }
+        ]
+    })
+}
+
 /// Planner output with sub-tasks.
 fn valid_plan() -> String {
     "\
@@ -104,6 +166,9 @@ fn invalid_spec() -> String {
 struct StubPlanningAgent {
     id: AgentId,
     summary: String,
+    artifact_type: Option<&'static str>,
+    deliverable_content: Option<String>,
+    planning_manifest: Option<Value>,
 }
 
 #[async_trait::async_trait]
@@ -113,6 +178,31 @@ impl Actor for StubPlanningAgent {
     }
 
     async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+        let mut artifacts = Vec::new();
+        if let (Some(artifact_type), Some(content)) =
+            (self.artifact_type, self.deliverable_content.as_ref())
+        {
+            let worktree_path = match &msg.payload {
+                MessagePayload::TaskAssign { worktree_path, .. } => {
+                    worktree_path.clone().unwrap_or_else(|| PathBuf::from("."))
+                }
+                _ => PathBuf::from("."),
+            };
+            let relative_path =
+                swx_actors::artifact_materializer::artifact_relative_path(artifact_type).unwrap();
+            let full_path = worktree_path.join(&relative_path);
+            if let Some(parent) = full_path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&full_path, content).unwrap();
+            artifacts.push(Artifact {
+                path: relative_path,
+                action: ArtifactAction::Created,
+                checksum: Sha256("abc".into()),
+                description: format!("{} deliverable", artifact_type),
+            });
+        }
+
         Ok(vec![Message::new(
             self.id.clone(),
             AgentId::Conductor,
@@ -120,10 +210,11 @@ impl Actor for StubPlanningAgent {
             msg.task_ref,
             MessagePayload::Handoff(Handoff {
                 summary: self.summary.clone(),
-                artifacts: vec![],
+                artifacts,
                 limitations: vec![],
                 next_focus: vec![],
                 deviations: vec![],
+                planning_manifest: self.planning_manifest.clone(),
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
@@ -163,6 +254,7 @@ impl Actor for StubBackendAgent {
                 limitations: vec![],
                 next_focus: vec![],
                 deviations: vec![],
+                planning_manifest: None,
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
@@ -210,6 +302,9 @@ async fn full_planning_pipeline_flow() {
         Box::new(StubPlanningAgent {
             id: AgentId::Spec,
             summary: valid_spec(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: Some(valid_spec_manifest()),
         }),
         outbox_tx.clone(),
     ));
@@ -217,6 +312,9 @@ async fn full_planning_pipeline_flow() {
         Box::new(StubPlanningAgent {
             id: AgentId::Architect,
             summary: valid_architecture(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: Some(valid_architecture_manifest()),
         }),
         outbox_tx.clone(),
     ));
@@ -224,6 +322,9 @@ async fn full_planning_pipeline_flow() {
         Box::new(StubPlanningAgent {
             id: AgentId::Planner,
             summary: valid_plan(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: None,
         }),
         outbox_tx.clone(),
     ));
@@ -310,6 +411,131 @@ async fn full_planning_pipeline_flow() {
     let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
 }
 
+/// Test 1b: Compact planning handoffs still work when the full deliverables are file-backed.
+#[tokio::test]
+async fn file_backed_planning_handoffs_flow() {
+    let store = test_store();
+    let gateway = mock_gateway();
+    let config = ConductorConfig {
+        planning_enabled: true,
+        ..Default::default()
+    };
+
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    let tmp_repo = tempfile::tempdir().unwrap();
+    std::process::Command::new("git")
+        .args(["init"])
+        .current_dir(tmp_repo.path())
+        .output()
+        .unwrap();
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
+    conductor.set_project_root(tmp_repo.path().to_path_buf());
+
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Spec,
+            summary: "Spec saved to .swx/runtime-docs/spec.md".into(),
+            artifact_type: Some("spec"),
+            deliverable_content: Some(valid_spec()),
+            planning_manifest: Some(valid_spec_manifest()),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Architect,
+            summary: "Architecture saved to .swx/runtime-docs/architecture.md".into(),
+            artifact_type: Some("architecture"),
+            deliverable_content: Some(valid_architecture()),
+            planning_manifest: Some(valid_architecture_manifest()),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Planner,
+            summary: "Plan saved to .swx/runtime-docs/plan.md".into(),
+            artifact_type: Some("plan"),
+            deliverable_content: Some(valid_plan()),
+            planning_manifest: None,
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubBackendAgent),
+        outbox_tx.clone(),
+    ));
+
+    let mut task = Task::new(
+        "Build login feature".into(),
+        "Build a login feature with OAuth2".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(TaskState::Assigned);
+    let _ = task.transition(TaskState::InProgress);
+    let task_id = task.id;
+    store.insert_task(&task).await.unwrap();
+
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        task_id,
+        MessagePayload::TaskAssign {
+            description: "Build a login feature with OAuth2".into(),
+            worktree_path: Some(tmp_repo.path().to_path_buf()),
+        },
+    );
+    conductor_tx.send(msg).await.unwrap();
+
+    let mut backend_handoff = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+    loop {
+        tokio::select! {
+            event = event_rx.recv() => {
+                if let Ok(msg) = event {
+                    if matches!(msg.kind, MessageKind::Handoff) && matches!(msg.from, AgentId::Backend) {
+                        backend_handoff = true;
+                        break;
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                break;
+            }
+        }
+    }
+
+    assert!(
+        backend_handoff,
+        "expected backend handoff after file-backed planning flow"
+    );
+    assert!(tmp_repo.path().join(".swx/runtime-docs/spec.md").exists());
+    assert!(tmp_repo
+        .path()
+        .join(".swx/runtime-docs/architecture.md")
+        .exists());
+    assert!(tmp_repo.path().join(".swx/runtime-docs/plan.md").exists());
+
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
+}
+
 /// Test 2: Planning disabled skips the pipeline.
 ///
 /// With planning_enabled=false, even with planning agents registered,
@@ -341,6 +567,9 @@ async fn planning_disabled_skips_pipeline() {
         Box::new(StubPlanningAgent {
             id: AgentId::Spec,
             summary: valid_spec(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: Some(valid_spec_manifest()),
         }),
         outbox_tx.clone(),
     ));
@@ -348,6 +577,9 @@ async fn planning_disabled_skips_pipeline() {
         Box::new(StubPlanningAgent {
             id: AgentId::Architect,
             summary: valid_architecture(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: Some(valid_architecture_manifest()),
         }),
         outbox_tx.clone(),
     ));
@@ -355,6 +587,9 @@ async fn planning_disabled_skips_pipeline() {
         Box::new(StubPlanningAgent {
             id: AgentId::Planner,
             summary: valid_plan(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: None,
         }),
         outbox_tx.clone(),
     ));
@@ -473,6 +708,9 @@ async fn sub_tasks_skip_planning_pipeline() {
         Box::new(StubPlanningAgent {
             id: AgentId::Spec,
             summary: valid_spec(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: Some(valid_spec_manifest()),
         }),
         outbox_tx.clone(),
     ));
@@ -480,6 +718,9 @@ async fn sub_tasks_skip_planning_pipeline() {
         Box::new(StubPlanningAgent {
             id: AgentId::Architect,
             summary: valid_architecture(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: Some(valid_architecture_manifest()),
         }),
         outbox_tx.clone(),
     ));
@@ -487,6 +728,9 @@ async fn sub_tasks_skip_planning_pipeline() {
         Box::new(StubPlanningAgent {
             id: AgentId::Planner,
             summary: valid_plan(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: None,
         }),
         outbox_tx.clone(),
     ));
@@ -625,6 +869,9 @@ async fn gate1_failure_escalates() {
         Box::new(StubPlanningAgent {
             id: AgentId::Spec,
             summary: invalid_spec(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: None,
         }),
         outbox_tx.clone(),
     ));
@@ -632,6 +879,9 @@ async fn gate1_failure_escalates() {
         Box::new(StubPlanningAgent {
             id: AgentId::Architect,
             summary: valid_architecture(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: Some(valid_architecture_manifest()),
         }),
         outbox_tx.clone(),
     ));
@@ -639,6 +889,9 @@ async fn gate1_failure_escalates() {
         Box::new(StubPlanningAgent {
             id: AgentId::Planner,
             summary: valid_plan(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: None,
         }),
         outbox_tx.clone(),
     ));
@@ -699,6 +952,118 @@ async fn gate1_failure_escalates() {
     assert!(
         reached_hold,
         "expected task to reach ArbiterHold after Gate 1 failure"
+    );
+
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(200), conductor_handle).await;
+}
+
+/// Test 3c: Missing spec manifest retries once, then escalates deterministically.
+#[tokio::test]
+async fn missing_spec_manifest_retries_once_then_holds() {
+    let store = test_store();
+    let gateway = mock_gateway();
+    let config = ConductorConfig {
+        planning_enabled: true,
+        ..Default::default()
+    };
+
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, _event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    let tmp_repo = tempfile::tempdir().unwrap();
+    std::process::Command::new("git")
+        .args(["init"])
+        .current_dir(tmp_repo.path())
+        .output()
+        .unwrap();
+    let mut conductor = Conductor::new(conductor_rx, event_tx, store.clone(), gateway, config);
+    conductor.set_project_root(tmp_repo.path().to_path_buf());
+
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Spec,
+            summary: valid_spec(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: None,
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Architect,
+            summary: valid_architecture(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: Some(valid_architecture_manifest()),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubPlanningAgent {
+            id: AgentId::Planner,
+            summary: valid_plan(),
+            artifact_type: None,
+            deliverable_content: None,
+            planning_manifest: None,
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubBackendAgent),
+        outbox_tx.clone(),
+    ));
+
+    let mut task = Task::new(
+        "Build login feature".into(),
+        "Build a login feature".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(TaskState::Assigned);
+    let _ = task.transition(TaskState::InProgress);
+    let task_id = task.id;
+    store.insert_task(&task).await.unwrap();
+
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    let msg = Message::new(
+        AgentId::Conductor,
+        AgentId::Conductor,
+        MessageKind::TaskAssign,
+        task_id,
+        MessagePayload::TaskAssign {
+            description: "Build a login feature".into(),
+            worktree_path: None,
+        },
+    );
+    conductor_tx.send(msg).await.unwrap();
+
+    let mut reached_hold = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(t.state, TaskState::ArbiterHold { .. }) {
+                reached_hold = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        reached_hold,
+        "expected task to reach ArbiterHold after spec omitted planning_manifest twice"
     );
 
     drop(conductor_tx);

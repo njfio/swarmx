@@ -49,6 +49,103 @@ const BUDGET_WARN_THRESHOLD: f64 = 0.80;
 /// Budget ratio threshold at which to save checkpoint and stop execution.
 const BUDGET_CHECKPOINT_THRESHOLD: f64 = 0.95;
 
+fn planning_artifact_type(agent_id: &AgentId) -> Option<&'static str> {
+    match agent_id {
+        AgentId::Spec => Some("spec"),
+        AgentId::Architect => Some("architecture"),
+        AgentId::Planner => Some("plan"),
+        _ => None,
+    }
+}
+
+fn planning_manifest_artifact_type(agent_id: &AgentId) -> Option<&'static str> {
+    match agent_id {
+        AgentId::Spec => Some("spec_manifest"),
+        AgentId::Architect => Some("architecture_manifest"),
+        _ => None,
+    }
+}
+
+fn compact_deliverable_summary(
+    agent_id: &AgentId,
+    worktree_root: &Path,
+    relative_path: &Path,
+    content: &str,
+) -> String {
+    let headline = content
+        .lines()
+        .find(|line| line.trim_start().starts_with("## "))
+        .map(str::trim)
+        .unwrap_or("deliverable");
+    let absolute_path = worktree_root.join(relative_path);
+    format!(
+        "{} deliverable saved in the task worktree at {} (absolute path: {}). Full content is file-backed; next agent should read that file from its assigned worktree. Starts with {}.",
+        agent_id,
+        relative_path.display(),
+        absolute_path.display(),
+        headline
+    )
+}
+
+fn persist_planning_deliverable(
+    agent_id: &AgentId,
+    sandbox_root: &Path,
+    content: &str,
+) -> Option<Artifact> {
+    let artifact_type = planning_artifact_type(agent_id)?;
+    let relative_path = crate::artifact_materializer::artifact_relative_path(artifact_type)?;
+    let full_path = sandbox_root.join(&relative_path);
+    let existed_before = full_path.exists();
+
+    if let Some(parent) = full_path.parent() {
+        std::fs::create_dir_all(parent).ok()?;
+    }
+    std::fs::write(&full_path, content).ok()?;
+    let bytes = std::fs::read(&full_path).ok()?;
+    let hash = sha2::Sha256::digest(&bytes);
+
+    Some(Artifact {
+        path: relative_path,
+        action: if existed_before {
+            ArtifactAction::Modified
+        } else {
+            ArtifactAction::Created
+        },
+        checksum: Sha256(format!("{:x}", hash)),
+        description: format!("planning deliverable written by {}", agent_id),
+    })
+}
+
+fn persist_planning_manifest(
+    agent_id: &AgentId,
+    sandbox_root: &Path,
+    manifest: &serde_json::Value,
+) -> Option<Artifact> {
+    let artifact_type = planning_manifest_artifact_type(agent_id)?;
+    let relative_path = crate::artifact_materializer::artifact_relative_path(artifact_type)?;
+    let full_path = sandbox_root.join(&relative_path);
+    let existed_before = full_path.exists();
+
+    if let Some(parent) = full_path.parent() {
+        std::fs::create_dir_all(parent).ok()?;
+    }
+    let serialized = serde_json::to_string_pretty(manifest).ok()?;
+    std::fs::write(&full_path, serialized).ok()?;
+    let bytes = std::fs::read(&full_path).ok()?;
+    let hash = sha2::Sha256::digest(&bytes);
+
+    Some(Artifact {
+        path: relative_path,
+        action: if existed_before {
+            ArtifactAction::Modified
+        } else {
+            ArtifactAction::Created
+        },
+        checksum: Sha256(format!("{:x}", hash)),
+        description: format!("planning manifest written by {}", agent_id),
+    })
+}
+
 /// Checkpoint saved when an agent's token budget is nearly exhausted.
 /// Written to `~/.swx/checkpoints/{task_id}.json` so work can be resumed later.
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
@@ -803,6 +900,7 @@ impl AgentRunner {
         let mut total_output = 0u64;
         let mut last_text = String::new();
         let mut artifacts = Vec::new();
+        let mut planning_manifest: Option<serde_json::Value> = None;
         let mut loop_detector = LoopDetector::new();
         let mut artifact_nudges = 0u32;
         let mut build_checks = 0u32;
@@ -858,6 +956,7 @@ impl AgentRunner {
                         return AgentRunResult {
                             summary,
                             artifacts,
+                            planning_manifest,
                             iterations,
                             total_input_tokens: total_input,
                             total_output_tokens: total_output,
@@ -1059,6 +1158,7 @@ impl AgentRunner {
                     return AgentRunResult {
                         summary,
                         artifacts,
+                        planning_manifest,
                         iterations,
                         total_input_tokens: total_input,
                         total_output_tokens: total_output,
@@ -1232,7 +1332,13 @@ impl AgentRunner {
                             || tc.name == super::submit_deliverable::SUBMIT_DELIVERABLE_TOOL_NAME)
                             && !tr.is_error
                     })
-                    .map(|(_, tr)| tr.content.clone());
+                    .map(|(tc, tr)| {
+                        (
+                            tc.name.clone(),
+                            tr.content.clone(),
+                            tc.input.get("planning_manifest").cloned(),
+                        )
+                    });
 
                 // Check for write/edit tools before turn_tool_calls is moved
                 let had_writes = turn_tool_calls
@@ -1255,12 +1361,54 @@ impl AgentRunner {
                 });
 
                 // Termination tool: complete_review or submit_deliverable was called — stop the loop.
-                if let Some(termination_output) = termination_result {
+                if let Some((termination_tool_name, termination_output, termination_manifest)) =
+                    termination_result
+                {
                     info!(
                         iterations,
                         "termination tool called — terminating agent loop"
                     );
-                    last_text = termination_output;
+                    if termination_tool_name
+                        == super::submit_deliverable::SUBMIT_DELIVERABLE_TOOL_NAME
+                    {
+                        planning_manifest = termination_manifest;
+                        if let Some(ref root) = self.sandbox_root {
+                            if let Some(deliverable_artifact) =
+                                persist_planning_deliverable(agent_id, root, &termination_output)
+                            {
+                                if !artifacts
+                                    .iter()
+                                    .any(|a| a.path == deliverable_artifact.path)
+                                {
+                                    artifacts.push(deliverable_artifact.clone());
+                                }
+                                if let Some(ref manifest) = planning_manifest {
+                                    if let Some(manifest_artifact) =
+                                        persist_planning_manifest(agent_id, root, manifest)
+                                    {
+                                        if !artifacts
+                                            .iter()
+                                            .any(|a| a.path == manifest_artifact.path)
+                                        {
+                                            artifacts.push(manifest_artifact);
+                                        }
+                                    }
+                                }
+                                last_text = compact_deliverable_summary(
+                                    agent_id,
+                                    root,
+                                    &deliverable_artifact.path,
+                                    &termination_output,
+                                );
+                            } else {
+                                last_text = termination_output;
+                            }
+                        } else {
+                            last_text = termination_output;
+                        }
+                    } else {
+                        last_text = termination_output;
+                    }
                     break;
                 }
 
@@ -1431,6 +1579,7 @@ impl AgentRunner {
         AgentRunResult {
             summary: last_text,
             artifacts,
+            planning_manifest,
             iterations,
             total_input_tokens: total_input,
             total_output_tokens: total_output,
@@ -1604,6 +1753,54 @@ mod tests {
 
         assert_eq!(result.artifacts.len(), 1);
         assert_eq!(result.artifacts[0].action, ArtifactAction::Modified);
+    }
+
+    #[tokio::test]
+    async fn submit_deliverable_writes_planning_doc_and_compacts_summary() {
+        let dir = tempdir().unwrap();
+        let sandbox = Arc::new(Sandbox::new(dir.path().to_path_buf()));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(
+            super::super::submit_deliverable::SubmitDeliverableTool::new(),
+        ));
+        registry.register(Arc::new(ReadFileTool::new(sandbox)));
+
+        let gateway = mock_gateway(vec![MockResponse::text("Submitting spec.").with_tool_call(
+            "submit_deliverable",
+            serde_json::json!({
+                "content": "## Acceptance Criteria\n1. MUST: Do X\n\n## Scope\nIn scope: Y"
+            }),
+        )]);
+        let mut runner = AgentRunner::new(gateway).with_sandbox_root(dir.path().to_path_buf());
+
+        let result = runner
+            .run(
+                &AgentId::Spec,
+                "task-1",
+                "You are a spec agent.",
+                "Write the spec.",
+                &registry,
+                Arc::new(std::sync::Mutex::new(Vec::new())),
+            )
+            .await;
+
+        assert!(result.summary.contains("task worktree"));
+        assert!(result.summary.contains(".swx/runtime-docs/spec.md"));
+        assert!(result.summary.contains(
+            &dir.path()
+                .join(".swx/runtime-docs/spec.md")
+                .display()
+                .to_string()
+        ));
+        assert_eq!(result.artifacts.len(), 1);
+        assert_eq!(
+            result.artifacts[0].path,
+            PathBuf::from(".swx/runtime-docs/spec.md")
+        );
+        assert!(dir.path().join(".swx/runtime-docs/spec.md").exists());
+        let content =
+            std::fs::read_to_string(dir.path().join(".swx/runtime-docs/spec.md")).unwrap();
+        assert!(content.contains("## Acceptance Criteria"));
     }
 
     #[tokio::test]
@@ -1861,7 +2058,7 @@ mod tests {
 
     #[test]
     fn summarize_skipped_when_under_threshold() {
-        let messages = vec![
+        let messages = [
             ChatMessage::new(Role::System, "system"),
             ChatMessage::new(Role::User, "task"),
             ChatMessage::new(Role::Assistant, "response"),
@@ -2123,8 +2320,8 @@ mod tests {
     fn trim_context_heavy_trim_preserves_integrity() {
         // Force the heavy-trim path (preserved messages exceed budget)
         let mut messages = vec![
-            ChatMessage::new(Role::System, &"s".repeat(200)),
-            ChatMessage::new(Role::User, &"u".repeat(200)),
+            ChatMessage::new(Role::System, "s".repeat(200)),
+            ChatMessage::new(Role::User, "u".repeat(200)),
         ];
         // Add tool-call pairs
         for i in 0..5 {

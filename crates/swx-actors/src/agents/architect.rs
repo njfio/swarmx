@@ -7,6 +7,7 @@ use swx_memory::skills::SkillRegistry;
 use tracing::info;
 
 use crate::actor::Actor;
+use crate::agents::planning_skill::preload_required_planning_skill;
 use crate::streaming::StreamFanOut;
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
@@ -16,7 +17,18 @@ const SYSTEM_PROMPT: &str = "You are an architecture assessment agent. Given a t
 
 Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, existing patterns, dependencies, and conventions. Take your time researching. There is no iteration limit — read as many files as you need.
 
-When you have finished researching and are ready to deliver your architecture, call the submit_deliverable tool with the full architecture document content. Do not produce the architecture as a text response — always use submit_deliverable.
+A required planning-quality skill may be preloaded into the task description. Treat any `## Preloaded Required Skill` section as mandatory workflow guidance. When the design changes interfaces or compatibility boundaries, also activate `api-change-protocol` or `implementation-strategy` as needed.
+
+When you have finished researching and are ready to deliver your architecture, call the submit_deliverable tool with:
+- `content`: the full architecture document
+- `planning_manifest`: a structured summary of the finalized shared boundary contracts
+Do not produce the architecture as a text response — always use submit_deliverable.
+
+The `planning_manifest` is required for good handoffs. Keep it narrow and machine-readable:
+- include only shared entities/functions that execution agents must agree on
+- for each field/param, provide `name`, `required`, and canonical `type`
+- keep the manifest aligned with the exported/shared boundary, not internal implementation detail
+- if you introduce aliases, use the canonical exported boundary type names consistently in the manifest
 
 Your output MUST use these exact markdown headers:
 
@@ -92,10 +104,17 @@ impl Actor for ArchitectAgent {
         self.state = AgentState::Executing;
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
+        self.runner.set_sandbox_root(sandbox_root.clone());
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
         let (tools, skills_tracker) =
             build_planning_tools(sandbox, self.skill_registry.clone(), None);
         let task_id_str = task_id.to_string();
+        let description = preload_required_planning_skill(
+            &description,
+            self.skill_registry.as_ref(),
+            &skills_tracker,
+            "architecture-decision-quality",
+        );
         let result = self
             .runner
             .run(

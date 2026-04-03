@@ -98,6 +98,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         // SSE
         .route("/api/events", get(sse_events))
         .route("/api/events/history", get(events_history))
+        .route("/api/recovery/summary", get(recovery_summary))
         .route("/api/events/task/{id}", get(sse_task_events))
         // SSE stream for live LLM events (alternative to WebSocket)
         .route("/api/stream", get(sse_stream))
@@ -776,11 +777,19 @@ async fn get_task_diff(
             .ok_or_else(|| ApiError::internal("cannot determine project root".to_string()))?
     };
 
-    // Sub-tasks share the parent's worktree directory
-    let worktree_owner = task.parent_id.unwrap_or(task_id);
-    let worktree_dir = repo_root
-        .join(".worktrees")
-        .join(worktree_owner.to_string());
+    // Prefer the task's own worktree directory. Fall back to the parent's
+    // worktree only for legacy shared-worktree runs.
+    let task_worktree_dir = repo_root.join(".worktrees").join(task_id.to_string());
+    let legacy_parent_worktree_dir = task
+        .parent_id
+        .map(|parent_id| repo_root.join(".worktrees").join(parent_id.to_string()));
+    let worktree_dir = if task_worktree_dir.exists() {
+        task_worktree_dir
+    } else if let Some(parent_dir) = legacy_parent_worktree_dir {
+        parent_dir
+    } else {
+        task_worktree_dir
+    };
 
     let mut diff = String::new();
     let mut stat = String::new();
@@ -797,18 +806,21 @@ async fn get_task_diff(
 
     // Strategy 2: If branch diff is empty but worktree exists, diff worktree vs HEAD
     if diff.is_empty() && worktree_dir.exists() {
-        // Try the worktree's own branch diff against master
+        // Try the worktree's own branch diff against the repo default branch
         if let Ok(wt_branch) =
             swx_git::ops::git(&worktree_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await
         {
             let wt_branch = wt_branch.trim();
             if !wt_branch.is_empty() && wt_branch != "master" && wt_branch != "main" {
-                diff = swx_git::ops::git(&worktree_dir, &["diff", "master...HEAD"])
-                    .await
-                    .unwrap_or_default();
-                stat = swx_git::ops::git(&worktree_dir, &["diff", "--stat", "master...HEAD"])
-                    .await
-                    .unwrap_or_default();
+                if let Ok(default_branch) = swx_git::ops::default_branch(&repo_root).await {
+                    let diff_range = format!("{default_branch}...HEAD");
+                    diff = swx_git::ops::git(&worktree_dir, &["diff", &diff_range])
+                        .await
+                        .unwrap_or_default();
+                    stat = swx_git::ops::git(&worktree_dir, &["diff", "--stat", &diff_range])
+                        .await
+                        .unwrap_or_default();
+                }
             }
         }
     }
@@ -1749,6 +1761,205 @@ async fn approve_evolution(
 
 // ── Event history endpoint ───────────────────────────────────────────
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryVerdictTone {
+    Healthy,
+    Recovering,
+    NeedsIntervention,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryVerdict {
+    pub tone: RecoveryVerdictTone,
+    pub label: String,
+    pub summary: String,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RecoverySummary {
+    pub generated_at: String,
+    pub window_events: usize,
+    pub retry_resumed_count: usize,
+    pub budget_exhausted_count: usize,
+    pub gate3_failed_count: usize,
+    pub gate6_failed_count: usize,
+    pub unblocked_count: usize,
+    pub replanning_count: usize,
+    pub auto_resumed_count: usize,
+    pub current_retrying_tasks: usize,
+    pub current_manual_intervention_tasks: usize,
+    pub current_blocked_tasks: usize,
+    pub current_budget_exhausted_tasks: usize,
+    pub verdict: RecoveryVerdict,
+}
+
+fn derive_recovery_verdict(summary: &RecoverySummary) -> RecoveryVerdict {
+    let mut reasons = Vec::new();
+
+    if summary.current_manual_intervention_tasks > 0 {
+        reasons.push(format!(
+            "{} task(s) currently require human intervention",
+            summary.current_manual_intervention_tasks
+        ));
+    }
+    if summary.current_budget_exhausted_tasks > 0 {
+        reasons.push(format!(
+            "{} task(s) are budget-exhausted right now",
+            summary.current_budget_exhausted_tasks
+        ));
+    }
+    if summary.current_retrying_tasks > 0 {
+        reasons.push(format!(
+            "{} task(s) are actively retrying",
+            summary.current_retrying_tasks
+        ));
+    }
+    if summary.current_blocked_tasks > 0 {
+        reasons.push(format!(
+            "{} task(s) remain blocked",
+            summary.current_blocked_tasks
+        ));
+    }
+
+    if summary.current_manual_intervention_tasks > 0 {
+        return RecoveryVerdict {
+            tone: RecoveryVerdictTone::NeedsIntervention,
+            label: "Needs intervention".into(),
+            summary: format!(
+                "{} task(s) still require human attention.",
+                summary.current_manual_intervention_tasks
+            ),
+            reasons,
+        };
+    }
+
+    if summary.current_retrying_tasks > 0 || summary.current_blocked_tasks > 0 {
+        return RecoveryVerdict {
+            tone: RecoveryVerdictTone::Recovering,
+            label: "Recovering".into(),
+            summary: format!(
+                "{} retrying / {} blocked task(s) are still active.",
+                summary.current_retrying_tasks, summary.current_blocked_tasks
+            ),
+            reasons,
+        };
+    }
+
+    RecoveryVerdict {
+        tone: RecoveryVerdictTone::Healthy,
+        label: "Healthy under load".into(),
+        summary: format!(
+            "{} retries resumed and {} tasks unblocked in the current window.",
+            summary.retry_resumed_count, summary.unblocked_count
+        ),
+        reasons,
+    }
+}
+
+#[derive(Deserialize)]
+struct RecoverySummaryQuery {
+    limit: Option<usize>,
+    task_id: Option<String>,
+}
+
+fn is_user_paused_blocked(state: &TaskState) -> bool {
+    matches!(state, TaskState::Blocked { reason } if reason == "paused by user")
+}
+
+async fn recovery_summary(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<RecoverySummaryQuery>,
+) -> Result<Json<RecoverySummary>, ApiError> {
+    let limit = params.limit.unwrap_or(5000);
+    let task_id_filter = params.task_id.as_deref();
+    let events = state
+        .store
+        .get_recent_status_events(task_id_filter, limit)
+        .await
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    let tasks = if let Some(task_id) = task_id_filter {
+        let parsed = swx_core::id::TaskId::from_string(task_id)
+            .map_err(|_| ApiError::bad_request(format!("invalid task_id '{}'", task_id)))?;
+        vec![state
+            .store
+            .get_task(&parsed)
+            .await
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?]
+    } else {
+        state
+            .store
+            .list_tasks(None, None)
+            .await
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?
+    };
+
+    let mut summary = RecoverySummary {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        window_events: events.len(),
+        retry_resumed_count: 0,
+        budget_exhausted_count: 0,
+        gate3_failed_count: 0,
+        gate6_failed_count: 0,
+        unblocked_count: 0,
+        replanning_count: 0,
+        auto_resumed_count: 0,
+        current_retrying_tasks: 0,
+        current_manual_intervention_tasks: 0,
+        current_blocked_tasks: 0,
+        current_budget_exhausted_tasks: 0,
+        verdict: RecoveryVerdict {
+            tone: RecoveryVerdictTone::Healthy,
+            label: String::new(),
+            summary: String::new(),
+            reasons: vec![],
+        },
+    };
+
+    for event in events {
+        let Some(state_value) = event.data.get("state").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        match state_value {
+            "retry_resumed" => summary.retry_resumed_count += 1,
+            "budget_exhausted" => summary.budget_exhausted_count += 1,
+            "gate3_failed" => summary.gate3_failed_count += 1,
+            "gate6_failed" => summary.gate6_failed_count += 1,
+            "unblocked" => summary.unblocked_count += 1,
+            "replanning" => summary.replanning_count += 1,
+            "auto_resumed" => summary.auto_resumed_count += 1,
+            _ => {}
+        }
+    }
+
+    for task in tasks {
+        if (task.amend_count > 0 || task.gate6_failure_count > 0)
+            && !matches!(task.state, TaskState::Closed | TaskState::Cancelled)
+        {
+            summary.current_retrying_tasks += 1;
+        }
+
+        match &task.state {
+            TaskState::Blocked { .. } if !is_user_paused_blocked(&task.state) => {
+                summary.current_blocked_tasks += 1;
+            }
+            TaskState::BudgetExhausted { .. } => {
+                summary.current_blocked_tasks += 1;
+                summary.current_budget_exhausted_tasks += 1;
+            }
+            TaskState::ArbiterHold { .. } | TaskState::Escalated { .. } => {
+                summary.current_manual_intervention_tasks += 1;
+            }
+            _ => {}
+        }
+    }
+
+    summary.verdict = derive_recovery_verdict(&summary);
+
+    Ok(Json(summary))
+}
+
 #[derive(Deserialize)]
 struct EventHistoryQuery {
     task_id: Option<String>,
@@ -2421,6 +2632,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_task_diff_fallback_uses_main_default_branch() {
+        let store = StoreProxy::new_in_memory().unwrap();
+        let (conductor_tx, _conductor_rx) = mpsc::channel(8);
+        let (event_tx, _event_rx) = broadcast::channel(8);
+        let mut gateway = LlmGateway::new("mock".into(), None);
+        let mock = Arc::new(MockProvider::new(vec![MockResponse::text("ok")]).with_cycling(true));
+        gateway.add_provider("mock", mock);
+        gateway.set_model_routing(HashMap::new()).await;
+        let skills_dir = tempdir().unwrap();
+        let registry = swx_memory::skills::SkillRegistry::load(skills_dir.path(), None).unwrap();
+
+        let repo_dir = tempdir().unwrap();
+        let repo = repo_dir.path().to_path_buf();
+        swx_git::ops::git(&repo, &["init", "-b", "main"])
+            .await
+            .unwrap();
+        swx_git::ops::git(&repo, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        swx_git::ops::git(&repo, &["config", "user.name", "Test User"])
+            .await
+            .unwrap();
+        std::fs::write(repo.join("app.ts"), "export const value = 1;\n").unwrap();
+        swx_git::ops::git(&repo, &["add", "app.ts"]).await.unwrap();
+        swx_git::ops::git(&repo, &["commit", "-m", "base"])
+            .await
+            .unwrap();
+
+        let mut task = Task::new("diff".into(), "diff desc".into(), ProjectId::new());
+        task.project_path = Some(repo.clone());
+        store.insert_task(&task).await.unwrap();
+
+        let worktree_dir = repo.join(".worktrees").join(task.id.to_string());
+        swx_git::worktree::create(&repo, &worktree_dir, "task/test-diff")
+            .await
+            .unwrap();
+        std::fs::write(worktree_dir.join("app.ts"), "export const value = 2;\n").unwrap();
+        swx_git::ops::git(&worktree_dir, &["add", "app.ts"])
+            .await
+            .unwrap();
+        swx_git::ops::git(&worktree_dir, &["commit", "-m", "change"])
+            .await
+            .unwrap();
+
+        let state = Arc::new(AppState {
+            conductor_tx,
+            event_tx,
+            store,
+            start_time: Instant::now(),
+            gateway: Arc::new(gateway),
+            registered_agents: Arc::new(vec![AgentId::Backend]),
+            skill_registry: Arc::new(std::sync::RwLock::new(registry)),
+            stream_fanout: None,
+            task_project_roots: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            default_project_root: Some(repo.clone()),
+        });
+
+        let Json(diff) = get_task_diff(State(state), Path(task.id.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(diff.branch, None);
+        assert!(diff.diff.contains("app.ts"));
+        assert!(diff.files_changed >= 1);
+    }
+
+    #[tokio::test]
     async fn pause_task_sends_arbiter_pause_without_local_state_mutation() {
         let (state, mut conductor_rx) = test_app_state().await;
         let mut task = Task::new("pause".into(), "pause desc".into(), ProjectId::new());
@@ -2656,5 +2933,195 @@ mod tests {
         .unwrap_err();
         let response = err.into_response();
         assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn recovery_summary_counts_retry_signals_and_current_intervention_load() {
+        let (state, _conductor_rx) = test_app_state().await;
+
+        let mut retrying = Task::new("retrying".into(), "retrying desc".into(), ProjectId::new());
+        let _ = retrying.transition(TaskState::Assigned);
+        let _ = retrying.transition(TaskState::InProgress);
+        retrying.amend_count = 1;
+        insert_task(&state, &retrying).await;
+
+        let mut blocked = Task::new("blocked".into(), "blocked desc".into(), ProjectId::new());
+        let _ = blocked.transition(TaskState::Assigned);
+        let _ = blocked.transition(TaskState::Blocked {
+            reason: "waiting for dependencies".into(),
+        });
+        insert_task(&state, &blocked).await;
+
+        let mut paused = Task::new("paused".into(), "paused desc".into(), ProjectId::new());
+        let _ = paused.transition(TaskState::Assigned);
+        let _ = paused.transition(TaskState::Blocked {
+            reason: "paused by user".into(),
+        });
+        insert_task(&state, &paused).await;
+
+        let mut budget = Task::new("budget".into(), "budget desc".into(), ProjectId::new());
+        let _ = budget.transition(TaskState::Assigned);
+        let _ = budget.transition(TaskState::InProgress);
+        let _ = budget.transition(TaskState::BudgetExhausted {
+            reason: "out of tokens".into(),
+        });
+        budget.amend_count = 2;
+        insert_task(&state, &budget).await;
+
+        let mut held = Task::new("held".into(), "held desc".into(), ProjectId::new());
+        let _ = held.transition(TaskState::Assigned);
+        let _ = held.transition(TaskState::ArbiterHold {
+            reason: "needs human".into(),
+        });
+        insert_task(&state, &held).await;
+
+        let event_task = retrying.id;
+        for state_name in [
+            "retry_resumed",
+            "budget_exhausted",
+            "gate3_failed",
+            "gate6_failed",
+            "unblocked",
+            "replanning",
+            "auto_resumed",
+        ] {
+            let msg = Message::new(
+                AgentId::Conductor,
+                AgentId::Backend,
+                MessageKind::Status,
+                event_task,
+                MessagePayload::Status {
+                    state: state_name.into(),
+                    detail: None,
+                },
+            );
+            state.store.insert_event_message(&msg).await.unwrap();
+        }
+
+        let Json(summary) = recovery_summary(
+            State(state),
+            Query(RecoverySummaryQuery {
+                limit: Some(100),
+                task_id: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.retry_resumed_count, 1);
+        assert_eq!(summary.budget_exhausted_count, 1);
+        assert_eq!(summary.gate3_failed_count, 1);
+        assert_eq!(summary.gate6_failed_count, 1);
+        assert_eq!(summary.unblocked_count, 1);
+        assert_eq!(summary.replanning_count, 1);
+        assert_eq!(summary.auto_resumed_count, 1);
+        assert_eq!(summary.current_retrying_tasks, 2);
+        assert_eq!(summary.current_blocked_tasks, 2);
+        assert_eq!(summary.current_budget_exhausted_tasks, 1);
+        assert_eq!(summary.current_manual_intervention_tasks, 1);
+        assert_eq!(summary.verdict.tone, RecoveryVerdictTone::NeedsIntervention);
+        assert_eq!(summary.verdict.label, "Needs intervention");
+        assert!(summary.verdict.summary.contains("require human attention"));
+        assert!(summary
+            .verdict
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("human intervention")));
+    }
+
+    #[test]
+    fn derive_recovery_verdict_reports_healthy_when_no_intervention_pressure_exists() {
+        let summary = RecoverySummary {
+            generated_at: String::new(),
+            window_events: 5,
+            retry_resumed_count: 4,
+            budget_exhausted_count: 0,
+            gate3_failed_count: 1,
+            gate6_failed_count: 0,
+            unblocked_count: 2,
+            replanning_count: 0,
+            auto_resumed_count: 1,
+            current_retrying_tasks: 0,
+            current_manual_intervention_tasks: 0,
+            current_blocked_tasks: 0,
+            current_budget_exhausted_tasks: 0,
+            verdict: RecoveryVerdict {
+                tone: RecoveryVerdictTone::Healthy,
+                label: String::new(),
+                summary: String::new(),
+                reasons: vec![],
+            },
+        };
+
+        let verdict = derive_recovery_verdict(&summary);
+        assert_eq!(verdict.tone, RecoveryVerdictTone::Healthy);
+        assert_eq!(verdict.label, "Healthy under load");
+        assert!(verdict.summary.contains("retries resumed"));
+        assert!(verdict.reasons.is_empty());
+    }
+
+    #[tokio::test]
+    async fn recovery_summary_can_scope_to_single_task() {
+        let (state, _conductor_rx) = test_app_state().await;
+        let store = state.store.clone();
+
+        let project_id = swx_core::id::ProjectId::new();
+        let target_id = swx_core::id::TaskId::new();
+        let mut target = Task::new("target".into(), "retry target".into(), project_id);
+        target.id = target_id;
+        let _ = target.transition(TaskState::Assigned);
+        let _ = target.transition(TaskState::InProgress);
+        target.amend_count = 1;
+        store.insert_task(&target).await.unwrap();
+
+        let mut unrelated = Task::new(
+            "other".into(),
+            "noise".into(),
+            swx_core::id::ProjectId::new(),
+        );
+        let _ = unrelated.transition(TaskState::Assigned);
+        let _ = unrelated.transition(TaskState::InProgress);
+        let _ = unrelated.transition(TaskState::ArbiterHold {
+            reason: "manual".into(),
+        });
+        unrelated.amend_count = 3;
+        store.insert_task(&unrelated).await.unwrap();
+
+        for (task_id, state_name) in [
+            (target_id, "retry_resumed"),
+            (target_id, "gate3_failed"),
+            (unrelated.id, "gate6_failed"),
+        ] {
+            let msg = Message::new(
+                AgentId::Conductor,
+                AgentId::Backend,
+                MessageKind::Status,
+                task_id,
+                MessagePayload::Status {
+                    state: state_name.into(),
+                    detail: None,
+                },
+            );
+            state.store.insert_event_message(&msg).await.unwrap();
+        }
+
+        let Json(summary) = recovery_summary(
+            State(state),
+            Query(RecoverySummaryQuery {
+                limit: Some(100),
+                task_id: Some(target_id.to_string()),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.window_events, 2);
+        assert_eq!(summary.retry_resumed_count, 1);
+        assert_eq!(summary.gate3_failed_count, 1);
+        assert_eq!(summary.gate6_failed_count, 0);
+        assert_eq!(summary.current_retrying_tasks, 1);
+        assert_eq!(summary.current_manual_intervention_tasks, 0);
+        assert_eq!(summary.current_blocked_tasks, 0);
+        assert_eq!(summary.verdict.tone, RecoveryVerdictTone::Recovering);
     }
 }

@@ -30,9 +30,15 @@ export function useDiffViewerData(taskId?: string | null) {
   const [selectedTask, setSelectedTask] = useState<string | null>(taskId ?? null);
 
   useEffect(() => {
-    if (taskId) {
+    if (!taskId) return undefined;
+
+    const timeoutId = window.setTimeout(() => {
       setSelectedTask(taskId);
-    }
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
   }, [taskId]);
 
   const { data: tasks } = useTasks();

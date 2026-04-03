@@ -98,13 +98,16 @@ export function AgentViewLoadingShell() {
 }
 
 function ActivitySparkline({ events, accent }: { events: HistoryEvent[]; accent: string }) {
-  const now = Date.now();
+  const now = useMemo(() => {
+    if (events.length === 0) return 0;
+    return Math.max(...events.map((event) => new Date(event.timestamp).getTime()));
+  }, [events]);
   const bucketMs = 2 * 60 * 1000;
   const bucketCount = 15;
   const bins = new Array(bucketCount).fill(0);
 
   for (const event of events) {
-    const age = now - new Date(event.timestamp).getTime();
+    const age = now === 0 ? Number.POSITIVE_INFINITY : now - new Date(event.timestamp).getTime();
     const idx = bucketCount - 1 - Math.floor(age / bucketMs);
     if (idx >= 0 && idx < bucketCount) bins[idx]++;
   }

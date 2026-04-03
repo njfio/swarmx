@@ -7,6 +7,7 @@ use swx_memory::skills::SkillRegistry;
 use tracing::info;
 
 use crate::actor::Actor;
+use crate::agents::planning_skill::preload_required_planning_skill;
 use crate::streaming::StreamFanOut;
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
@@ -16,7 +17,9 @@ const SYSTEM_PROMPT: &str = "You are a task decomposition agent. Given a specifi
 
 Use read_file, list_files, and search_files to understand the codebase. There is no iteration limit — read as many files as you need. When you have finished researching and are ready to deliver your plan, call the submit_deliverable tool with the full task plan content. Do not produce the plan as a text response — always use submit_deliverable.
 
-IMPORTANT: The planning documents (spec, architecture, data design, API contracts) will be materialized as files in `.swx/docs/` in the worktree. Execution agents can read these files. You do NOT need to repeat the full spec in each sub-task — instead, reference the relevant sections.
+A required planning-quality skill may be preloaded into the task description. Treat any `## Preloaded Required Skill` section as mandatory workflow guidance. If file locations are unclear, activate `new-file-placement` before locking the `Files:` lines.
+
+IMPORTANT: The planning documents (spec, architecture, data design, API contracts) will be materialized as files in `.swx/runtime-docs/` in the worktree. Execution agents can read these files. You do NOT need to repeat the full spec in each sub-task — instead, reference the relevant sections.
 
 Each sub-task must have:
 1. DESCRIPTION — what to implement, referencing specific contracts from the architecture
@@ -35,7 +38,7 @@ CRITICAL RULES:
    - EVERY other sub-task depends on sub-task #1
 
 2. EVERY sub-task description MUST include these two lines:
-   'BEFORE WRITING CODE: Read .swx/docs/architecture.md for the full type contracts.'
+   'BEFORE WRITING CODE: Read .swx/runtime-docs/architecture.md for the full type contracts.'
    'IMPORT types from the shared types file — do NOT define your own versions of types that exist there.'
 
 3. For TypeScript projects, sub-task #1 example output:
@@ -63,6 +66,11 @@ CRITICAL RULES:
 5. Each sub-task should be independently testable
 6. The code MUST compile — sub-tasks must use the EXACT type names from ## Shared Types
 7. Reference specific architecture sections: 'Implement POST /api/users per ## API Contracts'
+8. For browser-facing work (frontend, HUD, menu, page, canvas, Phaser, form, dashboard, game flow), make the sub-task title describe the user-visible surface and expected browser-visible outcome so QA knows what interaction to perform. Example: 'Implement start menu flow so clicking Start enters the game canvas and the HUD becomes visible.'
+9. Prefer fewer, boundary-centered tasks over maximal parallel fanout. Group tightly coupled work by stable seam: shared contracts/types, runtime loop, UI surface, persistence boundary, integration/hardening.
+10. Broad plans must carry explicit scope. If the plan has many sub-tasks, most of them must name concrete `Files:` or `Contracts:` lines; do not emit many vague tasks with neither.
+11. Keep dependency depth shallow. Prefer broad prerequisite tasks over long chains deeper than 4 layers.
+12. Avoid duplicate ownership of core files across many sub-tasks. If overlap is unavoidable, keep it to adjacent integration tasks and explain it through the chosen contracts.
 
 Output as a numbered list using this exact format:
 
@@ -139,10 +147,17 @@ impl Actor for PlannerAgent {
         self.state = AgentState::Executing;
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
+        self.runner.set_sandbox_root(sandbox_root.clone());
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
         let (tools, skills_tracker) =
             build_planning_tools(sandbox, self.skill_registry.clone(), None);
         let task_id_str = task_id.to_string();
+        let description = preload_required_planning_skill(
+            &description,
+            self.skill_registry.as_ref(),
+            &skills_tracker,
+            "planning-decomposition-quality",
+        );
         let result = self
             .runner
             .run(

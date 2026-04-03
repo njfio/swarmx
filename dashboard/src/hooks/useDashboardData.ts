@@ -108,3 +108,24 @@ export function useTaskGraph(options: SharedQueryOptions = {}) {
     ...(staleTime !== undefined ? { staleTime } : {}),
   });
 }
+
+interface RecoverySummaryQueryOptions extends SharedQueryOptions {
+  limit?: number;
+}
+
+export function useRecoverySummary(options: RecoverySummaryQueryOptions = {}) {
+  const {
+    limit = 5000,
+    refetchInterval,
+    enabled = true,
+    staleTime,
+  } = options;
+
+  return useQuery({
+    queryKey: dashboardQueryKeys.recoverySummary(limit),
+    queryFn: () => api.getRecoverySummary(limit),
+    enabled,
+    ...(refetchInterval !== undefined ? { refetchInterval } : {}),
+    ...(staleTime !== undefined ? { staleTime } : {}),
+  });
+}

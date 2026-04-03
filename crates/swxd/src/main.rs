@@ -35,7 +35,7 @@ use swx_actors::mailbox;
 use swx_actors::recovery;
 use swx_actors::tools::query_peer::PendingQueries;
 use swx_core::agent::AgentId;
-use swx_core::config::{ConductorConfig, ProjectFile};
+use swx_core::config::{ConductorConfig, Config, ProjectFile};
 use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
@@ -62,6 +62,37 @@ use task_control::{
 /// Shared map of per-task project roots. Populated by create_task handlers,
 /// consumed by the Conductor when creating worktrees.
 type TaskProjectRoots = Arc<tokio::sync::Mutex<HashMap<TaskId, PathBuf>>>;
+
+fn configured_default_model() -> Option<String> {
+    let config_path = swx_core::config::dirs().join("config.toml");
+    std::fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|contents| toml::from_str::<Config>(&contents).ok())
+        .map(|cfg| cfg.llm.default_model)
+        .filter(|model| !model.trim().is_empty())
+}
+
+fn select_default_model(
+    env_override: Option<String>,
+    config_default: Option<String>,
+    has_openai_oauth: bool,
+    has_openrouter: bool,
+    has_anthropic: bool,
+) -> String {
+    let _ = has_anthropic;
+    env_override
+        .filter(|model| !model.trim().is_empty())
+        .or(config_default)
+        .unwrap_or_else(|| {
+            if has_openai_oauth {
+                "gpt-5.4-mini".into()
+            } else if has_openrouter {
+                "openai/gpt-5.4-mini".into()
+            } else {
+                "claude-opus-4-6".into()
+            }
+        })
+}
 
 struct SwxService {
     conductor_tx: mpsc::Sender<Message>,
@@ -1164,14 +1195,20 @@ async fn main() -> anyhow::Result<()> {
         };
 
     // Setup LLM gateway
-    // Default model depends on provider; can be overridden with SWX_MODEL env var
-    let default_model = std::env::var("SWX_MODEL").unwrap_or_else(|_| {
-        if std::env::var("OPENROUTER_API_KEY").is_ok() {
-            "openrouter/hunter-alpha".into()
-        } else {
-            "claude-opus-4-6".into()
-        }
-    });
+    // Default model selection priority:
+    // 1. SWX_MODEL env override
+    // 2. ~/.swx/config.toml llm.default_model
+    // 3. Provider-aware safe fallback
+    let openai_oauth = swx_llm::openai_oauth::OpenAiOAuthProvider::from_codex_auth();
+    let has_openrouter = std::env::var("OPENROUTER_API_KEY").is_ok();
+    let has_anthropic = std::env::var("ANTHROPIC_API_KEY").is_ok();
+    let default_model = select_default_model(
+        std::env::var("SWX_MODEL").ok(),
+        configured_default_model(),
+        openai_oauth.is_some(),
+        has_openrouter,
+        has_anthropic,
+    );
     // Session token budget: configurable via SWX_SESSION_BUDGET env var or ~/.swx/config.toml.
     // Default 200M allows multiple agents to work on complex multi-task sessions.
     // Per-task budgets (set below) provide fine-grained per-task limits.
@@ -1195,14 +1232,16 @@ async fn main() -> anyhow::Result<()> {
     info!(session_budget = ?session_budget, task_budget_default, "token budgets configured");
     let mut gateway = LlmGateway::new(default_model.clone(), session_budget);
 
-    if std::env::var("OPENROUTER_API_KEY").is_ok() {
+    info!(model = %default_model, "default model configured");
+
+    if has_openrouter {
         let openrouter = swx_llm::openrouter::OpenRouterProvider::from_env("OPENROUTER_API_KEY")?;
         gateway.add_provider("openrouter", Arc::new(openrouter));
-        info!(model = %default_model, "using OpenRouter provider");
-    } else if std::env::var("ANTHROPIC_API_KEY").is_ok() {
+        info!("OpenRouter provider loaded");
+    } else if has_anthropic {
         let claude = swx_llm::claude::ClaudeProvider::from_env("ANTHROPIC_API_KEY")?;
         gateway.add_provider("claude", Arc::new(claude));
-        info!(model = %default_model, "using Claude API provider");
+        info!("Claude API provider loaded");
     } else {
         let mock = MockProvider::new(vec![MockResponse::text(
             "I would implement this feature with proper error handling, tests, and documentation.",
@@ -1213,7 +1252,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Register OpenAI OAuth provider if ~/.codex/auth.json exists (ChatGPT subscription)
-    if let Some(oauth) = swx_llm::openai_oauth::OpenAiOAuthProvider::from_codex_auth() {
+    if let Some(oauth) = openai_oauth {
         info!("OpenAI OAuth provider loaded (ChatGPT subscription)");
         gateway.add_provider("openai_oauth", Arc::new(oauth));
     }
@@ -1238,24 +1277,6 @@ async fn main() -> anyhow::Result<()> {
                     info!(routing = ?llm.model_routing, "per-agent model routing configured");
                     gateway.set_model_routing(llm.model_routing).await;
                 }
-                // Also load persisted hot-reload routing from .swx/model_routing.toml
-                // (written by POST /api/config/models). This merges on top of project.toml
-                // routing so hot-reloaded values survive daemon restarts.
-                if let Ok(mr_contents) = std::fs::read_to_string(".swx/model_routing.toml") {
-                    #[derive(serde::Deserialize)]
-                    struct ModelRoutingFile {
-                        #[serde(default)]
-                        model_routing: std::collections::HashMap<String, String>,
-                    }
-                    if let Ok(mrf) = toml::from_str::<ModelRoutingFile>(&mr_contents) {
-                        if !mrf.model_routing.is_empty() {
-                            info!(routing = ?mrf.model_routing, "loading persisted model routing from model_routing.toml");
-                            for (agent, model) in mrf.model_routing {
-                                gateway.set_agent_model(&agent, model).await;
-                            }
-                        }
-                    }
-                }
                 if let (Some(cheap), Some(expensive)) =
                     (llm.model_tiers_cheap, llm.model_tiers_expensive)
                 {
@@ -1263,6 +1284,26 @@ async fn main() -> anyhow::Result<()> {
                     gateway
                         .set_model_tiers(swx_llm::gateway::ModelTiers { cheap, expensive })
                         .await;
+                }
+            }
+
+            // Also load persisted hot-reload routing from .swx/model_routing.toml
+            // (written by POST /api/config/models). This merges on top of project.toml
+            // routing so hot-reloaded values survive daemon restarts, even if there is
+            // no [llm] section in project.toml.
+            if let Ok(mr_contents) = std::fs::read_to_string(".swx/model_routing.toml") {
+                #[derive(serde::Deserialize)]
+                struct ModelRoutingFile {
+                    #[serde(default)]
+                    model_routing: std::collections::HashMap<String, String>,
+                }
+                if let Ok(mrf) = toml::from_str::<ModelRoutingFile>(&mr_contents) {
+                    if !mrf.model_routing.is_empty() {
+                        info!(routing = ?mrf.model_routing, "loading persisted model routing from model_routing.toml");
+                        for (agent, model) in mrf.model_routing {
+                            gateway.set_agent_model(&agent, model).await;
+                        }
+                    }
                 }
             }
         }
@@ -1869,4 +1910,293 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc as StdArc, Mutex as StdMutex};
+    use std::time::Duration;
+    use swx_core::agent::AgentState;
+    use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
+    use swx_core::message::Handoff;
+    use swx_store::StoreProxy;
+
+    #[test]
+    fn select_default_model_prefers_env_override() {
+        let model = select_default_model(
+            Some("gpt-5.4".into()),
+            Some("claude-opus-4-6".into()),
+            true,
+            true,
+            true,
+        );
+        assert_eq!(model, "gpt-5.4");
+    }
+
+    #[test]
+    fn select_default_model_prefers_config_before_provider_defaults() {
+        let model = select_default_model(None, Some("gpt-5.3-codex".into()), true, true, true);
+        assert_eq!(model, "gpt-5.3-codex");
+    }
+
+    #[test]
+    fn select_default_model_prefers_openai_oauth_when_available() {
+        let model = select_default_model(None, None, true, true, false);
+        assert_eq!(model, "gpt-5.4-mini");
+    }
+
+    #[test]
+    fn select_default_model_uses_safe_openrouter_fallback_without_oauth() {
+        let model = select_default_model(None, None, false, true, false);
+        assert_eq!(model, "openai/gpt-5.4-mini");
+    }
+
+    #[tokio::test]
+    async fn service_create_task_retries_gate3_failure_and_recovers_end_to_end() {
+        #[derive(Clone)]
+        struct RetryBackend {
+            seen_descriptions: StdArc<StdMutex<Vec<String>>>,
+            attempts: StdArc<StdMutex<u8>>,
+        }
+
+        #[tonic::async_trait]
+        impl swx_actors::actor::Actor for RetryBackend {
+            fn id(&self) -> AgentId {
+                AgentId::Backend
+            }
+
+            async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+                let MessagePayload::TaskAssign {
+                    description,
+                    worktree_path,
+                } = msg.payload
+                else {
+                    return Ok(vec![]);
+                };
+
+                self.seen_descriptions
+                    .lock()
+                    .unwrap()
+                    .push(description.clone());
+                let mut attempts = self.attempts.lock().unwrap();
+                let attempt = *attempts;
+                *attempts += 1;
+                drop(attempts);
+
+                let (summary, artifacts) = if attempt == 0 {
+                    ("missing semicolon".to_string(), vec![])
+                } else if description.contains("[Gate 3 BUILD VERIFICATION FAILED") {
+                    if let Some(worktree_path) = worktree_path {
+                        let file_path = worktree_path.join("src/service-recovered.ts");
+                        if let Some(parent) = file_path.parent() {
+                            std::fs::create_dir_all(parent).unwrap();
+                        }
+                        std::fs::write(
+                            &file_path,
+                            "export const serviceRecovered = true;
+",
+                        )
+                        .unwrap();
+                    }
+                    (
+                        "service retry recovered".to_string(),
+                        vec![Artifact {
+                            path: "src/service-recovered.ts".into(),
+                            action: ArtifactAction::Created,
+                            checksum: Sha256("service-retry-ok".into()),
+                            description: "service retry recovery".into(),
+                        }],
+                    )
+                } else {
+                    ("missing retry context".to_string(), vec![])
+                };
+
+                Ok(vec![Message::new(
+                    AgentId::Backend,
+                    AgentId::Conductor,
+                    MessageKind::Handoff,
+                    msg.task_ref,
+                    MessagePayload::Handoff(Handoff {
+                        summary,
+                        artifacts,
+                        limitations: vec![],
+                        next_focus: vec![],
+                        deviations: vec![],
+                        planning_manifest: None,
+                        verification_report: None,
+                        tokens_used: 0,
+                        tools_used: vec![],
+                        skills_invoked: vec![],
+                    }),
+                )])
+            }
+
+            fn state(&self) -> AgentState {
+                AgentState::Idle
+            }
+        }
+
+        let store = StoreProxy::new_in_memory().unwrap();
+        let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(64);
+        let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+        let mut gateway = LlmGateway::new("mock".into(), None);
+        gateway.add_provider(
+            "mock",
+            Arc::new(MockProvider::new(vec![MockResponse::text("backend")]).with_cycling(true)),
+        );
+        gateway.set_model_routing(HashMap::new()).await;
+        let gateway = Arc::new(gateway);
+
+        let skills_dir = tempfile::tempdir().unwrap();
+        let registry = swx_memory::skills::SkillRegistry::load(skills_dir.path(), None).unwrap();
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path().to_path_buf();
+        swx_git::ops::git(&repo, &["init", "-b", "main"])
+            .await
+            .unwrap();
+        swx_git::ops::git(&repo, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        swx_git::ops::git(&repo, &["config", "user.name", "Test User"])
+            .await
+            .unwrap();
+        std::fs::create_dir_all(repo.join(".swx")).unwrap();
+        std::fs::write(
+            repo.join(".swx/verification.toml"),
+            r#"[verification]
+commands = ["echo ok"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("README.md"),
+            "test repo
+",
+        )
+        .unwrap();
+        swx_git::ops::git(&repo, &["add", "."]).await.unwrap();
+        swx_git::ops::git(&repo, &["commit", "-m", "base"])
+            .await
+            .unwrap();
+
+        let task_project_roots: TaskProjectRoots =
+            Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx.clone(),
+            store.clone(),
+            gateway.clone(),
+            ConductorConfig::default(),
+        );
+        conductor.set_project_root(repo.clone());
+        conductor.set_shared_task_project_roots(task_project_roots.clone());
+
+        let seen_descriptions = StdArc::new(StdMutex::new(Vec::new()));
+        let attempts = StdArc::new(StdMutex::new(0));
+        conductor.register_agent(mailbox::spawn(
+            Box::new(RetryBackend {
+                seen_descriptions: seen_descriptions.clone(),
+                attempts: attempts.clone(),
+            }),
+            outbox_tx,
+        ));
+
+        let conductor_handle = tokio::spawn(async move {
+            conductor.run().await;
+        });
+
+        let forward_tx = conductor_tx.clone();
+        tokio::spawn(async move {
+            while let Some(msg) = outbox_rx.recv().await {
+                let _ = forward_tx.send(msg).await;
+            }
+        });
+
+        let service = SwxService {
+            conductor_tx: conductor_tx.clone(),
+            event_rx: event_tx,
+            store: store.clone(),
+            start_time: Instant::now(),
+            gateway,
+            registered_agents: Arc::new(vec![AgentId::Backend]),
+            skill_registry: Arc::new(registry),
+            task_project_roots: task_project_roots.clone(),
+            default_project_root: Some(repo.clone()),
+        };
+
+        let response = service
+            .create_task(tonic::Request::new(pb::CreateTaskRequest {
+                description: "Recover from an initial Gate 3 failure".into(),
+                title: Some("Service retry".into()),
+                project_id: String::new(),
+                project_path: repo.display().to_string(),
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+
+        let task_id = TaskId::from_string(&response.task_id).unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let mut reached_terminal = false;
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(task) = store.get_task(&task_id).await {
+                if matches!(
+                    task.state,
+                    TaskState::Closed | TaskState::Verified | TaskState::Merged
+                ) {
+                    reached_terminal = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(
+            reached_terminal,
+            "expected service-level task flow to recover after Gate 3 retry"
+        );
+
+        let descriptions = seen_descriptions.lock().unwrap().clone();
+        assert_eq!(
+            descriptions.len(),
+            2,
+            "expected initial dispatch plus retry dispatch from service flow"
+        );
+        assert!(descriptions
+            .iter()
+            .any(|d| d.contains("[Gate 3 BUILD VERIFICATION FAILED")));
+
+        let gate_results = store.get_gate_results_for_task(&task_id).await.unwrap();
+        assert!(gate_results
+            .iter()
+            .any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && !r.passed()));
+        assert!(gate_results
+            .iter()
+            .any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
+
+        let status_events = store
+            .get_recent_status_events(Some(&task_id.to_string()), 200)
+            .await
+            .unwrap();
+        let states: Vec<String> = status_events
+            .iter()
+            .filter_map(|event| {
+                event
+                    .data
+                    .get("state")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .collect();
+        assert!(states.iter().any(|state| state == "gate3_failed"));
+        assert!(states.iter().any(|state| state == "amending"));
+
+        drop(conductor_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
 }

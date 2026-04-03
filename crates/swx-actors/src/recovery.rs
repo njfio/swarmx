@@ -189,8 +189,8 @@ pub fn recover_tasks(store: &StoreProxy) -> (RecoveryReport, Vec<Message>) {
             "recovery: re-dispatching task"
         );
 
-        // Resolve worktree path: check for existing worktree on disk.
-        // For sub-tasks, try the parent's worktree first.
+        // Resolve worktree path: prefer the task's own worktree on disk.
+        // Fall back to the parent's worktree only for legacy shared-worktree runs.
         let worktree_path = {
             let project_root = task
                 .project_path
@@ -206,7 +206,7 @@ pub fn recover_tasks(store: &StoreProxy) -> (RecoveryReport, Vec<Message>) {
                         task = %task_id_str,
                         parent = %parent_id,
                         path = %parent_wt.display(),
-                        "recovery: sub-task reusing parent worktree"
+                        "recovery: sub-task falling back to legacy parent worktree"
                     );
                     Some(parent_wt)
                 } else {

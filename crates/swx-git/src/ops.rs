@@ -53,6 +53,15 @@ pub async fn current_branch(repo: &Path) -> GitResult<String> {
     git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await
 }
 
+/// Detect the default branch name for a repository.
+pub async fn default_branch(repo: &Path) -> GitResult<String> {
+    if git(repo, &["rev-parse", "--verify", "main"]).await.is_ok() {
+        Ok("main".to_string())
+    } else {
+        Ok("master".to_string())
+    }
+}
+
 /// Create and checkout a new branch.
 pub async fn create_branch(repo: &Path, branch: &str) -> GitResult<()> {
     git(repo, &["checkout", "-b", branch]).await?;
@@ -67,14 +76,10 @@ pub async fn diff_stat(repo: &Path) -> GitResult<String> {
 /// Get the unified diff of a branch against its merge-base with the default branch.
 /// Returns the full `git diff` output as a string.
 pub async fn diff_branch(repo: &Path, branch: &str) -> GitResult<String> {
-    // Determine the default branch (main or master)
-    let default_branch = match git(repo, &["rev-parse", "--verify", "main"]).await {
-        Ok(_) => "main",
-        Err(_) => "master",
-    };
+    let default_branch = default_branch(repo).await?;
 
     // Find merge-base between default branch and the task branch
-    let merge_base = git(repo, &["merge-base", default_branch, branch]).await?;
+    let merge_base = git(repo, &["merge-base", &default_branch, branch]).await?;
 
     // Get the full diff from merge-base to branch tip
     git(repo, &["diff", &merge_base, branch]).await
@@ -82,12 +87,9 @@ pub async fn diff_branch(repo: &Path, branch: &str) -> GitResult<String> {
 
 /// Get the diff stat of a branch against its merge-base.
 pub async fn diff_branch_stat(repo: &Path, branch: &str) -> GitResult<String> {
-    let default_branch = match git(repo, &["rev-parse", "--verify", "main"]).await {
-        Ok(_) => "main",
-        Err(_) => "master",
-    };
+    let default_branch = default_branch(repo).await?;
 
-    let merge_base = git(repo, &["merge-base", default_branch, branch]).await?;
+    let merge_base = git(repo, &["merge-base", &default_branch, branch]).await?;
     git(repo, &["diff", "--stat", &merge_base, branch]).await
 }
 

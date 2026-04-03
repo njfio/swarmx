@@ -6,7 +6,8 @@ use swx_core::agent::{AgentId, AgentPool};
 use swx_core::config::{ConductorConfig, EvolutionConfig, GitHubConfig};
 use swx_core::gate::GateId;
 use swx_core::id::TaskId;
-use swx_core::message::{Message, MessageKind, MessagePayload};
+use swx_core::message::{Message, MessageKind, MessagePayload, ReviewMode, Severity};
+use swx_core::skill::SkillInvocationResult;
 use swx_core::task::{Task, TaskState};
 use swx_llm::gateway::LlmGateway;
 use tokio::sync::{broadcast, mpsc, Mutex};
@@ -17,24 +18,60 @@ use crate::router::TaskRouter;
 
 use crate::actor::ActorHandle;
 use crate::artifact_materializer;
+use crate::assurance_pipeline::{
+    acceptance_criteria_for_review, build_review_request_payload, build_review_snapshot,
+    prepare_final_integration_qa, required_final_integration_transitions,
+    review_description_for_task, review_mode_for_task,
+};
+use crate::assurance_policy::{
+    assurance_agents_for_task, assurance_dispatch_plan, assurance_parse_error_reason,
+    bundle_assurance_round, gate5_decision, mark_assurance_approved, new_assurance_state,
+    remove_pending_assurance_agent, AssuranceRoundOutcome, AssuranceState, Gate5Decision,
+};
+use crate::delivery_policy::{
+    continuation_after_approval, failure_task_maintenance_plan, successful_task_maintenance_plan,
+    ApprovalContinuation,
+};
+use crate::dependency_policy::{
+    dependent_task_blocked_reason, evaluate_dependency_status, format_failed_dependencies,
+    DependencySnapshot, DependencyStatus,
+};
 use crate::gatekeeper::{GateKeeper, SharedStore};
-use crate::planning::{check_gate1, check_gate2, parse_sub_tasks};
+use crate::planning::PlanningContractManifest;
+use crate::planning_pipeline::{
+    build_planned_subtasks, decide_planner_dispatch, prepare_planner_subtasks,
+    validate_architecture_handoff, validate_spec_handoff, PlannerDispatchDecision,
+    PlannerPreparationOutcome, PlanningDependencyState, PlanningRetryCounter,
+    PlanningValidationOutcome,
+};
+use crate::post_merge_pipeline::{
+    prepare_gate6_retry_dispatch, prepare_successful_post_merge_effect,
+};
+use crate::post_merge_policy::{
+    outcome_for_failed_gate6, outcome_for_missing_worktree, outcome_for_passed_gate6,
+    successful_plan_for_close_without_verification, successful_plan_for_verified_close,
+    PostMergeOutcome, SuccessfulPostMergePlan,
+};
+use crate::retry_pipeline::{
+    build_contextual_retry_description, gate3_failure_metadata, prepare_debug_handoff_action,
+    prepare_gate3_failure_action, prepare_retry_replay_action, prepare_reviewer_amend_action,
+    DebugHandoffAction, Gate3FailureAction, RetryReplayAction, ReviewerAmendAction,
+};
+use crate::retry_policy::budget_resume_feedback;
+use crate::startup_resume_pipeline::{
+    build_startup_resume_dispatch_plan, prepare_startup_continuation,
+    prepare_startup_in_review_mode, StartupContinuation, StartupResumeDispatchPlan,
+};
 use crate::tools::query_peer::PendingQueries;
 
 /// Accumulated context for tasks in the planning phase.
 struct PlanningContext {
     original_description: String,
     worktree_path: Option<PathBuf>,
-    spec_output: Option<String>,
-    architecture_output: Option<String>,
     gate1_attempts: u32,
     gate2_attempts: u32,
-}
-
-/// Tracks which assurance agents have pending reviews for a task.
-struct AssuranceState {
-    pending: HashSet<AgentId>,
-    collected_feedback: Vec<(AgentId, swx_core::message::Feedback)>,
+    spec_manifest_attempts: u32,
+    architecture_manifest_attempts: u32,
 }
 
 /// Tracks an applied evolution for auto-rollback monitoring.
@@ -65,12 +102,6 @@ enum DispatchOutcome {
     Failed { task_id: TaskId, reason: String },
 }
 
-enum DependencyStatus {
-    Ready,
-    Waiting,
-    Failed(Vec<String>),
-}
-
 /// Number of consecutive Gate 3 failures before dispatching to `@debug` for
 /// root cause analysis instead of re-sending to the same agent.
 const GATE3_DEBUG_THRESHOLD: u8 = 2;
@@ -80,9 +111,119 @@ const GATE3_MAX_TOTAL_FAILURES: u8 = 6; // After 6 total failures (2 normal + 2 
 /// to ArbiterHold.
 const MAX_REPLANS: u8 = 2;
 const LEGACY_USER_PAUSE_REASON: &str = "paused by user";
+const SPEC_DOC_PATH: &str = ".swx/runtime-docs/spec.md";
+const ARCHITECTURE_DOC_PATH: &str = ".swx/runtime-docs/architecture.md";
+const EPHEMERAL_PLANNING_ARTIFACT_TYPES: &[&str] = &[
+    "spec",
+    "spec_manifest",
+    "architecture",
+    "architecture_manifest",
+    "plan",
+    "data_design",
+    "api_contract",
+];
 
 fn is_legacy_user_paused_blocked(state: &TaskState) -> bool {
     matches!(state, TaskState::Blocked { reason } if reason == LEGACY_USER_PAUSE_REASON)
+}
+
+fn planning_doc_reference_lines() -> &'static str {
+    "Read the planning documents from the worktree instead of expecting inline copies:\n- .swx/runtime-docs/spec.md\n- .swx/runtime-docs/spec.contracts.json\n- .swx/runtime-docs/architecture.md\n- .swx/runtime-docs/architecture.contracts.json"
+}
+
+fn spec_doc_reference_line() -> &'static str {
+    "Read the specification from the worktree instead of expecting an inline copy:\n- .swx/runtime-docs/spec.md"
+}
+
+fn format_task_output_scope(task: &Task) -> String {
+    if task.outputs.is_empty() {
+        "- (no task output files were recorded; rely on the implementation summary and recent edits)"
+            .into()
+    } else {
+        task.outputs
+            .iter()
+            .map(|artifact| format!("- {}", artifact.path.display()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn dedup_preserve_order(values: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut deduped = Vec::with_capacity(values.len());
+    for value in values {
+        if seen.insert(value.clone()) {
+            deduped.push(value.clone());
+        }
+    }
+    deduped
+}
+
+fn extend_unique(dest: &mut Vec<String>, values: &[String]) {
+    let mut seen: HashSet<String> = dest.iter().cloned().collect();
+    for value in values {
+        if seen.insert(value.clone()) {
+            dest.push(value.clone());
+        }
+    }
+}
+
+fn task_output_files(task: &Task) -> Vec<String> {
+    task.outputs
+        .iter()
+        .map(|artifact| artifact.path.display().to_string())
+        .collect()
+}
+
+fn merge_failure_requires_external_cleanup(detail: &str) -> bool {
+    detail.contains("would be overwritten by merge")
+        || detail.contains("Please commit your changes or stash them before you merge")
+        || detail.contains("Please move or remove them before you merge")
+}
+
+fn merge_task_outputs(
+    existing: &mut Vec<swx_core::artifact::Artifact>,
+    updates: &[swx_core::artifact::Artifact],
+) {
+    for artifact in updates {
+        if let Some(index) = existing
+            .iter()
+            .position(|current| current.path == artifact.path)
+        {
+            existing[index] = artifact.clone();
+        } else {
+            existing.push(artifact.clone());
+        }
+    }
+}
+
+fn format_skill_invocation_detail(
+    prefix: &str,
+    skill_id: &str,
+    result: &SkillInvocationResult,
+) -> String {
+    if !result.success {
+        format!("{prefix}: skill {skill_id} failed")
+    } else if result.scripts_run.is_empty() {
+        format!("{prefix}: skill {skill_id} loaded (advisory only; no scripts executed)")
+    } else {
+        format!(
+            "{prefix}: skill {skill_id} passed ({} script{})",
+            result.scripts_run.len(),
+            if result.scripts_run.len() == 1 {
+                ""
+            } else {
+                "s"
+            }
+        )
+    }
+}
+
+fn ephemeral_planning_doc_paths() -> Vec<PathBuf> {
+    EPHEMERAL_PLANNING_ARTIFACT_TYPES
+        .iter()
+        .filter_map(|artifact_type| artifact_materializer::artifact_relative_path(artifact_type))
+        .collect()
 }
 
 /// Heuristic to decide whether a task description warrants the full
@@ -325,6 +466,13 @@ impl Conductor {
         self.memory = Some(Arc::new(memory));
     }
 
+    fn task_worktree_path(&self, task: &Task) -> Option<PathBuf> {
+        self.worktree_paths
+            .get(&task.id)
+            .cloned()
+            .or_else(|| task.project_path.clone())
+    }
+
     /// Set the skill registry directly (independent of MemoryStore).
     pub fn set_skill_registry(&mut self, registry: Arc<swx_memory::skills::SkillRegistry>) {
         self.skill_registry_direct = Some(Arc::new(std::sync::RwLock::new(
@@ -363,6 +511,35 @@ impl Conductor {
             rw.read().ok().map(|reg| Arc::new(reg.clone()))
         } else {
             self.memory.as_ref().map(|m| Arc::new(m.skills().clone()))
+        }
+    }
+
+    fn apply_handoff_accounting(
+        &mut self,
+        task_id: TaskId,
+        task: &mut Task,
+        handoff: &swx_core::message::Handoff,
+    ) {
+        merge_task_outputs(&mut task.outputs, &handoff.artifacts);
+        task.tokens_used = task.tokens_used.saturating_add(handoff.tokens_used);
+
+        let unique_tools = dedup_preserve_order(&handoff.tools_used);
+        if !unique_tools.is_empty() {
+            extend_unique(
+                self.task_tools_used.entry(task_id).or_default(),
+                &unique_tools,
+            );
+        }
+
+        let unique_skills = dedup_preserve_order(&handoff.skills_invoked);
+        if !unique_skills.is_empty() {
+            extend_unique(
+                self.task_skills_invoked.entry(task_id).or_default(),
+                &unique_skills,
+            );
+            for skill_id in &unique_skills {
+                self.record_skill_invocation(skill_id, true);
+            }
         }
     }
 
@@ -576,189 +753,9 @@ impl Conductor {
     /// LLM classification call.
     pub async fn run(&mut self) {
         info!("conductor started");
-
-        // On startup, check for parent tasks with all sub-tasks terminal
-        // (handles cases where daemon restarted after sub-tasks completed)
-        {
-            let parent_ids: Vec<TaskId> = {
-                if let Ok(tasks) = self.store.list_tasks(None, None).await {
-                    tasks
-                        .iter()
-                        .filter(|t| {
-                            t.parent_id.is_none()
-                                && matches!(t.state, TaskState::Blocked { .. })
-                                && !is_legacy_user_paused_blocked(&t.state)
-                        })
-                        .map(|t| t.id)
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            };
-            for parent_id in parent_ids {
-                info!(parent = %parent_id, "startup: checking if blocked parent can complete");
-                self.try_complete_parent(parent_id).await;
-            }
-        }
-
-        // On startup, re-evaluate blocked sub-tasks waiting on dependencies.
-        // Otherwise a daemon restart can strand them indefinitely because the
-        // original prerequisite completion event is gone.
-        {
-            let blocked_dependency_task_ids: Vec<TaskId> = {
-                if let Ok(tasks) = self.store.list_tasks(None, None).await {
-                    tasks
-                        .iter()
-                        .filter(|t| {
-                            t.parent_id.is_some()
-                                && !t.depends_on.is_empty()
-                                && matches!(t.state, TaskState::Blocked { .. })
-                                && !is_legacy_user_paused_blocked(&t.state)
-                        })
-                        .map(|t| t.id)
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            };
-            for task_id in blocked_dependency_task_ids {
-                if let Some(task) = self.load_task(&task_id).await {
-                    if let Some(dep_id) = task.depends_on.first().copied() {
-                        info!(task = %task_id, dependency = %dep_id,
-                            "startup: re-evaluating blocked task dependencies");
-                        self.try_unblock_dependents(dep_id).await;
-                    }
-                }
-            }
-        }
-
-        // On startup, resume tasks that are already owned by conductor-side
-        // review/merge orchestration rather than execution agents.
-        {
-            let retrying_task_ids: Vec<TaskId> = {
-                if let Ok(tasks) = self.store.list_tasks(None, None).await {
-                    tasks
-                        .iter()
-                        .filter(|t| {
-                            matches!(t.state, TaskState::Amending { .. })
-                                || (matches!(t.state, TaskState::InProgress)
-                                    && (t.amend_count > 0 || t.gate6_failure_count > 0))
-                        })
-                        .map(|t| t.id)
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            };
-            for task_id in retrying_task_ids {
-                if let Some(mut task) = self.load_task(&task_id).await {
-                    info!(task = %task_id, "startup: resuming retrying task");
-                    self.resume_retrying_task(&mut task).await;
-                }
-            }
-        }
-
-        {
-            let in_review_task_ids: Vec<TaskId> = {
-                if let Ok(tasks) = self.store.list_tasks(None, None).await {
-                    tasks
-                        .iter()
-                        .filter(|t| matches!(t.state, TaskState::InReview))
-                        .map(|t| t.id)
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            };
-            for task_id in in_review_task_ids {
-                if let Some(mut task) = self.load_task(&task_id).await {
-                    let has_children = self
-                        .store
-                        .list_tasks(None, None)
-                        .await
-                        .ok()
-                        .map(|tasks| tasks.iter().any(|child| child.parent_id == Some(task_id)))
-                        .unwrap_or(false);
-                    let has_handoff_summary = self
-                        .cached_or_persisted_handoff_summary(task_id)
-                        .await
-                        .is_some();
-
-                    if has_children && !has_handoff_summary {
-                        info!(task = %task_id, "startup: resuming parent final QA review");
-                        self.dispatch_final_integration_qa(&mut task).await;
-                    } else {
-                        info!(task = %task_id, "startup: resuming assurance review");
-                        self.dispatch_assurance_review(&mut task).await;
-                    }
-                }
-            }
-        }
-
-        {
-            let approved_task_ids: Vec<TaskId> = {
-                if let Ok(tasks) = self.store.list_tasks(None, None).await {
-                    tasks
-                        .iter()
-                        .filter(|t| matches!(t.state, TaskState::Approved))
-                        .map(|t| t.id)
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            };
-            for task_id in approved_task_ids {
-                if let Some(mut task) = self.load_task(&task_id).await {
-                    info!(task = %task_id, "startup: resuming approved task merge flow");
-                    self.continue_after_approval(&mut task).await;
-                }
-            }
-        }
-
-        {
-            let merged_task_ids: Vec<TaskId> = {
-                if let Ok(tasks) = self.store.list_tasks(None, None).await {
-                    tasks
-                        .iter()
-                        .filter(|t| matches!(t.state, TaskState::Merged))
-                        .map(|t| t.id)
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            };
-            for task_id in merged_task_ids {
-                if let Some(task) = self.load_task(&task_id).await {
-                    info!(task = %task_id, "startup: resuming merged task post-merge actions");
-                    self.post_merge_actions(&task, None).await;
-                }
-            }
-        }
-
-        {
-            let verified_task_ids: Vec<TaskId> = {
-                if let Ok(tasks) = self.store.list_tasks(None, None).await {
-                    tasks
-                        .iter()
-                        .filter(|t| matches!(t.state, TaskState::Verified))
-                        .map(|t| t.id)
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            };
-            for task_id in verified_task_ids {
-                if let Some(mut task) = self.load_task(&task_id).await {
-                    info!(task = %task_id, "startup: finalizing verified task");
-                    if let Err(e) = task.transition(TaskState::Closed) {
-                        error!(task = %task_id, error = %e, "failed to close verified task on startup");
-                        continue;
-                    }
-                    self.update_task_in_store(&task).await;
-                    self.finalize_successful_task(&task).await;
-                }
-            }
-        }
+        let startup_tasks = self.store.list_tasks(None, None).await.unwrap_or_default();
+        let startup_plan = build_startup_resume_dispatch_plan(&startup_tasks);
+        self.replay_startup_dispatch_plan(&startup_plan).await;
 
         loop {
             tokio::select! {
@@ -954,6 +951,135 @@ impl Conductor {
         info!("conductor stopped");
     }
 
+    async fn replay_startup_dispatch_plan(&mut self, startup_plan: &StartupResumeDispatchPlan) {
+        self.replay_startup_blocked_parent_checks(&startup_plan.blocked_parent_ids)
+            .await;
+        self.replay_startup_dependency_rechecks(&startup_plan.blocked_dependency_rechecks)
+            .await;
+        self.replay_startup_retrying_tasks(&startup_plan.retrying_task_ids)
+            .await;
+        self.replay_startup_in_review_tasks(&startup_plan.in_review_task_ids)
+            .await;
+        self.replay_startup_approved_tasks(&startup_plan.approved_task_ids)
+            .await;
+        self.replay_startup_merged_tasks(&startup_plan.merged_task_ids)
+            .await;
+        self.replay_startup_verified_tasks(&startup_plan.verified_task_ids)
+            .await;
+    }
+
+    async fn replay_startup_blocked_parent_checks(&mut self, parent_ids: &[TaskId]) {
+        for parent_id in parent_ids {
+            info!(parent = %parent_id, "startup: checking if blocked parent can complete");
+            self.try_complete_parent(*parent_id).await;
+        }
+    }
+
+    async fn replay_startup_dependency_rechecks(
+        &mut self,
+        dependency_rechecks: &[crate::startup_resume_policy::BlockedDependencyRecheck],
+    ) {
+        for candidate in dependency_rechecks {
+            info!(
+                task = %candidate.task_id,
+                dependency = %candidate.dependency_id,
+                "startup: re-evaluating blocked task dependencies"
+            );
+            self.try_unblock_dependents(candidate.dependency_id).await;
+        }
+    }
+
+    async fn replay_startup_retrying_tasks(&mut self, task_ids: &[TaskId]) {
+        for task_id in task_ids {
+            if let Some(mut task) = self.load_task(task_id).await {
+                info!(task = %task_id, "startup: resuming retrying task");
+                self.resume_retrying_task(&mut task).await;
+            }
+        }
+    }
+
+    async fn replay_startup_in_review_tasks(&mut self, task_ids: &[TaskId]) {
+        for task_id in task_ids {
+            if let Some(mut task) = self.load_task(task_id).await {
+                let has_children = self
+                    .store
+                    .list_tasks(None, None)
+                    .await
+                    .ok()
+                    .map(|tasks| tasks.iter().any(|child| child.parent_id == Some(*task_id)))
+                    .unwrap_or(false);
+                let has_handoff_summary = self
+                    .cached_or_persisted_handoff_summary(*task_id)
+                    .await
+                    .is_some();
+
+                match prepare_startup_in_review_mode(&task, has_children, has_handoff_summary) {
+                    Some(crate::startup_resume_policy::InReviewResumeMode::FinalIntegrationQa) => {
+                        info!(task = %task_id, "startup: resuming parent final QA review");
+                        self.dispatch_final_integration_qa(&mut task).await;
+                    }
+                    Some(crate::startup_resume_policy::InReviewResumeMode::Assurance) => {
+                        info!(task = %task_id, "startup: resuming assurance review");
+                        self.dispatch_assurance_review(&mut task).await;
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    async fn replay_startup_approved_tasks(&mut self, task_ids: &[TaskId]) {
+        for task_id in task_ids {
+            if let Some(mut task) = self.load_task(task_id).await {
+                match prepare_startup_continuation(&task) {
+                    Ok(Some(StartupContinuation::Approved)) => {
+                        info!(task = %task_id, "startup: resuming approved task merge flow");
+                        self.continue_after_approval(&mut task).await;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        error!(task = %task_id, error = %error, "failed to prepare startup continuation");
+                    }
+                }
+            }
+        }
+    }
+
+    async fn replay_startup_merged_tasks(&mut self, task_ids: &[TaskId]) {
+        for task_id in task_ids {
+            if let Some(task) = self.load_task(task_id).await {
+                match prepare_startup_continuation(&task) {
+                    Ok(Some(StartupContinuation::Merged)) => {
+                        info!(task = %task_id, "startup: resuming merged task post-merge actions");
+                        self.post_merge_actions(&task, None).await;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        error!(task = %task_id, error = %error, "failed to prepare startup continuation");
+                    }
+                }
+            }
+        }
+    }
+
+    async fn replay_startup_verified_tasks(&mut self, task_ids: &[TaskId]) {
+        for task_id in task_ids {
+            if let Some(task) = self.load_task(task_id).await {
+                match prepare_startup_continuation(&task) {
+                    Ok(Some(StartupContinuation::Verified { closed_task })) => {
+                        info!(task = %task_id, "startup: finalizing verified task");
+                        self.update_task_in_store(&closed_task).await;
+                        self.finalize_successful_task(&closed_task).await;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        error!(task = %task_id, error = %error, "failed to prepare startup continuation");
+                    }
+                }
+            }
+        }
+    }
+
     /// Finalize a background dispatch result: cache state, load scaffold, route to agent.
     async fn finalize_dispatch(&mut self, outcome: DispatchOutcome) {
         match outcome {
@@ -1146,23 +1272,25 @@ impl Conductor {
             }
         }
 
-        // For sub-tasks, try to reuse the parent's worktree before creating a new one
+        // Legacy fallback for older sub-task runs that shared the parent's worktree.
         if worktree_path.is_none() {
             if let Some(task) = self.load_task(&task_id).await {
                 if let Some(parent_id) = task.parent_id {
-                    if let Some(parent_wt) = self.worktree_paths.get(&parent_id) {
-                        if parent_wt.exists() {
-                            info!(task = %task_id, parent = %parent_id, path = %parent_wt.display(), "sub-task reusing parent worktree");
-                            worktree_path = Some(parent_wt.clone());
-                            self.worktree_paths.insert(task_id, parent_wt.clone());
-                            // Copy parent's branch to sub-task so diff API works
-                            if let Some(parent_task) = self.load_task(&parent_id).await {
-                                if parent_task.branch.is_some() {
-                                    let mut sub = task;
-                                    sub.branch = parent_task.branch.clone();
-                                    self.update_task_in_store(&sub).await;
-                                }
-                            }
+                    let project_root = task
+                        .project_path
+                        .clone()
+                        .or_else(|| self.project_root.clone());
+                    if let Some(root) = project_root {
+                        let legacy_parent_wt = root.join(".worktrees").join(parent_id.to_string());
+                        if legacy_parent_wt.exists() {
+                            warn!(
+                                task = %task_id,
+                                parent = %parent_id,
+                                path = %legacy_parent_wt.display(),
+                                "falling back to legacy shared parent worktree"
+                            );
+                            worktree_path = Some(legacy_parent_wt.clone());
+                            self.worktree_paths.insert(task_id, legacy_parent_wt);
                         }
                     }
                 }
@@ -1249,6 +1377,42 @@ impl Conductor {
             }
         }
 
+        if let Some(ref wt) = worktree_path {
+            self.worktree_paths.insert(task_id, wt.clone());
+            if let Some(mut task) = self.load_task(&task_id).await {
+                let mut updated = false;
+                if task.branch.is_none() {
+                    match swx_git::ops::current_branch(wt).await {
+                        Ok(branch) if !branch.is_empty() && branch != "(detached)" => {
+                            task.branch = Some(branch);
+                            updated = true;
+                        }
+                        _ if task.parent_id.is_none() => {
+                            let branch_name = format!("task/{}", task_id);
+                            match swx_git::ops::git(wt, &["checkout", "-b", &branch_name]).await {
+                                Ok(_) => {
+                                    task.branch = Some(branch_name);
+                                    updated = true;
+                                }
+                                Err(error) => {
+                                    warn!(
+                                        task = %task_id,
+                                        path = %wt.display(),
+                                        error = %error,
+                                        "failed to create dedicated branch for explicit task worktree"
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if updated {
+                    self.update_task_in_store(&task).await;
+                }
+            }
+        }
+
         // Sub-tasks (those with a parent_id) skip the planning pipeline — they were
         // already decomposed by the planner and should go directly to execution agents.
         let is_sub_task = if let Some(task) = self.load_task(&task_id).await {
@@ -1300,10 +1464,10 @@ impl Conductor {
                 PlanningContext {
                     original_description: description.clone(),
                     worktree_path: worktree_path.clone(),
-                    spec_output: None,
-                    architecture_output: None,
                     gate1_attempts: 0,
                     gate2_attempts: 0,
+                    spec_manifest_attempts: 0,
+                    architecture_manifest_attempts: 0,
                 },
             );
             let spec_msg = Message::new(
@@ -1661,12 +1825,6 @@ impl Conductor {
         )
         .await;
 
-        // Planning pipeline: if handoff is from a planning agent, handle in planning flow
-        if msg.from.pool() == AgentPool::Planning {
-            self.handle_planning_handoff(msg).await;
-            return;
-        }
-
         // Load task from store
         let mut task = match self.load_task(&task_id).await {
             Some(t) => t,
@@ -1676,56 +1834,23 @@ impl Conductor {
             }
         };
 
-        // Copy artifacts, token usage, and tools_used from handoff into task
+        // Copy artifacts, token usage, tools, and skills into task bookkeeping.
         if let MessagePayload::Handoff(ref handoff) = msg.payload {
-            task.outputs = handoff.artifacts.clone();
-            task.tokens_used = task.tokens_used.saturating_add(handoff.tokens_used);
-            if !handoff.tools_used.is_empty() {
-                self.task_tools_used
-                    .entry(task_id)
-                    .or_default()
-                    .extend(handoff.tools_used.iter().cloned());
-            }
-            if !handoff.skills_invoked.is_empty() {
-                self.task_skills_invoked
-                    .entry(task_id)
-                    .or_default()
-                    .extend(handoff.skills_invoked.iter().cloned());
-                // Track agent-side skill activations in the shared registry
-                for skill_id in &handoff.skills_invoked {
-                    self.record_skill_invocation(skill_id, true);
-                }
-            }
+            self.apply_handoff_accounting(task_id, &mut task, handoff);
+        }
+        self.update_task_in_store(&task).await;
+
+        // Planning pipeline: if handoff is from a planning agent, handle in planning flow
+        if msg.from.pool() == AgentPool::Planning {
+            self.handle_planning_handoff(msg).await;
+            return;
         }
 
         // Auto-commit: if the agent produced artifacts, commit them in the worktree
         // so diffs are visible and the branch consolidation merge works correctly.
         if !task.outputs.is_empty() {
             if let Some(wt) = self.worktree_paths.get(&task_id) {
-                let agent_name = task
-                    .agent
-                    .as_ref()
-                    .map(|a| a.to_string())
-                    .unwrap_or_else(|| "agent".into());
-                let task_title = &task.description;
-                let short_title: String = task_title.chars().take(50).collect();
-                let commit_msg = format!("feat({}): {}", agent_name, short_title);
-                // git add -A && git commit
-                match swx_git::ops::git(wt, &["add", "-A"]).await {
-                    Ok(_) => {
-                        // There are staged changes when diff --cached --quiet exits non-zero.
-                        if swx_git::ops::git(wt, &["diff", "--cached", "--quiet"])
-                            .await
-                            .is_err()
-                        {
-                            let _ = swx_git::ops::git(wt, &["commit", "-m", &commit_msg]).await;
-                            info!(task = %task_id, "auto-committed agent work in worktree");
-                        }
-                    }
-                    Err(e) => {
-                        warn!(task = %task_id, error = %e, "failed to git add in worktree");
-                    }
-                }
+                self.auto_commit_task_outputs(task_id, &task, wt).await;
             }
         }
 
@@ -1764,161 +1889,21 @@ impl Conductor {
                 } else {
                     String::new()
                 };
-
-                if diagnosis.contains("UNFIXABLE") || diagnosis.contains("STRUCTURAL") {
-                    let reason = format!(
-                        "@debug diagnosed gate 3 failure as unrecoverable: {}",
-                        truncate_output(&diagnosis, 300)
-                    );
-                    warn!(task = %task_id, %reason);
-                    self.update_task_in_store(&task).await;
-                    self.escalate_to_arbiter_hold(task_id, &reason).await;
-                    return;
-                }
-
-                // Mid-execution replanning: if the debug agent says the plan
-                // itself is wrong, re-dispatch the *parent* task back through
-                // the planner with context about what failed.
-                if diagnosis.contains("PLAN_WRONG") || diagnosis.contains("REPLAN") {
-                    if let Some(parent_id) = task.parent_id {
-                        if let Some(mut parent) = self.load_task(&parent_id).await {
-                            if parent.replan_count >= MAX_REPLANS {
-                                let reason = format!(
-                                    "replan limit ({}) reached for parent task after sub-task {} failure",
-                                    MAX_REPLANS, task_id
-                                );
-                                warn!(task = %parent_id, %reason);
-                                self.update_task_in_store(&parent).await;
-                                self.escalate_to_arbiter_hold(parent_id, &reason).await;
-                                return;
-                            }
-                            parent.replan_count += 1;
-                            self.update_task_in_store(&parent).await;
-                            info!(
-                                task = %parent_id,
-                                sub_task = %task_id,
-                                replan_count = parent.replan_count,
-                                "triggering replan: @debug diagnosed plan as wrong"
-                            );
-
-                            // Gather completed sibling sub-task titles for context
-                            let completed_siblings: Vec<String> = {
-                                if let Ok(all_tasks) = self.store.list_tasks(None, None).await {
-                                    all_tasks
-                                        .iter()
-                                        .filter(|t| {
-                                            t.parent_id == Some(parent_id)
-                                                && matches!(
-                                                    t.state,
-                                                    TaskState::Closed | TaskState::Verified
-                                                )
-                                        })
-                                        .map(|t| format!("{}: {}", t.id, t.title))
-                                        .collect()
-                                } else {
-                                    Vec::new()
-                                }
-                            };
-                            let completed_list = if completed_siblings.is_empty() {
-                                "none".to_string()
-                            } else {
-                                completed_siblings.join(", ")
-                            };
-
-                            let replan_desc = format!(
-                                "REPLAN: Sub-task {} failed with: {}\n\
-                                 Completed sub-tasks: {}\n\
-                                 Revise the remaining plan.\n\n\
-                                 Original description:\n{}",
-                                task_id,
-                                truncate_output(&diagnosis, 500),
-                                completed_list,
-                                parent.description,
-                            );
-
-                            self.emit_state_change(
-                                parent_id,
-                                Some(AgentId::Planner),
-                                "replanning",
-                                Some(format!(
-                                    "sub-task {} failed, replanning (attempt {})",
-                                    task_id, parent.replan_count
-                                )),
-                            )
-                            .await;
-
-                            // Reset token budget for the replanning pass
-                            self.gateway
-                                .set_task_budget(&parent_id.to_string(), self.task_budget_default)
-                                .await;
-
-                            let replan_msg = Message::new(
-                                AgentId::Conductor,
-                                AgentId::Planner,
-                                MessageKind::TaskAssign,
-                                parent_id,
-                                MessagePayload::TaskAssign {
-                                    description: replan_desc,
-                                    worktree_path: self.worktree_paths.get(&parent_id).cloned(),
-                                },
-                            );
-                            self.route_to_agent_nonblocking(&replan_msg);
-                            return;
-                        }
-                    }
-                    // No parent — fall through to normal re-dispatch
-                    info!(task = %task_id, "REPLAN diagnosis but no parent task, falling through to normal re-dispatch");
-                }
-
-                // Diagnosis is actionable — append it and re-dispatch to original agent
-                info!(
-                    task = %task_id,
-                    original_agent = %original_agent,
-                    "re-dispatching to original agent with @debug diagnosis"
-                );
-                self.emit_state_change(
-                    task_id,
-                    Some(original_agent.clone()),
-                    "debug_diagnosis",
-                    Some(truncate_output(&diagnosis, 200)),
-                )
-                .await;
-
-                // Reset token budget for the retry
-                self.gateway
-                    .set_task_budget(&task.id.to_string(), self.task_budget_default)
+                self.handle_debug_handoff(task_id, &task, original_agent, &diagnosis)
                     .await;
-
-                let enriched_desc = format!(
-                    "{}\n\n[DEBUG AGENT DIAGNOSIS]\n\
-                    The @debug agent analyzed your repeated Gate 3 failures and identified the root cause:\n\n\
-                    {}\n\n\
-                    Apply the above diagnosis to fix the remaining build/typecheck errors.",
-                    task.description, diagnosis
-                );
-                let assign_msg = Message::new(
-                    AgentId::Conductor,
-                    original_agent,
-                    MessageKind::TaskAssign,
-                    task.id,
-                    MessagePayload::TaskAssign {
-                        description: enriched_desc,
-                        worktree_path: self.worktree_paths.get(&task_id).cloned(),
-                    },
-                );
-                self.route_to_agent_nonblocking(&assign_msg);
                 return;
             }
         }
 
         // Gate 3: Implementation Complete
-        let worktree = self.worktree_paths.get(&task_id).cloned();
+        let worktree = self.task_worktree_path(&task);
         let worktree_path = worktree.unwrap_or_else(|| PathBuf::from("."));
 
         let gate3_result = self.gatekeeper.check_gate3(&task, &worktree_path).await;
 
         if !gate3_result.passed() {
             let gate3_output = gate3_result.output.clone();
+            let gate3_failure = gate3_failure_metadata(&gate3_output);
 
             // Increment consecutive gate 3 failure counter
             task.gate3_failure_count = task.gate3_failure_count.saturating_add(1);
@@ -1932,284 +1917,109 @@ impl Conductor {
             self.emit_state_change(
                 task.id,
                 task.agent.clone(),
-                "gate3_failed",
-                Some(truncate_output(&gate3_output, 200)),
+                gate3_failure.state_event,
+                Some(gate3_failure.state_detail.clone()),
             )
             .await;
 
-            // Reflection: failed attempt (Gate 3 failed)
-            self.send_reflection_request(&task, "fail:gate3_failed:gate3", true)
+            self.send_reflection_request(&task, gate3_failure.reflection_outcome, true)
+                .await;
+            self.invoke_triggered_skills_for_task(
+                &task,
+                &worktree_path,
+                &gate3_failure.trigger_actions,
+                gate3_failure.skill_detail_prefix,
+            )
+            .await;
+
+            self.apply_failure_maintenance_plan(&task, "gate3 failure")
                 .await;
 
-            // Invoke test-failure-analysis skill on verification failure.
-            // Only fires when under the max failure limit (GATE3_MAX_TOTAL_FAILURES
-            // hard-stops the loop above, preventing runaway invocations).
-            {
-                let file_paths: Vec<String> = task
-                    .outputs
-                    .iter()
-                    .map(|a| a.path.to_string_lossy().to_string())
-                    .collect();
-                let trigger_result = self
-                    .gatekeeper
-                    .check_triggers_with_actions(&file_paths, &["verification_failed"]);
-                if !trigger_result.skills_to_invoke.is_empty() {
-                    if let Some(registry) = self.skill_registry() {
-                        for skill_id in &trigger_result.skills_to_invoke {
-                            let result = self
-                                .gatekeeper
-                                .invoke_skill(skill_id, &registry, &worktree_path)
-                                .await;
-                            info!(
-                                task = %task.id, skill = %skill_id, success = result.success,
-                                "gate 3 failure: skill invocation complete"
-                            );
-                            self.task_skills_invoked
-                                .entry(task.id)
-                                .or_default()
-                                .push(skill_id.clone());
-                            self.record_skill_invocation(skill_id, result.success);
-                            self.emit_state_change(
-                                task.id,
-                                task.agent.clone(),
-                                "skill_invoked",
-                                Some(format!(
-                                    "verification_failed: skill {} {}",
-                                    skill_id,
-                                    if result.success { "passed" } else { "failed" }
-                                )),
-                            )
-                            .await;
-                        }
-                    }
-                }
-            } // end first-failure-only skill invocation
-
-            // Count gate 3 failures toward evolution/consolidation triggers
-            // (before budget-exhaustion bail so budget failures also count)
-            self.tasks_since_evolution += 1;
-            tracing::debug!(
-                counter = self.tasks_since_evolution,
-                threshold = self.evolution_config.evolution_interval,
-                "skill evolution (gate3 failure): {}/{} tasks since last run",
-                self.tasks_since_evolution,
-                self.evolution_config.evolution_interval
-            );
-            if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
-                self.tasks_since_evolution = 0;
-                self.send_skill_evolve_request(&task).await;
-            }
-            self.tasks_since_scaffold_evolution += 1;
-            tracing::debug!(
-                counter = self.tasks_since_scaffold_evolution,
-                threshold = self.evolution_config.scaffold_evolution_interval,
-                "scaffold evolution (gate3 failure): {}/{} tasks since last run",
-                self.tasks_since_scaffold_evolution,
-                self.evolution_config.scaffold_evolution_interval
-            );
-            if self.tasks_since_scaffold_evolution
-                >= self.evolution_config.scaffold_evolution_interval
-            {
-                self.tasks_since_scaffold_evolution = 0;
-                self.send_scaffold_evolve_request(&task).await;
-            }
-            self.tasks_since_consolidation += 1;
-            tracing::debug!(
-                counter = self.tasks_since_consolidation,
-                threshold = self.evolution_config.consolidation_interval,
-                "memory consolidation (gate3 failure): {}/{} tasks since last run",
-                self.tasks_since_consolidation,
-                self.evolution_config.consolidation_interval
-            );
-            if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
-                self.tasks_since_consolidation = 0;
-                self.send_consolidate_request(&task).await;
-            }
-
-            // Library curation trigger
-            self.tasks_since_library_curation += 1;
-            if let Some(ref library_config) = self.library_config {
-                if library_config.enabled
-                    && self.tasks_since_library_curation >= library_config.promotion_interval
-                {
-                    self.tasks_since_library_curation = 0;
-                    self.send_library_curate_request(&task);
-                }
-            }
-
-            // Early bail on budget exhaustion — retrying with the same budget is pointless.
-            // Read summary from msg.payload (not handoff_summaries, which is only
-            // populated after gate 3 passes at line 1012).
             let budget_exhausted = if let MessagePayload::Handoff(ref h) = msg.payload {
                 h.summary.contains("budget exhausted")
             } else {
                 false
             };
-            if budget_exhausted {
-                let reason = format!("token budget exhausted, checkpoint saved: {}", gate3_output);
-                warn!(task = %task.id, %reason);
-                if let Err(e) = task.transition(TaskState::BudgetExhausted {
-                    reason: reason.clone(),
-                }) {
-                    error!(task = %task.id, error = %e, "failed to transition task to BudgetExhausted");
-                    // Fall back to ArbiterHold if transition fails (e.g. unexpected source state)
+            match prepare_gate3_failure_action(
+                &task,
+                &gate3_output,
+                budget_exhausted,
+                self.config.max_amend_attempts,
+                GATE3_MAX_TOTAL_FAILURES,
+                GATE3_DEBUG_THRESHOLD,
+                &worktree_path.display().to_string(),
+            ) {
+                Gate3FailureAction::BudgetExhausted(plan) => {
+                    warn!(task = %task.id, reason = %plan.reason);
+                    if let Err(e) = task.transition(TaskState::BudgetExhausted {
+                        reason: plan.reason.clone(),
+                    }) {
+                        error!(task = %task.id, error = %e, "failed to transition task to BudgetExhausted");
+                        self.update_task_in_store(&task).await;
+                        self.escalate_to_arbiter_hold(task.id, &plan.reason).await;
+                        return;
+                    }
+                    self.update_task_in_store(&task).await;
+                    self.emit_state_change(
+                        task.id,
+                        task.agent.clone(),
+                        plan.state_event,
+                        Some(plan.reason),
+                    )
+                    .await;
+                }
+                Gate3FailureAction::Escalate { reason } => {
+                    warn!(task = %task.id, %reason);
                     self.update_task_in_store(&task).await;
                     self.escalate_to_arbiter_hold(task.id, &reason).await;
-                    return;
                 }
-                self.update_task_in_store(&task).await;
-                self.emit_state_change(
-                    task.id,
-                    task.agent.clone(),
-                    "budget_exhausted",
-                    Some(reason),
-                )
-                .await;
-                return;
-            }
-
-            // Hard stop: after too many total Gate 3 failures, give up entirely.
-            // Prevents infinite loop between @backend and @debug.
-            if task.gate3_failure_count >= GATE3_MAX_TOTAL_FAILURES {
-                warn!(task = %task.id, failures = task.gate3_failure_count, "gate 3 max failures reached, escalating to arbiter hold");
-                self.update_task_in_store(&task).await;
-                self.escalate_to_arbiter_hold(
-                    task.id,
-                    &format!(
-                        "Gate 3 failed {} times (max {}). Last error: {}",
-                        task.gate3_failure_count, GATE3_MAX_TOTAL_FAILURES, gate3_output
-                    ),
-                )
-                .await;
-                return;
-            }
-
-            // Gate 3 Circuit Breaker: after N consecutive failures, dispatch to
-            // @debug for root cause analysis instead of blindly retrying with the
-            // same agent.
-            if task.gate3_failure_count >= GATE3_DEBUG_THRESHOLD {
-                if let Some(ref agent) = task.agent {
+                Gate3FailureAction::Debug(plan) => {
                     info!(
                         task = %task.id,
                         failures = task.gate3_failure_count,
-                        original_agent = %agent,
+                        original_agent = %plan.original_agent,
                         "gate 3 circuit breaker triggered, dispatching to @debug"
                     );
                     self.emit_state_change(
                         task.id,
                         task.agent.clone(),
-                        "gate3_debug_escalation",
-                        Some(format!(
-                            "circuit breaker: {} consecutive gate 3 failures, escalating to @debug",
-                            task.gate3_failure_count
-                        )),
+                        plan.state_event,
+                        Some(plan.state_detail),
                     )
                     .await;
-
-                    // Save the original agent so we can re-dispatch after diagnosis
-                    self.gate3_debug_pending.insert(task.id, agent.clone());
+                    self.gate3_debug_pending
+                        .insert(task.id, plan.original_agent);
                     self.update_task_in_store(&task).await;
-
-                    // Reset token budget for the debug agent
                     self.gateway
                         .set_task_budget(&task.id.to_string(), self.task_budget_default)
                         .await;
-
-                    let debug_desc = format!(
-                        "[GATE 3 CIRCUIT BREAKER — DEBUG DIAGNOSIS REQUESTED]\n\
-                        Task: {}\n\
-                        Original agent: @{}\n\
-                        Consecutive Gate 3 failures: {}\n\
-                        Worktree: {}\n\n\
-                        The following build/typecheck errors have persisted across {} attempts.\n\
-                        Diagnose the root cause. If the issue is a fundamental architecture or \
-                        design problem that cannot be fixed by the execution agent, include the \
-                        word UNFIXABLE or STRUCTURAL in your summary.\n\
-                        Otherwise, provide a clear diagnosis with the specific fix instructions.\n\n\
-                        Build output:\n{}",
-                        task.description,
-                        agent,
-                        task.gate3_failure_count,
-                        worktree_path.display(),
-                        task.gate3_failure_count,
-                        gate3_output
-                    );
                     let debug_msg = Message::new(
                         AgentId::Conductor,
                         AgentId::Debug,
                         MessageKind::TaskAssign,
                         task.id,
                         MessagePayload::TaskAssign {
-                            description: debug_desc,
+                            description: plan.description,
                             worktree_path: self.worktree_paths.get(&task.id).cloned(),
                         },
                     );
                     self.route_to_agent_nonblocking(&debug_msg);
-                    return;
+                }
+                Gate3FailureAction::Amend {
+                    new_attempt,
+                    state_detail,
+                    active_feedback,
+                } => {
+                    self.apply_retry_amend_cycle(
+                        &mut task,
+                        new_attempt,
+                        state_detail,
+                        active_feedback,
+                        "gate 3 amend",
+                    )
+                    .await;
                 }
             }
-
-            // Check amend attempt budget (persistent counter on Task struct)
-            let current_attempt = task.amend_count;
-            let max = self.config.max_amend_attempts;
-
-            if current_attempt >= max {
-                let reason = format!(
-                    "gate 3 failed after {} amendment attempts: {}",
-                    max, gate3_output
-                );
-                warn!(task = %task.id, %reason);
-                self.update_task_in_store(&task).await;
-                self.escalate_to_arbiter_hold(task.id, &reason).await;
-                return;
-            }
-
-            task.amend_count += 1;
-            let new_attempt = task.amend_count;
-
-            // InProgress -> Amending -> InProgress
-            if let Err(e) = task.transition(TaskState::Amending {
-                attempt: new_attempt,
-            }) {
-                error!(task = %task.id, error = %e, "failed to transition to Amending on gate 3 failure");
-                self.update_task_in_store(&task).await;
-                return;
-            }
-            self.update_task_in_store(&task).await;
-
-            if let Err(e) = task.transition(TaskState::InProgress) {
-                error!(task = %task.id, error = %e, "failed to transition back to InProgress after gate 3 amend");
-                self.update_task_in_store(&task).await;
-                return;
-            }
-            self.update_task_in_store(&task).await;
-            self.emit_state_change(
-                task.id,
-                task.agent.clone(),
-                "amending",
-                Some(format!(
-                    "gate3 attempt {}/{}: {}",
-                    new_attempt, max, gate3_output
-                )),
-            )
-            .await;
-
-            // Reset token budget for this amend attempt
-            self.gateway
-                .set_task_budget(&task.id.to_string(), self.task_budget_default)
-                .await;
-
-            // Re-dispatch to agent with feedback about what went wrong
-            let active_feedback = format!(
-                "[Gate 3 BUILD VERIFICATION FAILED — attempt {}/{}]\n\
-                The build/typecheck command failed with the errors below. You MUST fix these errors using edit_file.\n\
-                Read the error messages carefully — each one tells you the file, line number, and what's wrong.\n\
-                Common fixes: add null checks (x!), add missing properties, fix type mismatches.\n\n\
-                {}",
-                new_attempt, max, gate3_output
-            );
-            self.dispatch_contextual_retry_assignment(&task, &active_feedback, "gate 3 amend")
-                .await;
             return;
         }
 
@@ -2226,81 +2036,16 @@ impl Conductor {
         // Clean up any stale debug-pending entry (shouldn't exist here, but be safe)
         self.gate3_debug_pending.remove(&task.id);
 
-        // Gate 3 passed — invoke mandatory skill triggers before advancing
-        {
-            let file_paths: Vec<String> = task
-                .outputs
-                .iter()
-                .map(|a| a.path.to_string_lossy().to_string())
-                .collect();
-            let actions: Vec<&str> = task
-                .outputs
-                .iter()
-                .map(|a| match a.action {
-                    swx_core::artifact::ArtifactAction::Created => "created",
-                    _ => "modified",
-                })
-                .collect();
-            let trigger_result = self
-                .gatekeeper
-                .check_triggers_with_actions(&file_paths, &actions);
-
-            if !trigger_result.skills_to_invoke.is_empty() {
-                info!(
-                    task = %task.id,
-                    triggers = ?trigger_result.triggers,
-                    skills = ?trigger_result.skills_to_invoke,
-                    "gate 3 passed, invoking {} mandatory skill triggers",
-                    trigger_result.skills_to_invoke.len()
-                );
-
-                if let Some(registry) = self.skill_registry() {
-                    for skill_id in &trigger_result.skills_to_invoke {
-                        let result = self
-                            .gatekeeper
-                            .invoke_skill(skill_id, &registry, &worktree_path)
-                            .await;
-                        info!(
-                            task = %task.id,
-                            skill = %skill_id,
-                            success = result.success,
-                            scripts = result.scripts_run.len(),
-                            "skill invocation complete"
-                        );
-
-                        // Track invoked skills for reflection metadata
-                        self.task_skills_invoked
-                            .entry(task.id)
-                            .or_default()
-                            .push(skill_id.clone());
-                        // Update invocation count on the registry
-                        self.record_skill_invocation(skill_id, result.success);
-
-                        // Emit skill invocation event
-                        let output_summary = if result.success {
-                            format!("skill {} passed", skill_id)
-                        } else {
-                            let failed_scripts: Vec<&str> = result
-                                .scripts_run
-                                .iter()
-                                .filter(|s| s.exit_code != 0)
-                                .map(|s| s.path.as_str())
-                                .collect();
-                            format!("skill {} failed: scripts {:?}", skill_id, failed_scripts)
-                        };
-                        self.emit_state_change(
-                            task.id,
-                            task.agent.clone(),
-                            "skill_invoked",
-                            Some(output_summary),
-                        )
-                        .await;
-                    }
-                } else {
-                    warn!(task = %task.id, "skill triggers detected but no skill registry configured");
-                }
-            }
-        }
+        let actions: Vec<&str> = task
+            .outputs
+            .iter()
+            .map(|a| match a.action {
+                swx_core::artifact::ArtifactAction::Created => "created",
+                _ => "modified",
+            })
+            .collect();
+        self.invoke_triggered_skills_for_task(&task, &worktree_path, &actions, "gate3")
+            .await;
 
         // Advance to InReview
         info!(task = %task.id, "gate 3 passed, advancing to InReview");
@@ -2355,12 +2100,8 @@ impl Conductor {
     }
 
     async fn dispatch_assurance_review(&mut self, task: &mut Task) {
-        let assurance_agents: HashSet<AgentId> = self
-            .agents
-            .keys()
-            .filter(|id| id.pool() == AgentPool::Assurance)
-            .cloned()
-            .collect();
+        let registered_agents: HashSet<AgentId> = self.agents.keys().cloned().collect();
+        let assurance_agents = assurance_agents_for_task(&registered_agents, task);
 
         if assurance_agents.is_empty() {
             info!(task = %task.id, "no assurance agents registered, skipping review");
@@ -2374,51 +2115,56 @@ impl Conductor {
             "dispatching to assurance agents"
         );
 
-        // Scale the task budget to account for parallel assurance agents sharing it.
-        let assurance_budget = self.task_budget_default * assurance_agents.len() as u64;
+        let dispatch_plan = assurance_dispatch_plan(&assurance_agents, self.task_budget_default);
         self.gateway
-            .set_task_budget(&task.id.to_string(), assurance_budget)
+            .set_task_budget(&task.id.to_string(), dispatch_plan.budget)
             .await;
-        self.assurance_state.insert(
-            task.id,
-            AssuranceState {
-                pending: assurance_agents.clone(),
-                collected_feedback: Vec::new(),
-            },
-        );
+        self.assurance_state
+            .insert(task.id, new_assurance_state(dispatch_plan.pending));
 
-        let acceptance_criteria = {
-            let source_id = task.parent_id.unwrap_or(task.id);
+        let root_task_acceptance_criteria = if task.parent_id.is_none() {
             self.store
-                .get_artifact(&source_id.to_string(), "spec")
+                .get_artifact(&task.id.to_string(), "spec")
                 .await
                 .ok()
                 .flatten()
                 .and_then(|a| artifact_materializer::extract_acceptance_criteria(&a.content))
+        } else {
+            None
         };
+        let acceptance_criteria =
+            acceptance_criteria_for_review(task, root_task_acceptance_criteria);
 
         // Resolve worktree path with disk fallback (handles post-recovery cache miss).
-        let mut review_worktree = self.worktree_paths.get(&task.id).cloned();
+        let mut review_worktree = self.task_worktree_path(task);
         if review_worktree.is_none() {
             if let Some(parent_id) = task.parent_id {
-                review_worktree = self.worktree_paths.get(&parent_id).cloned();
-                if review_worktree.is_none() {
-                    let project_root = task
-                        .project_path
-                        .as_deref()
-                        .or(self.project_root.as_deref());
-                    if let Some(root) = project_root {
-                        let wt = root.join(".worktrees").join(parent_id.to_string());
-                        if wt.exists() {
-                            info!(
+                let project_root = task
+                    .project_path
+                    .as_deref()
+                    .or(self.project_root.as_deref());
+                if let Some(root) = project_root {
+                    let task_wt = root.join(".worktrees").join(task.id.to_string());
+                    if task_wt.exists() {
+                        info!(
+                            task = %task.id,
+                            path = %task_wt.display(),
+                            "resolved isolated sub-task worktree from disk for assurance review"
+                        );
+                        self.worktree_paths.insert(task.id, task_wt.clone());
+                        review_worktree = Some(task_wt);
+                    } else {
+                        let legacy_parent_wt = root.join(".worktrees").join(parent_id.to_string());
+                        if legacy_parent_wt.exists() {
+                            warn!(
                                 task = %task.id,
                                 parent = %parent_id,
-                                path = %wt.display(),
-                                "resolved worktree from disk for assurance review"
+                                path = %legacy_parent_wt.display(),
+                                "resolved legacy shared parent worktree from disk for assurance review"
                             );
-                            self.worktree_paths.insert(task.id, wt.clone());
-                            self.worktree_paths.insert(parent_id, wt.clone());
-                            review_worktree = Some(wt);
+                            self.worktree_paths
+                                .insert(task.id, legacy_parent_wt.clone());
+                            review_worktree = Some(legacy_parent_wt);
                         }
                     }
                 }
@@ -2429,6 +2175,25 @@ impl Conductor {
             .cached_or_persisted_handoff_summary(task.id)
             .await
             .unwrap_or_default();
+        let changed_files = task_output_files(task);
+        let review_mode = review_mode_for_task(task);
+        let review_description = review_description_for_task(task, &format_task_output_scope(task));
+
+        let scoped_snapshot = if task.parent_id.is_some() {
+            review_worktree.as_ref().and_then(|wt| {
+                let snapshot = build_review_snapshot(task, wt, &handoff_summary, &changed_files);
+                if let Some(ref path) = snapshot {
+                    info!(
+                        task = %task.id,
+                        path = %path.display(),
+                        "created scoped review snapshot for sub-task assurance"
+                    );
+                }
+                snapshot
+            })
+        } else {
+            None
+        };
 
         for agent_id in &assurance_agents {
             self.emit_state_change(
@@ -2443,12 +2208,14 @@ impl Conductor {
                 agent_id.clone(),
                 MessageKind::ReviewRequest,
                 task.id,
-                MessagePayload::ReviewRequest {
-                    description: task.description.clone(),
-                    handoff_summary: handoff_summary.clone(),
-                    acceptance_criteria: acceptance_criteria.clone(),
-                    worktree_path: review_worktree.clone(),
-                },
+                build_review_request_payload(
+                    review_description.clone(),
+                    handoff_summary.clone(),
+                    acceptance_criteria.clone(),
+                    changed_files.clone(),
+                    review_mode.clone(),
+                    scoped_snapshot.clone().or_else(|| review_worktree.clone()),
+                ),
             );
             self.route_to_agent_nonblocking(&review_msg);
         }
@@ -2468,54 +2235,38 @@ impl Conductor {
             }
         };
 
-        let qa_desc = format!(
-            "FINAL INTEGRATION QA: All {} sub-tasks merged. Project compiles.\n\
-            Run the FULL application end-to-end:\n\
-            1. Start the application\n\
-            2. Verify it loads completely (not stuck on loading/splash screen)\n\
-            3. Check for console errors, runtime crashes\n\
-            4. Run browser tests if web app\n\
-            5. Report ALL errors found\n\n\
-            Original task: {}",
-            sibling_count, parent.description
-        );
-
-        if !matches!(parent.state, TaskState::InProgress | TaskState::InReview) {
+        let (needs_in_progress, needs_in_review) =
+            required_final_integration_transitions(&parent.state);
+        if needs_in_progress {
             if let Err(e) = parent.transition(TaskState::InProgress) {
                 error!(task = %parent_id, error = %e, "failed to transition parent for QA");
             }
             self.update_task_in_store(parent).await;
         }
-        if !matches!(parent.state, TaskState::InReview) {
+        if needs_in_review {
             if let Err(e) = parent.transition(TaskState::InReview) {
                 error!(task = %parent_id, error = %e, "failed to transition parent to InReview");
             }
             self.update_task_in_store(parent).await;
         }
 
-        self.assurance_state.insert(
-            parent_id,
-            AssuranceState {
-                pending: [AgentId::Qa].into_iter().collect(),
-                collected_feedback: Vec::new(),
-            },
+        let qa_plan = prepare_final_integration_qa(
+            sibling_count,
+            &parent.description,
+            self.worktree_paths.get(&parent_id).cloned(),
+            self.task_budget_default,
         );
-
-        let qa_worktree = self.worktree_paths.get(&parent_id).cloned();
+        self.assurance_state
+            .insert(parent_id, new_assurance_state(qa_plan.pending_agents));
         let qa_msg = Message::new(
             AgentId::Conductor,
-            AgentId::Qa,
+            qa_plan.target_agent,
             MessageKind::ReviewRequest,
             parent_id,
-            MessagePayload::ReviewRequest {
-                description: qa_desc,
-                handoff_summary: format!("{} sub-tasks completed", sibling_count),
-                acceptance_criteria: None,
-                worktree_path: qa_worktree,
-            },
+            qa_plan.payload,
         );
         self.gateway
-            .set_task_budget(&parent_id.to_string(), self.task_budget_default)
+            .set_task_budget(&parent_id.to_string(), qa_plan.budget)
             .await;
         self.route_to_agent_nonblocking(&qa_msg);
     }
@@ -2550,12 +2301,7 @@ impl Conductor {
         log_context: &str,
     ) {
         if let Some(ref agent) = task.agent {
-            use crate::context_builder::ContextBuilder;
-
-            let token_budget = 150_000;
-            let mut builder = ContextBuilder::new(token_budget)
-                .task_spec(&task.description)
-                .active_feedback(active_feedback);
+            let mut episodic_memories = None;
 
             if let Some(ref memory) = self.memory {
                 let agent_str = agent.to_string();
@@ -2567,7 +2313,7 @@ impl Conductor {
                     Ok(ctx) => {
                         let context_text = crate::evolve::reflection::format_memory_context(&ctx);
                         if !context_text.is_empty() {
-                            builder = builder.episodic_memories(&context_text);
+                            episodic_memories = Some(context_text);
                         }
                     }
                     Err(e) => {
@@ -2581,17 +2327,14 @@ impl Conductor {
             }
 
             let skill_injections = self.auto_inject_skills(task);
-            for (skill_id, body) in &skill_injections {
-                builder = builder.active_skill(skill_id, body);
-            }
-
-            let built = builder.build();
             let scaffold_ctx = self.load_scaffold_context(agent).await;
-            let enriched_desc = if scaffold_ctx.is_empty() {
-                built.user_message
-            } else {
-                format!("{}{}", built.user_message, scaffold_ctx)
-            };
+            let enriched_desc = build_contextual_retry_description(
+                &task.description,
+                active_feedback,
+                episodic_memories.as_deref(),
+                &skill_injections,
+                &scaffold_ctx,
+            );
 
             let assign_msg = Message::new(
                 AgentId::Conductor,
@@ -2611,22 +2354,19 @@ impl Conductor {
     }
 
     async fn dispatch_gate6_retry_assignment(&mut self, task: &Task, gate6_output: &str) {
-        if let Some(ref agent) = task.agent {
-            let enriched_desc = format!(
-                "{}\n\n[GATE 6 POST-MERGE VERIFICATION FAILED — auto-fix attempt]\n\
-                The post-merge verification on the target branch failed with the errors below.\n\
-                You MUST fix these errors. This is your ONE chance before the merge is reverted.\n\n\
-                {}",
-                task.description, gate6_output
-            );
+        if let Some(plan) = prepare_gate6_retry_dispatch(
+            task,
+            gate6_output,
+            self.worktree_paths.get(&task.id).cloned(),
+        ) {
             let assign_msg = Message::new(
                 AgentId::Conductor,
-                agent.clone(),
+                plan.agent,
                 MessageKind::TaskAssign,
                 task.id,
                 MessagePayload::TaskAssign {
-                    description: enriched_desc,
-                    worktree_path: self.worktree_paths.get(&task.id).cloned(),
+                    description: plan.description,
+                    worktree_path: plan.worktree_path,
                 },
             );
             self.gateway
@@ -2645,25 +2385,175 @@ impl Conductor {
             .latest_failed_gate_output(task.id, GateId::Gate3Implementation)
             .await;
 
-        let active_feedback = if let Some(gate3_output) = gate3_output {
-            format!(
-                "[Previous run stopped due to token budget exhaustion]\n\
-                Resume from the saved checkpoint below instead of restarting from scratch.\n\n\
-                Last checkpoint summary:\n{}\n\n\
-                Before the budget was exhausted, Gate 3 verification failed with:\n{}\n\n\
-                Continue from the checkpoint, preserve completed work, and address the remaining verification issues.",
-                checkpoint_summary, gate3_output
-            )
-        } else {
-            format!(
-                "[Previous run stopped due to token budget exhaustion]\n\
-                Resume from the saved checkpoint below instead of restarting from scratch.\n\n\
-                Last checkpoint summary:\n{}",
-                checkpoint_summary
-            )
-        };
+        let active_feedback = budget_resume_feedback(&checkpoint_summary, gate3_output.as_deref());
 
         self.dispatch_contextual_retry_assignment(task, &active_feedback, "budget resume")
+            .await;
+    }
+
+    async fn completed_siblings_for_parent(&self, parent_id: TaskId) -> Vec<String> {
+        if let Ok(all_tasks) = self.store.list_tasks(None, None).await {
+            all_tasks
+                .iter()
+                .filter(|t| {
+                    t.parent_id == Some(parent_id)
+                        && matches!(t.state, TaskState::Closed | TaskState::Verified)
+                })
+                .map(|t| format!("{}: {}", t.id, t.title))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn handle_debug_handoff(
+        &mut self,
+        task_id: TaskId,
+        task: &Task,
+        original_agent: AgentId,
+        diagnosis: &str,
+    ) {
+        let parent = match task.parent_id {
+            Some(parent_id) => self.load_task(&parent_id).await,
+            None => None,
+        };
+        let completed_siblings = if let Some(parent_id) = task.parent_id {
+            self.completed_siblings_for_parent(parent_id).await
+        } else {
+            Vec::new()
+        };
+
+        match prepare_debug_handoff_action(
+            task,
+            original_agent,
+            diagnosis,
+            parent.as_ref(),
+            &completed_siblings,
+            MAX_REPLANS,
+        ) {
+            DebugHandoffAction::EscalateTask { reason } => {
+                warn!(task = %task_id, %reason);
+                self.update_task_in_store(task).await;
+                self.escalate_to_arbiter_hold(task_id, &reason).await;
+            }
+            DebugHandoffAction::EscalateParent { parent_id, reason } => {
+                warn!(task = %parent_id, %reason);
+                if let Some(parent) = parent {
+                    self.update_task_in_store(&parent).await;
+                }
+                self.escalate_to_arbiter_hold(parent_id, &reason).await;
+            }
+            DebugHandoffAction::ReplanParent(plan) => {
+                if let Some(mut parent) = parent {
+                    parent.replan_count = plan.new_replan_count;
+                    self.update_task_in_store(&parent).await;
+                }
+                info!(
+                    task = %plan.parent_id,
+                    sub_task = %task_id,
+                    replan_count = plan.new_replan_count,
+                    "triggering replan: @debug diagnosed plan as wrong"
+                );
+
+                self.emit_state_change(
+                    plan.parent_id,
+                    Some(AgentId::Planner),
+                    plan.state_event,
+                    Some(plan.state_detail),
+                )
+                .await;
+
+                self.gateway
+                    .set_task_budget(&plan.parent_id.to_string(), self.task_budget_default)
+                    .await;
+
+                let replan_msg = Message::new(
+                    AgentId::Conductor,
+                    AgentId::Planner,
+                    MessageKind::TaskAssign,
+                    plan.parent_id,
+                    MessagePayload::TaskAssign {
+                        description: plan.description,
+                        worktree_path: self.worktree_paths.get(&plan.parent_id).cloned(),
+                    },
+                );
+                self.route_to_agent_nonblocking(&replan_msg);
+            }
+            DebugHandoffAction::Redispatch {
+                original_agent,
+                plan,
+            } => {
+                info!(
+                    task = %task_id,
+                    original_agent = %original_agent,
+                    "re-dispatching to original agent with @debug diagnosis"
+                );
+                self.emit_state_change(
+                    task_id,
+                    Some(original_agent.clone()),
+                    plan.state_event,
+                    Some(plan.state_detail),
+                )
+                .await;
+
+                self.gateway
+                    .set_task_budget(&task.id.to_string(), self.task_budget_default)
+                    .await;
+
+                let assign_msg = Message::new(
+                    AgentId::Conductor,
+                    original_agent,
+                    MessageKind::TaskAssign,
+                    task.id,
+                    MessagePayload::TaskAssign {
+                        description: plan.description,
+                        worktree_path: self.task_worktree_path(task),
+                    },
+                );
+                self.route_to_agent_nonblocking(&assign_msg);
+            }
+        }
+    }
+
+    async fn apply_retry_amend_cycle(
+        &mut self,
+        task: &mut Task,
+        new_attempt: u8,
+        state_detail: String,
+        active_feedback: String,
+        dispatch_label: &str,
+    ) {
+        task.amend_count = new_attempt;
+
+        if let Err(e) = task.transition(TaskState::Amending {
+            attempt: new_attempt,
+        }) {
+            error!(
+                task = %task.id,
+                error = %e,
+                "failed to transition task to Amending"
+            );
+            self.update_task_in_store(task).await;
+            return;
+        }
+        self.update_task_in_store(task).await;
+
+        if let Err(e) = task.transition(TaskState::InProgress) {
+            error!(
+                task = %task.id,
+                error = %e,
+                "failed to transition task to InProgress"
+            );
+            self.update_task_in_store(task).await;
+            return;
+        }
+        self.update_task_in_store(task).await;
+        self.emit_state_change(task.id, task.agent.clone(), "amending", Some(state_detail))
+            .await;
+        self.gateway
+            .set_task_budget(&task.id.to_string(), self.task_budget_default)
+            .await;
+        self.dispatch_contextual_retry_assignment(task, &active_feedback, dispatch_label)
             .await;
     }
 
@@ -2680,146 +2570,200 @@ impl Conductor {
             self.update_task_in_store(task).await;
         }
 
-        if task.gate6_failure_count > 0 {
-            if let Some(gate6_output) = self
-                .latest_failed_gate_output(task.id, GateId::Gate6PostMerge)
+        let gate6_output = if task.gate6_failure_count > 0 {
+            self.latest_failed_gate_output(task.id, GateId::Gate6PostMerge)
                 .await
-            {
+        } else {
+            None
+        };
+        let gate3_output = if task.amend_count > 0 {
+            self.latest_failed_gate_output(task.id, GateId::Gate3Implementation)
+                .await
+        } else {
+            None
+        };
+        let amend_detail = if task.amend_count > 0 {
+            self.latest_amend_detail(task.id).await
+        } else {
+            None
+        };
+
+        match prepare_retry_replay_action(
+            task,
+            gate6_output.as_deref(),
+            gate3_output.as_deref(),
+            amend_detail.as_deref(),
+            self.config.max_amend_attempts.into(),
+        ) {
+            RetryReplayAction::Gate6 {
+                state_detail,
+                gate6_output,
+            } => {
                 self.emit_state_change(
                     task.id,
                     task.agent.clone(),
                     "retry_resumed",
-                    Some("resuming Gate 6 retry after restart".into()),
+                    Some(state_detail),
                 )
                 .await;
                 self.dispatch_gate6_retry_assignment(task, &gate6_output)
                     .await;
-                return;
             }
-        }
-
-        if task.amend_count > 0 {
-            if let Some(gate3_output) = self
-                .latest_failed_gate_output(task.id, GateId::Gate3Implementation)
-                .await
-            {
-                let active_feedback = format!(
-                    "[Gate 3 BUILD VERIFICATION FAILED — attempt {}/{}]\n\
-                    The build/typecheck command failed with the errors below. You MUST fix these errors using edit_file.\n\
-                    Read the error messages carefully — each one tells you the file, line number, and what's wrong.\n\
-                    Common fixes: add null checks (x!), add missing properties, fix type mismatches.\n\n\
-                    {}",
-                    task.amend_count, self.config.max_amend_attempts, gate3_output
-                );
+            RetryReplayAction::Contextual {
+                state_detail,
+                active_feedback,
+                dispatch_label,
+            } => {
                 self.emit_state_change(
                     task.id,
                     task.agent.clone(),
                     "retry_resumed",
-                    Some("resuming Gate 3 amend after restart".into()),
+                    Some(state_detail),
                 )
                 .await;
-                self.dispatch_contextual_retry_assignment(task, &active_feedback, "gate 3 amend")
+                self.dispatch_contextual_retry_assignment(task, &active_feedback, dispatch_label)
                     .await;
-                return;
             }
+            RetryReplayAction::Unrecoverable { reason } => {
+                warn!(task = %task.id, %reason);
+                self.escalate_to_arbiter_hold(task.id, &reason).await;
+            }
+        }
+    }
 
-            if let Some(feedback_detail) = self.latest_amend_detail(task.id).await {
-                let active_feedback = format!(
-                    "[Amendment attempt {}/{}]: {}",
-                    task.amend_count, self.config.max_amend_attempts, feedback_detail
-                );
-                self.emit_state_change(
-                    task.id,
-                    task.agent.clone(),
-                    "retry_resumed",
-                    Some("resuming reviewer amend after restart".into()),
-                )
-                .await;
-                self.dispatch_contextual_retry_assignment(task, &active_feedback, "amend")
-                    .await;
-                return;
+    fn planning_handoff_content(
+        &self,
+        task_id: TaskId,
+        msg: &Message,
+        artifact_type: &str,
+        fallback_summary: &str,
+    ) -> String {
+        let expected_relative = crate::artifact_materializer::artifact_relative_path(artifact_type);
+        let legacy_relative =
+            crate::artifact_materializer::legacy_artifact_relative_path(artifact_type);
+        let handoff_path = match &msg.payload {
+            MessagePayload::Handoff(h) => h
+                .artifacts
+                .iter()
+                .find(|artifact| {
+                    Some(&artifact.path) == expected_relative.as_ref()
+                        || Some(&artifact.path) == legacy_relative.as_ref()
+                })
+                .and_then(|artifact| {
+                    self.planning_state
+                        .get(&task_id)
+                        .and_then(|ctx| ctx.worktree_path.as_ref())
+                        .map(|wt| wt.join(&artifact.path))
+                }),
+            _ => None,
+        };
+
+        let candidate_paths = self
+            .planning_state
+            .get(&task_id)
+            .and_then(|ctx| ctx.worktree_path.as_ref())
+            .map(|wt| {
+                crate::artifact_materializer::artifact_candidate_paths_for_type(wt, artifact_type)
+            })
+            .unwrap_or_default();
+
+        for path in handoff_path.into_iter().chain(candidate_paths.into_iter()) {
+            if path.exists() {
+                match std::fs::read_to_string(&path) {
+                    Ok(content) => {
+                        info!(task = %task_id, path = %path.display(), "planning deliverable found on disk");
+                        return content;
+                    }
+                    Err(error) => {
+                        warn!(task = %task_id, path = %path.display(), %error, "failed reading planning deliverable");
+                    }
+                }
             }
         }
 
-        let reason = format!(
-            "startup could not reconstruct retry context for task in {:?}",
-            task.state
-        );
-        warn!(task = %task.id, %reason);
-        self.escalate_to_arbiter_hold(task.id, &reason).await;
+        fallback_summary.to_string()
+    }
+
+    fn architect_assignment_description(&self, original_description: &str) -> String {
+        format!(
+            "# Original Task\n{}\n\n# Specification Handoff\n{}\nRead {} for the full specification before writing your architecture.",
+            original_description,
+            spec_doc_reference_line(),
+            SPEC_DOC_PATH
+        )
+    }
+
+    fn planner_assignment_description(&self, original_description: &str) -> String {
+        format!(
+            "# Original Task\n{}\n\n# Planning Inputs\n{}\nRead {} and {} for the full planning inputs before writing the task decomposition.",
+            original_description,
+            planning_doc_reference_lines(),
+            SPEC_DOC_PATH,
+            ARCHITECTURE_DOC_PATH
+        )
+    }
+
+    fn parent_subtask_context(&self, original_description: &str) -> String {
+        format!(
+            "# Parent Task\n{}\n\n# Planning Documents\n{}\nBefore writing code, read {} and {} in the task worktree.",
+            original_description,
+            planning_doc_reference_lines(),
+            SPEC_DOC_PATH,
+            ARCHITECTURE_DOC_PATH
+        )
     }
 
     /// Handle handoff from a planning agent (Spec, Architect, or Planner).
     async fn handle_planning_handoff(&mut self, msg: &Message) {
         let task_id = msg.task_ref;
-        let summary = match &msg.payload {
-            MessagePayload::Handoff(h) => h.summary.clone(),
+        let handoff = match &msg.payload {
+            MessagePayload::Handoff(h) => h.clone(),
             _ => return,
         };
+        let summary = handoff.summary.clone();
 
         match msg.from {
             AgentId::Spec => {
-                // Gate 1: check spec content. First try the handoff summary,
-                // then check the file on disk (.swx/docs/spec.md) since the
-                // agent may have written it via write_file instead of text output.
-                let spec_content = if check_gate1(&summary).is_ok() {
-                    summary.clone()
-                } else if let Some(ref wt) = self
-                    .planning_state
-                    .get(&task_id)
-                    .and_then(|ctx| ctx.worktree_path.clone())
-                {
-                    let spec_path = wt.join(".swx/docs/spec.md");
-                    if spec_path.exists() {
-                        match std::fs::read_to_string(&spec_path) {
-                            Ok(content) => {
-                                info!(task = %task_id, "spec found on disk at .swx/docs/spec.md");
-                                content
-                            }
-                            Err(_) => summary.clone(),
-                        }
-                    } else {
-                        summary.clone()
-                    }
-                } else {
-                    summary.clone()
-                };
-                let summary = spec_content;
-
-                if let Err(reason) = check_gate1(&summary) {
-                    warn!(task = %task_id, %reason, "gate 1 failed");
-                    self.emit_state_change(
-                        task_id,
-                        Some(AgentId::Spec),
-                        "gate1_failed",
-                        Some(reason.clone()),
+                let summary = self.planning_handoff_content(task_id, msg, "spec", &summary);
+                let spec_validation = self.planning_state.get(&task_id).map(|ctx| {
+                    validate_spec_handoff(
+                        &summary,
+                        handoff.planning_manifest.as_ref(),
+                        &ctx.original_description,
+                        ctx.gate1_attempts,
+                        ctx.spec_manifest_attempts,
                     )
-                    .await;
-                    // Send reflection
-                    if let Some(task) = self.load_task(&task_id).await {
-                        self.send_reflection_request(
-                            &task,
-                            &format!("gate1_fail: {}", reason),
-                            false,
+                });
+                let spec_manifest = match spec_validation {
+                    Some(PlanningValidationOutcome::Continue { manifest, .. }) => manifest,
+                    Some(PlanningValidationOutcome::Retry {
+                        event,
+                        reason,
+                        reflection_outcome,
+                        description,
+                        counter,
+                    }) => {
+                        warn!(task = %task_id, %reason, "spec validation failed");
+                        self.emit_state_change(
+                            task_id,
+                            Some(AgentId::Spec),
+                            event,
+                            Some(reason.clone()),
                         )
                         .await;
-                    }
-                    // Retry: re-send to spec agent with feedback about what sections are missing
-                    let gate1_attempts = self
-                        .planning_state
-                        .get(&task_id)
-                        .map(|ctx| ctx.gate1_attempts)
-                        .unwrap_or(0);
-                    if gate1_attempts < 2 {
-                        info!(task = %task_id, attempt = gate1_attempts + 1, "retrying spec agent with gate 1 feedback");
+                        if let Some(task) = self.load_task(&task_id).await {
+                            self.send_reflection_request(&task, &reflection_outcome, false)
+                                .await;
+                        }
                         if let Some(ctx) = self.planning_state.get_mut(&task_id) {
-                            ctx.gate1_attempts += 1;
-                            let description = format!(
-                                "{}\n\n[Gate 1 FAILED]: {}. Your output MUST include these exact markdown headers: \
-                                 \"## Acceptance Criteria\" (with numbered items), \"## Edge Cases\", \
-                                 \"## Non-Functional Requirements\", \"## Scope\". Please try again.",
-                                ctx.original_description, reason
-                            );
+                            match counter {
+                                PlanningRetryCounter::Gate1 => ctx.gate1_attempts += 1,
+                                PlanningRetryCounter::SpecManifest => {
+                                    ctx.spec_manifest_attempts += 1
+                                }
+                                PlanningRetryCounter::Gate2
+                                | PlanningRetryCounter::ArchitectureManifest => {}
+                            }
                             let worktree_path = ctx.worktree_path.clone();
                             let spec_msg = Message::new(
                                 AgentId::Conductor,
@@ -2835,11 +2779,30 @@ impl Conductor {
                         }
                         return;
                     }
-                    // Max retries exhausted — escalate
-                    self.planning_state.remove(&task_id);
-                    self.escalate_to_arbiter_hold(task_id, &reason).await;
-                    return;
-                }
+                    Some(PlanningValidationOutcome::Hold {
+                        event,
+                        reason,
+                        reflection_outcome,
+                    }) => {
+                        warn!(task = %task_id, %reason, "spec validation failed");
+                        self.emit_state_change(
+                            task_id,
+                            Some(AgentId::Spec),
+                            event,
+                            Some(reason.clone()),
+                        )
+                        .await;
+                        if let (Some(task), Some(outcome)) =
+                            (self.load_task(&task_id).await, reflection_outcome.as_ref())
+                        {
+                            self.send_reflection_request(&task, outcome, false).await;
+                        }
+                        self.planning_state.remove(&task_id);
+                        self.escalate_to_arbiter_hold(task_id, &reason).await;
+                        return;
+                    }
+                    None => return,
+                };
                 info!(task = %task_id, "gate 1 passed, routing to ArchitectAgent");
                 self.emit_state_change(
                     task_id,
@@ -2853,15 +2816,16 @@ impl Conductor {
                     task.agent = Some(AgentId::Architect);
                     self.update_task_in_store(&task).await;
                 }
-                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
-                    ctx.spec_output = Some(summary.clone());
-                }
                 self.store_artifact(task_id, "spec", &summary).await;
-                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
-                    let description = format!(
-                        "# Original Task\n{}\n\n# Specification\n{}",
-                        ctx.original_description, summary
-                    );
+                self.store_planning_manifest(
+                    task_id,
+                    "spec_manifest",
+                    &serde_json::to_value(&spec_manifest).unwrap_or(serde_json::Value::Null),
+                )
+                .await;
+                if let Some(ctx) = self.planning_state.get(&task_id) {
+                    let description =
+                        self.architect_assignment_description(&ctx.original_description);
                     let worktree_path = ctx.worktree_path.clone();
                     let arch_msg = Message::new(
                         AgentId::Conductor,
@@ -2877,42 +2841,68 @@ impl Conductor {
                 }
             }
             AgentId::Architect => {
-                if let Err(reason) = check_gate2(&summary) {
-                    warn!(task = %task_id, %reason, "gate 2 failed");
-                    self.emit_state_change(
-                        task_id,
-                        Some(AgentId::Architect),
-                        "gate2_failed",
-                        Some(reason.clone()),
+                let summary = self.planning_handoff_content(task_id, msg, "architecture", &summary);
+                let planning_ctx = self.planning_state.get(&task_id).map(|ctx| {
+                    (
+                        ctx.original_description.clone(),
+                        ctx.gate2_attempts,
+                        ctx.architecture_manifest_attempts,
                     )
-                    .await;
-                    // Send reflection
-                    if let Some(task) = self.load_task(&task_id).await {
-                        self.send_reflection_request(
-                            &task,
-                            &format!("gate2_fail: {}", reason),
-                            false,
+                });
+                let spec_manifest = self.load_planning_manifest(task_id, "spec_manifest").await;
+                let architecture_validation = planning_ctx.map(
+                    |(original_description, gate2_attempts, architecture_manifest_attempts)| {
+                        validate_architecture_handoff(
+                            &summary,
+                            handoff.planning_manifest.as_ref(),
+                            spec_manifest.as_ref(),
+                            &self.architect_assignment_description(&original_description),
+                            gate2_attempts,
+                            architecture_manifest_attempts,
+                        )
+                    },
+                );
+                let architecture_manifest = match architecture_validation {
+                    Some(PlanningValidationOutcome::Continue { manifest, warnings }) => {
+                        if !warnings.is_empty() {
+                            self.emit_state_change(
+                                task_id,
+                                Some(AgentId::Architect),
+                                "planning_consistency_warning",
+                                Some(warnings.join("; ")),
+                            )
+                            .await;
+                        }
+                        manifest
+                    }
+                    Some(PlanningValidationOutcome::Retry {
+                        event,
+                        reason,
+                        reflection_outcome,
+                        description,
+                        counter,
+                    }) => {
+                        warn!(task = %task_id, %reason, "architecture validation failed");
+                        self.emit_state_change(
+                            task_id,
+                            Some(AgentId::Architect),
+                            event,
+                            Some(reason.clone()),
                         )
                         .await;
-                    }
-                    // Retry: re-send to architect with feedback about what sections are missing
-                    let gate2_attempts = self
-                        .planning_state
-                        .get(&task_id)
-                        .map(|ctx| ctx.gate2_attempts)
-                        .unwrap_or(0);
-                    if gate2_attempts < 2 {
-                        info!(task = %task_id, attempt = gate2_attempts + 1, "retrying architect agent with gate 2 feedback");
+                        if let Some(task) = self.load_task(&task_id).await {
+                            self.send_reflection_request(&task, &reflection_outcome, false)
+                                .await;
+                        }
                         if let Some(ctx) = self.planning_state.get_mut(&task_id) {
-                            ctx.gate2_attempts += 1;
-                            let description = format!(
-                                "# Original Task\n{}\n\n# Specification\n{}\n\n[Gate 2 FAILED]: {}. Your output MUST include these exact markdown headers: \
-                                 \"## Approach\", \"## Data Design\", \"## API Contracts\", \
-                                 \"## Shared Types\", \"## File Boundaries\", \"## Risks\" (with severity and mitigations). Please try again.",
-                                ctx.original_description,
-                                ctx.spec_output.as_deref().unwrap_or(""),
-                                reason
-                            );
+                            match counter {
+                                PlanningRetryCounter::Gate2 => ctx.gate2_attempts += 1,
+                                PlanningRetryCounter::ArchitectureManifest => {
+                                    ctx.architecture_manifest_attempts += 1
+                                }
+                                PlanningRetryCounter::Gate1
+                                | PlanningRetryCounter::SpecManifest => {}
+                            }
                             let worktree_path = ctx.worktree_path.clone();
                             let arch_msg = Message::new(
                                 AgentId::Conductor,
@@ -2928,10 +2918,37 @@ impl Conductor {
                         }
                         return;
                     }
-                    self.planning_state.remove(&task_id);
-                    self.escalate_to_arbiter_hold(task_id, &reason).await;
-                    return;
-                }
+                    Some(PlanningValidationOutcome::Hold {
+                        event,
+                        reason,
+                        reflection_outcome,
+                    }) => {
+                        warn!(task = %task_id, %reason, "architecture validation failed");
+                        self.emit_state_change(
+                            task_id,
+                            Some(AgentId::Architect),
+                            event,
+                            Some(reason.clone()),
+                        )
+                        .await;
+                        if let (Some(task), Some(outcome)) =
+                            (self.load_task(&task_id).await, reflection_outcome.as_ref())
+                        {
+                            self.send_reflection_request(&task, outcome, false).await;
+                        }
+                        self.planning_state.remove(&task_id);
+                        self.escalate_to_arbiter_hold(task_id, &reason).await;
+                        return;
+                    }
+                    None => return,
+                };
+                self.store_planning_manifest(
+                    task_id,
+                    "architecture_manifest",
+                    &serde_json::to_value(&architecture_manifest)
+                        .unwrap_or(serde_json::Value::Null),
+                )
+                .await;
                 info!(task = %task_id, "gate 2 passed, routing to PlannerAgent");
                 self.emit_state_change(
                     task_id,
@@ -2945,17 +2962,10 @@ impl Conductor {
                     task.agent = Some(AgentId::Planner);
                     self.update_task_in_store(&task).await;
                 }
-                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
-                    ctx.architecture_output = Some(summary.clone());
-                }
                 self.store_artifact(task_id, "architecture", &summary).await;
-                if let Some(ctx) = self.planning_state.get_mut(&task_id) {
-                    let description = format!(
-                        "# Original Task\n{}\n\n# Specification\n{}\n\n# Architecture\n{}",
-                        ctx.original_description,
-                        ctx.spec_output.as_deref().unwrap_or(""),
-                        summary
-                    );
+                if let Some(ctx) = self.planning_state.get(&task_id) {
+                    let description =
+                        self.planner_assignment_description(&ctx.original_description);
                     let worktree_path = ctx.worktree_path.clone();
                     let plan_msg = Message::new(
                         AgentId::Conductor,
@@ -2971,38 +2981,13 @@ impl Conductor {
                 }
             }
             AgentId::Planner => {
-                // If planner output is an LLM error, don't try to parse it as sub-tasks
-                if summary.starts_with("LLM error:") {
-                    error!(task = %task_id, error = %summary, "planner failed with LLM error, escalating");
-                    self.planning_state.remove(&task_id);
-                    if let Some(mut task) = self.load_task(&task_id).await {
-                        let reason = format!("Planner LLM failure: {}", summary);
-                        let _ = task.transition(TaskState::ArbiterHold {
-                            reason: reason.clone(),
-                        });
-                        self.update_task_in_store(&task).await;
-                        self.emit_state_change(
-                            task.id,
-                            task.agent.clone(),
-                            "arbiter_hold",
-                            Some(reason),
-                        )
-                        .await;
-                    }
-                    return;
-                }
+                let summary = self.planning_handoff_content(task_id, msg, "plan", &summary);
                 info!(task = %task_id, "planning complete, parsing sub-tasks");
                 let ctx = self.planning_state.remove(&task_id);
-                let sub_tasks = parse_sub_tasks(&summary);
                 self.store_artifact(task_id, "plan", &summary).await;
 
                 let parent_context = if let Some(ref ctx) = ctx {
-                    format!(
-                        "# Parent Task\n{}\n\n# Specification\n{}\n\n# Architecture\n{}",
-                        ctx.original_description,
-                        ctx.spec_output.as_deref().unwrap_or(""),
-                        ctx.architecture_output.as_deref().unwrap_or("")
-                    )
+                    self.parent_subtask_context(&ctx.original_description)
                 } else {
                     String::new()
                 };
@@ -3020,45 +3005,53 @@ impl Conductor {
                     self.materialize_planning_docs(task_id, None, wt).await;
                 }
 
-                // Pass 1: create all sub-tasks and build 1-indexed → TaskId mapping
-                let parent_task = self.load_task(&task_id).await;
-                let mut sub_task_ids: Vec<TaskId> = Vec::with_capacity(sub_tasks.len());
-                let mut sub_descriptions: Vec<String> = Vec::with_capacity(sub_tasks.len());
-
-                for sub in &sub_tasks {
-                    let sub_description = if parent_context.is_empty() {
-                        sub.description.clone()
-                    } else {
-                        format!(
-                            "{}\n\n---\n\n# Sub-Task\n{}",
-                            parent_context, sub.description
-                        )
-                    };
-
-                    let mut sub_task = swx_core::task::Task::new(
-                        sub.description.clone(),
-                        sub_description.clone(),
-                        project_id,
-                    );
-                    sub_task.parent_id = Some(task_id);
-                    if let Some(ref parent) = parent_task {
-                        sub_task.project_path = parent.project_path.clone();
-                    }
-                    sub_task_ids.push(sub_task.id);
-                    sub_descriptions.push(sub_description);
-                    {
-                        if let Err(e) = self.store.insert_task(&sub_task).await {
-                            error!(error = %e, "failed to insert sub-task");
+                let subtask_drafts = match prepare_planner_subtasks(&summary, &parent_context) {
+                    PlannerPreparationOutcome::Ready { drafts } => drafts,
+                    PlannerPreparationOutcome::Hold { reason } => {
+                        error!(task = %task_id, %reason, "planner output could not be prepared for execution");
+                        if let Some(mut task) = self.load_task(&task_id).await {
+                            let _ = task.transition(TaskState::ArbiterHold {
+                                reason: reason.clone(),
+                            });
+                            self.update_task_in_store(&task).await;
+                            self.emit_state_change(
+                                task.id,
+                                task.agent.clone(),
+                                "arbiter_hold",
+                                Some(reason),
+                            )
+                            .await;
                         }
+                        return;
+                    }
+                };
+
+                let parent_task = self.load_task(&task_id).await;
+                let planned_subtasks = build_planned_subtasks(
+                    task_id,
+                    project_id,
+                    parent_task
+                        .as_ref()
+                        .and_then(|parent| parent.project_path.clone()),
+                    subtask_drafts,
+                );
+                let mut sub_task_ids: Vec<TaskId> = Vec::with_capacity(planned_subtasks.len());
+                let mut sub_descriptions: Vec<String> = Vec::with_capacity(planned_subtasks.len());
+
+                for record in &planned_subtasks {
+                    sub_task_ids.push(record.task.id);
+                    sub_descriptions.push(record.task.description.clone());
+                    if let Err(e) = self.store.insert_task(&record.task).await {
+                        error!(error = %e, "failed to insert sub-task");
                     }
                 }
 
                 // Pass 2: wire dependencies (1-indexed → TaskId)
-                for (i, sub) in sub_tasks.iter().enumerate() {
+                for (i, record) in planned_subtasks.iter().enumerate() {
                     let sub_task_id = sub_task_ids[i];
-                    if !sub.depends_on.is_empty() {
+                    if !record.dependency_indexes.is_empty() {
                         if let Some(mut sub_task) = self.load_task(&sub_task_id).await {
-                            for &dep_idx in &sub.depends_on {
+                            for &dep_idx in &record.dependency_indexes {
                                 // depends_on is 1-indexed
                                 if dep_idx >= 1 && dep_idx <= sub_task_ids.len() {
                                     let dep_id = sub_task_ids[dep_idx - 1];
@@ -3077,10 +3070,10 @@ impl Conductor {
                 let available = self.routable_agents();
                 let mut classify_set: JoinSet<(usize, AgentId)> = JoinSet::new();
 
-                for (i, sub) in sub_tasks.iter().enumerate() {
+                for (i, record) in planned_subtasks.iter().enumerate() {
                     let sub_task_id = sub_task_ids[i];
                     let description = sub_descriptions[i].clone();
-                    let hint = sub.agent_hint.clone();
+                    let hint = record.agent_hint.clone();
                     let avail = available.clone();
                     let gw = self.gateway.clone();
 
@@ -3099,7 +3092,7 @@ impl Conductor {
 
                 // Collect all classification results
                 let mut classifications: Vec<(usize, AgentId)> =
-                    Vec::with_capacity(sub_tasks.len());
+                    Vec::with_capacity(planned_subtasks.len());
                 while let Some(result) = classify_set.join_next().await {
                     match result {
                         Ok(pair) => classifications.push(pair),
@@ -3119,9 +3112,20 @@ impl Conductor {
                     } else {
                         DependencyStatus::Ready
                     };
-
-                    match dependency_status {
+                    let dispatch_decision = match dependency_status {
                         DependencyStatus::Ready => {
+                            decide_planner_dispatch(PlanningDependencyState::Ready)
+                        }
+                        DependencyStatus::Waiting => {
+                            decide_planner_dispatch(PlanningDependencyState::Waiting)
+                        }
+                        DependencyStatus::Failed(failed) => {
+                            decide_planner_dispatch(PlanningDependencyState::Failed(failed))
+                        }
+                    };
+
+                    match dispatch_decision {
+                        PlannerDispatchDecision::RouteNow => {
                             self.route_classified_sub_task(
                                 sub_task_id,
                                 &sub_descriptions[i],
@@ -3130,33 +3134,28 @@ impl Conductor {
                             )
                             .await;
                         }
-                        DependencyStatus::Waiting => {
-                            // Block — cache assignment for later dispatch when deps complete
+                        PlannerDispatchDecision::BlockWaiting { reason } => {
                             if let Some(mut t) = self.load_task(&sub_task_id).await {
-                                let _ = t.transition(TaskState::Blocked {
-                                    reason: "waiting for dependencies".to_string(),
-                                });
-                                t.agent = Some(target.clone());
-                                self.update_task_in_store(&t).await;
-                                if let Some(ref wt) = worktree_path {
-                                    self.worktree_paths.insert(sub_task_id, wt.clone());
-                                }
-                                self.task_affinity.insert(sub_task_id, (target.clone(), 0));
-                                info!(task = %sub_task_id, agent = %target, "sub-task blocked on dependencies");
-                            }
-                        }
-                        DependencyStatus::Failed(failed) => {
-                            if let Some(mut t) = self.load_task(&sub_task_id).await {
-                                let reason = format!(
-                                    "dependency failed before dispatch: {}",
-                                    failed.join(", ")
-                                );
                                 let _ = t.transition(TaskState::Blocked {
                                     reason: reason.clone(),
                                 });
                                 t.agent = Some(target.clone());
                                 self.update_task_in_store(&t).await;
-                                self.escalate_to_arbiter_hold(t.id, &reason).await;
+                                self.task_affinity.insert(sub_task_id, (target.clone(), 0));
+                                info!(task = %sub_task_id, agent = %target, "sub-task blocked on dependencies");
+                            }
+                        }
+                        PlannerDispatchDecision::BlockFailed {
+                            blocked_reason,
+                            hold_reason,
+                        } => {
+                            if let Some(mut t) = self.load_task(&sub_task_id).await {
+                                let _ = t.transition(TaskState::Blocked {
+                                    reason: blocked_reason,
+                                });
+                                t.agent = Some(target.clone());
+                                self.update_task_in_store(&t).await;
+                                self.escalate_to_arbiter_hold(t.id, &hold_reason).await;
                             }
                         }
                     }
@@ -3175,16 +3174,195 @@ impl Conductor {
                     "sub_tasks_dispatched",
                     Some(format!(
                         "{} sub-tasks created and routed to execution agents",
-                        sub_tasks.len()
+                        planned_subtasks.len()
                     )),
                 )
                 .await;
-                info!(task = %task_id, count = sub_tasks.len(), "dispatched sub-tasks");
+                info!(task = %task_id, count = planned_subtasks.len(), "dispatched sub-tasks");
             }
             _ => {
                 warn!(from = %msg.from, task = %task_id, "unexpected planning handoff source");
             }
         }
+    }
+
+    async fn ensure_subtask_execution_worktree(
+        &mut self,
+        task_id: TaskId,
+    ) -> Result<PathBuf, String> {
+        let task = self.load_task(&task_id).await.ok_or_else(|| {
+            format!(
+                "task {} not found while preparing sub-task worktree",
+                task_id
+            )
+        })?;
+        let parent_id = task
+            .parent_id
+            .ok_or_else(|| format!("task {} is not a sub-task", task_id))?;
+
+        if let Some(existing) = self.worktree_paths.get(&task_id).cloned() {
+            if existing.exists() {
+                self.scrub_ephemeral_planning_docs_for_merge(&existing)
+                    .await?;
+                self.merge_dependency_branches_into_subtask_worktree(&task, &existing)
+                    .await?;
+                self.materialize_planning_docs(task_id, Some(parent_id), &existing)
+                    .await;
+                return Ok(existing);
+            }
+        }
+
+        let repo_root = task
+            .project_path
+            .clone()
+            .or_else(|| self.project_root.clone())
+            .ok_or_else(|| format!("no project root configured for sub-task {}", task_id))?;
+        if !repo_root.exists() {
+            return Err(format!(
+                "project_path '{}' does not exist for sub-task {}",
+                repo_root.display(),
+                task_id
+            ));
+        }
+
+        let parent = self.load_task(&parent_id).await.ok_or_else(|| {
+            format!(
+                "parent task {} not found for sub-task {}",
+                parent_id, task_id
+            )
+        })?;
+        let base_branch = parent
+            .branch
+            .clone()
+            .unwrap_or_else(|| format!("task/{}", parent_id));
+        let branch_name = task
+            .branch
+            .clone()
+            .unwrap_or_else(|| format!("task/{}", task_id));
+        let wt_dir = repo_root.join(".worktrees").join(task_id.to_string());
+
+        let worktree_path = match swx_git::worktree::create_from_ref(
+            &repo_root,
+            &wt_dir,
+            &branch_name,
+            Some(&base_branch),
+        )
+        .await
+        {
+            Ok(wt) => {
+                info!(
+                    task = %task_id,
+                    parent = %parent_id,
+                    path = %wt.path.display(),
+                    branch = %wt.branch,
+                    base = %base_branch,
+                    "created isolated sub-task worktree"
+                );
+                self.emit_state_change(
+                    task_id,
+                    None,
+                    "worktree_created",
+                    Some(format!("{}", wt.path.display())),
+                )
+                .await;
+                wt.path
+            }
+            Err(e) => {
+                if wt_dir.exists() {
+                    info!(
+                        task = %task_id,
+                        path = %wt_dir.display(),
+                        base = %base_branch,
+                        "sub-task worktree already exists, reusing"
+                    );
+                    wt_dir
+                } else {
+                    return Err(format!(
+                        "failed to create isolated sub-task worktree from {}: {}",
+                        base_branch, e
+                    ));
+                }
+            }
+        };
+
+        self.worktree_paths.insert(task_id, worktree_path.clone());
+        if task.branch.as_deref() != Some(branch_name.as_str()) {
+            let mut updated = task.clone();
+            updated.branch = Some(branch_name);
+            self.update_task_in_store(&updated).await;
+        }
+
+        self.scrub_ephemeral_planning_docs_for_merge(&worktree_path)
+            .await?;
+        self.merge_dependency_branches_into_subtask_worktree(&task, &worktree_path)
+            .await?;
+        self.materialize_planning_docs(task_id, Some(parent_id), &worktree_path)
+            .await;
+        Ok(worktree_path)
+    }
+
+    async fn merge_dependency_branches_into_subtask_worktree(
+        &self,
+        task: &Task,
+        worktree_path: &std::path::Path,
+    ) -> Result<(), String> {
+        if task.depends_on.is_empty() {
+            return Ok(());
+        }
+
+        let branch_name = task
+            .branch
+            .clone()
+            .unwrap_or_else(|| format!("task/{}", task.id));
+
+        for dependency_id in &task.depends_on {
+            let Some(dependency_task) = self.load_task(dependency_id).await else {
+                continue;
+            };
+            if !matches!(
+                dependency_task.state,
+                TaskState::Merged | TaskState::Verified | TaskState::Closed
+            ) {
+                continue;
+            }
+            let Some(dependency_branch) = dependency_task.branch.clone() else {
+                continue;
+            };
+
+            let already_merged = swx_git::ops::git(
+                worktree_path,
+                &["merge-base", "--is-ancestor", &dependency_branch, "HEAD"],
+            )
+            .await
+            .is_ok();
+            if already_merged {
+                continue;
+            }
+
+            if let Err(error) = swx_git::ops::git(
+                worktree_path,
+                &[
+                    "merge",
+                    "--no-ff",
+                    &dependency_branch,
+                    "-m",
+                    &format!(
+                        "merge dependency {} into {}",
+                        dependency_branch, branch_name
+                    ),
+                ],
+            )
+            .await
+            {
+                let _ = swx_git::ops::git(worktree_path, &["merge", "--abort"]).await;
+                return Err(format!(
+                    "failed to merge dependency branch {} into sub-task {}: {}",
+                    dependency_branch, task.id, error
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     /// Route a sub-task to an execution agent, optionally using the agent hint.
@@ -3231,8 +3409,15 @@ impl Conductor {
             }
         };
         info!(task = %task_id, agent = %target, "sub-task routed");
+        let execution_worktree = match self.ensure_subtask_execution_worktree(task_id).await {
+            Ok(path) => Some(path),
+            Err(reason) => {
+                self.set_task_arbiter_hold(task_id, &reason, false).await;
+                return;
+            }
+        };
         // Cache worktree path so Gate 3 and assurance agents can find it later
-        if let Some(ref wt) = worktree_path {
+        if let Some(ref wt) = execution_worktree {
             self.worktree_paths.insert(task_id, wt.clone());
         }
         // Update task: assign agent and transition Created → Assigned → InProgress
@@ -3269,7 +3454,7 @@ impl Conductor {
             task_id,
             MessagePayload::TaskAssign {
                 description: enriched_desc,
-                worktree_path: worktree_path.clone(),
+                worktree_path: execution_worktree.or_else(|| worktree_path.clone()),
             },
         );
         self.route_to_agent_nonblocking(&routed_msg);
@@ -3285,8 +3470,15 @@ impl Conductor {
         target: AgentId,
     ) {
         info!(task = %task_id, agent = %target, "sub-task routed");
+        let execution_worktree = match self.ensure_subtask_execution_worktree(task_id).await {
+            Ok(path) => Some(path),
+            Err(reason) => {
+                self.set_task_arbiter_hold(task_id, &reason, false).await;
+                return;
+            }
+        };
         // Cache worktree path so Gate 3 and assurance agents can find it later
-        if let Some(ref wt) = worktree_path {
+        if let Some(ref wt) = execution_worktree {
             self.worktree_paths.insert(task_id, wt.clone());
         }
         // Update task: assign agent and transition Created → Assigned → InProgress
@@ -3323,7 +3515,7 @@ impl Conductor {
             task_id,
             MessagePayload::TaskAssign {
                 description: enriched_desc,
-                worktree_path: worktree_path.clone(),
+                worktree_path: execution_worktree.or_else(|| worktree_path.clone()),
             },
         );
         self.route_to_agent_nonblocking(&routed_msg);
@@ -3396,6 +3588,21 @@ impl Conductor {
             state.pending.remove(&msg.from);
             state.pending.is_empty()
         } else {
+            if msg.from.pool() == AgentPool::Assurance {
+                warn!(
+                    from = %msg.from,
+                    task = %task_id,
+                    "ignoring stale assurance feedback outside active review cycle"
+                );
+                self.emit_state_change(
+                    task_id,
+                    Some(msg.from.clone()),
+                    "stale_feedback_ignored",
+                    Some("ignored late assurance feedback from a closed review round".into()),
+                )
+                .await;
+                return;
+            }
             // No assurance state (feedback outside review cycle) — route directly
             info!(from = %msg.from, task = %task_id, "feedback received outside review cycle, routing directly to resolver");
             let resolver_msg = Message::new(
@@ -3426,8 +3633,7 @@ impl Conductor {
         .await;
 
         let all_done = if let Some(state) = self.assurance_state.get_mut(&task_id) {
-            state.pending.remove(&agent_id);
-            state.pending.is_empty()
+            mark_assurance_approved(state, &agent_id)
         } else {
             return;
         };
@@ -3451,38 +3657,26 @@ impl Conductor {
                 self.advance_through_gate5(&mut task).await;
             }
         } else {
-            // Bundle all feedback into one resolver request (one amend count)
-            use swx_core::message::{Feedback, Severity};
-
-            let max_severity = state
-                .collected_feedback
-                .iter()
-                .map(|(_, fb)| match fb.severity {
-                    Severity::Blocker => 4u8,
-                    Severity::Major => 3,
-                    Severity::Minor => 2,
-                    Severity::Suggestion => 1,
-                })
-                .max()
-                .unwrap_or(1);
-            let severity = match max_severity {
-                4 => Severity::Blocker,
-                3 => Severity::Major,
-                2 => Severity::Minor,
-                _ => Severity::Suggestion,
+            let scope_context = if let Some(task) = self.load_task(&task_id).await {
+                format!(
+                    "Sub-task scope:\n- Review ONLY this sub-task, not the whole project.\n- Files changed by this task:\n{}\n- The review and amend flow is scoped to this sub-task's isolated outputs. Only amend for issues in these files or issues directly caused by them.",
+                    format_task_output_scope(&task)
+                )
+            } else {
+                "Sub-task scope unavailable; prefer amend only for issues tied to the implementation summary and changed files called out by reviewers.".into()
             };
 
-            let combined_description = state
-                .collected_feedback
-                .iter()
-                .map(|(agent, fb)| format!("[{}] ({:?}) {}", agent, fb.severity, fb.description))
-                .collect::<Vec<_>>()
-                .join("\n\n---\n\n");
+            let round_outcome = bundle_assurance_round(&scope_context, &state.collected_feedback);
+            let bundled_severity = match &round_outcome {
+                AssuranceRoundOutcome::AllApproved => Severity::Suggestion,
+                AssuranceRoundOutcome::ForceAmend(bundled) => bundled.severity.clone(),
+                AssuranceRoundOutcome::SendToResolver(bundled) => bundled.severity.clone(),
+            };
 
             info!(
                 task = %task_id,
                 feedback_count = state.collected_feedback.len(),
-                severity = ?severity,
+                severity = ?bundled_severity,
                 "bundled assurance feedback into single resolver request"
             );
 
@@ -3521,10 +3715,10 @@ impl Conductor {
                                 task_id,
                                 None,
                                 "skill_invoked",
-                                Some(format!(
-                                    "security finding: skill {} {}",
+                                Some(format_skill_invocation_detail(
+                                    "security finding",
                                     skill_id,
-                                    if result.success { "passed" } else { "failed" }
+                                    &result,
                                 )),
                             )
                             .await;
@@ -3533,22 +3727,36 @@ impl Conductor {
                 }
             }
 
-            let bundled = Feedback {
-                severity,
-                location: state.collected_feedback[0].1.location.clone(),
-                description: combined_description,
-                evidence: String::new(),
-                recommendation: "Address all issues listed above.".to_string(),
-            };
-
-            let resolver_msg = Message::new(
-                AgentId::Conductor,
-                AgentId::Resolver,
-                MessageKind::Feedback,
-                task_id,
-                MessagePayload::Feedback(bundled),
-            );
-            self.route_to_agent_nonblocking(&resolver_msg);
+            match round_outcome {
+                AssuranceRoundOutcome::AllApproved => unreachable!("handled above"),
+                AssuranceRoundOutcome::ForceAmend(bundled) => {
+                    warn!(
+                        task = %task_id,
+                        "blocker assurance feedback detected; bypassing resolver defer path and forcing amend"
+                    );
+                    let amend_msg = Message::new(
+                        AgentId::Resolver,
+                        AgentId::Conductor,
+                        MessageKind::Status,
+                        task_id,
+                        MessagePayload::Status {
+                            state: "amend".into(),
+                            detail: Some(bundled.description),
+                        },
+                    );
+                    self.handle_amend(&amend_msg).await;
+                }
+                AssuranceRoundOutcome::SendToResolver(bundled) => {
+                    let resolver_msg = Message::new(
+                        AgentId::Conductor,
+                        AgentId::Resolver,
+                        MessageKind::Feedback,
+                        task_id,
+                        MessagePayload::Feedback(bundled.feedback),
+                    );
+                    self.route_to_agent_nonblocking(&resolver_msg);
+                }
+            }
         }
     }
 
@@ -3563,48 +3771,35 @@ impl Conductor {
         .await;
 
         if let Some(state) = self.assurance_state.get_mut(&task_id) {
-            state.pending.remove(&agent_id);
+            remove_pending_assurance_agent(state, &agent_id);
         }
-        self.escalate_to_arbiter_hold(task_id, &format!("{:?} review parse error", agent_id))
-            .await;
+        let reason = assurance_parse_error_reason(&agent_id);
+        self.escalate_to_arbiter_hold(task_id, &reason).await;
     }
 
     /// Run Gate 5 and advance task to Approved, then route to @merger or direct Merged.
     async fn advance_through_gate5(&mut self, task: &mut Task) {
         let gate5_result = self.gatekeeper.check_gate5(task).await;
 
-        if !gate5_result.passed() {
-            warn!(task = %task.id, output = %gate5_result.output, "gate 5 failed");
-            self.emit_state_change(
-                task.id,
-                task.agent.clone(),
-                "gate5_failed",
-                Some(format!("gate 5: {}", gate5_result.output)),
-            )
-            .await;
-            // Gate 5 failures are structural (prerequisite not met), not quality issues.
-            // Escalate so the user can see what's wrong rather than silently stalling.
-            self.escalate_to_arbiter_hold(
-                task.id,
-                &format!("gate 5 failed: {}", gate5_result.output),
-            )
-            .await;
-            return;
+        match gate5_decision(gate5_result.passed(), &gate5_result.output) {
+            Gate5Decision::Hold { reason, detail } => {
+                warn!(task = %task.id, output = %gate5_result.output, "gate 5 failed");
+                self.emit_state_change(task.id, task.agent.clone(), "gate5_failed", Some(detail))
+                    .await;
+                self.escalate_to_arbiter_hold(task.id, &reason).await;
+                return;
+            }
+            Gate5Decision::Approve { detail } => {
+                info!(task = %task.id, "gate 5 passed, advancing to Approved");
+                if let Err(e) = task.transition(TaskState::Approved) {
+                    error!(task = %task.id, error = %e, "failed to transition task to Approved");
+                    return;
+                }
+                self.update_task_in_store(task).await;
+                self.emit_state_change(task.id, task.agent.clone(), "approved", Some(detail))
+                    .await;
+            }
         }
-
-        info!(task = %task.id, "gate 5 passed, advancing to Approved");
-        if let Err(e) = task.transition(TaskState::Approved) {
-            error!(task = %task.id, error = %e, "failed to transition task to Approved");
-            return;
-        }
-        self.update_task_in_store(task).await;
-        self.emit_state_change(
-            task.id,
-            task.agent.clone(),
-            "approved",
-            Some("gate 5 passed, all assurance agents approved".into()),
-        )
-        .await;
 
         // Invoke PrReady skill triggers (pre-merge-checklist) now that all gates passed
         {
@@ -3643,10 +3838,8 @@ impl Conductor {
                             task.id,
                             task.agent.clone(),
                             "skill_invoked",
-                            Some(format!(
-                                "pr_ready: skill {} {}",
-                                skill_id,
-                                if result.success { "passed" } else { "failed" }
+                            Some(format_skill_invocation_detail(
+                                "pr_ready", skill_id, &result,
                             )),
                         )
                         .await;
@@ -3659,80 +3852,74 @@ impl Conductor {
     }
 
     async fn continue_after_approval(&mut self, task: &mut Task) {
-        // Sub-tasks share the parent's worktree branch — skip individual merge.
-        // Only the parent task should be merged once all sub-tasks complete.
-        if let Some(parent_id) = task.parent_id {
-            info!(
-                task = %task.id,
-                "sub-task approved, skipping individual merge (parent branch will be merged)"
-            );
-            if let Err(e) = task.transition(TaskState::Merged) {
-                error!(task = %task.id, error = %e, "failed to transition sub-task to Merged");
-                return;
-            }
-            self.update_task_in_store(task).await;
-            self.emit_state_change(
-                task.id,
-                task.agent.clone(),
-                "merged",
-                Some("sub-task merged (commits on parent branch)".into()),
-            )
-            .await;
-            self.post_merge_actions(task, None).await;
-
-            // Check if any blocked siblings can now be unblocked
-            self.try_unblock_dependents(task.id).await;
-
-            // Check if all sibling sub-tasks are now terminal (Closed/Cancelled)
-            // If so, unblock and advance the parent task
-            self.try_complete_parent(parent_id).await;
-            return;
-        }
-
-        // Route to @merger if registered, otherwise direct merge.
-        if self.agents.contains_key(&AgentId::Merger) {
-            let branch = task
-                .branch
-                .clone()
-                .unwrap_or_else(|| format!("task/{}", task.id));
-            let repo_path = {
-                let per_task = if let Some(ref shared) = self.shared_task_project_roots {
-                    let roots = shared.lock().await;
-                    roots.get(&task.id).cloned()
-                } else {
-                    None
-                };
-                per_task.or_else(|| self.project_root.clone())
+        let repo_path = if task.parent_id.is_none() && self.agents.contains_key(&AgentId::Merger) {
+            let per_task = if let Some(ref shared) = self.shared_task_project_roots {
+                let roots = shared.lock().await;
+                roots.get(&task.id).cloned()
+            } else {
+                None
             };
-            let merge_msg = Message::new(
-                AgentId::Conductor,
-                AgentId::Merger,
-                MessageKind::MergeRequest,
-                task.id,
-                MessagePayload::MergeRequest {
-                    branch,
-                    target: self.config.merge_target.clone(),
-                    repo_path,
-                },
-            );
-            info!(task = %task.id, "routing to @merger for git merge");
-            self.route_to_agent_nonblocking(&merge_msg);
-            return;
-        }
+            per_task.or_else(|| self.project_root.clone())
+        } else {
+            None
+        };
 
-        // No merger registered — direct merge (backward compat)
-        info!(
-            task = %task.id,
-            "advancing to Merged (no @merger registered, direct transition)"
-        );
-        if let Err(e) = task.transition(TaskState::Merged) {
-            error!(task = %task.id, error = %e, "failed to transition task to Merged");
-            return;
+        match continuation_after_approval(
+            task,
+            self.agents.contains_key(&AgentId::Merger),
+            &self.config.merge_target,
+            repo_path,
+        ) {
+            ApprovalContinuation::SubtaskMerged { parent_id, detail } => {
+                info!(
+                    task = %task.id,
+                    "sub-task approved, skipping individual merge (parent branch will be merged)"
+                );
+                if let Err(e) = task.transition(TaskState::Merged) {
+                    error!(task = %task.id, error = %e, "failed to transition sub-task to Merged");
+                    return;
+                }
+                self.update_task_in_store(task).await;
+                self.emit_state_change(task.id, task.agent.clone(), "merged", Some(detail))
+                    .await;
+                self.post_merge_actions(task, None).await;
+                self.try_unblock_dependents(task.id).await;
+                self.try_complete_parent(parent_id).await;
+            }
+            ApprovalContinuation::RequestMerge {
+                branch,
+                target,
+                repo_path,
+            } => {
+                let merge_msg = Message::new(
+                    AgentId::Conductor,
+                    AgentId::Merger,
+                    MessageKind::MergeRequest,
+                    task.id,
+                    MessagePayload::MergeRequest {
+                        branch,
+                        target,
+                        repo_path,
+                    },
+                );
+                info!(task = %task.id, "routing to @merger for git merge");
+                self.route_to_agent_nonblocking(&merge_msg);
+            }
+            ApprovalContinuation::DirectMerge { detail } => {
+                info!(
+                    task = %task.id,
+                    "advancing to Merged (no @merger registered, direct transition)"
+                );
+                if let Err(e) = task.transition(TaskState::Merged) {
+                    error!(task = %task.id, error = %e, "failed to transition task to Merged");
+                    return;
+                }
+                self.update_task_in_store(task).await;
+                self.emit_state_change(task.id, task.agent.clone(), "merged", detail)
+                    .await;
+                self.post_merge_actions(task, None).await;
+            }
         }
-        self.update_task_in_store(task).await;
-        self.emit_state_change(task.id, task.agent.clone(), "merged", None)
-            .await;
-        self.post_merge_actions(task, None).await;
     }
 
     /// Post-merge verification and cleanup after a task reaches Merged.
@@ -3742,68 +3929,39 @@ impl Conductor {
         // Cleanup intermediate review state. Keep the handoff summary until the
         // terminal cleanup path so post-merge side effects still have access.
         self.assurance_state.remove(&task.id);
-        let mut success_task: Option<Task> = None;
+        let success_task: Option<Task>;
 
-        // Gate 6: Post-Merge Verification
-        // Run verification on target branch if worktree path is available.
         let worktree_path = self.worktree_paths.get(&task.id).cloned();
         if let Some(ref wt) = worktree_path {
             let gate6_result = self.gatekeeper.check_gate6(task, wt).await;
-            if gate6_result.passed() {
-                info!(task = %task.id, "gate 6 passed: post-merge verified");
-                // Send post-merge verify request to @resolver for final verification
-                if let Some(resolvers) = self.agents.get(&AgentId::Resolver) {
-                    if let Some(resolver) = resolvers.first() {
-                        let msg = Message::new(
-                            AgentId::Conductor,
-                            AgentId::Resolver,
-                            MessageKind::PostMergeVerifyRequest,
-                            task.id,
-                            MessagePayload::PostMergeVerifyRequest {
-                                branch: self.config.merge_target.clone(),
-                                merge_commit: String::new(),
-                            },
-                        );
-                        let _ = resolver.send(msg).await;
-                    }
-                }
-                // Transition to Verified
-                let mut task_mut = task.clone();
-                if let Err(e) = task_mut.transition(TaskState::Verified) {
-                    error!(task = %task.id, error = %e, "failed to transition to Verified");
-                } else {
-                    self.update_task_in_store(&task_mut).await;
-                    // Verified → Closed
-                    let mut closed_task = task_mut.clone();
-                    if let Err(e) = closed_task.transition(TaskState::Closed) {
-                        error!(task = %task.id, error = %e, "failed to transition to Closed");
-                    } else {
-                        self.update_task_in_store(&closed_task).await;
-                        if let Some(sha) = merge_commit.filter(|sha| !sha.is_empty()) {
-                            self.github_create_pr(task, sha).await;
-                        }
-                        info!(task = %task.id, "task closed after gate 6 verification");
-                        success_task = Some(closed_task);
-                    }
-                }
+            let outcome = if gate6_result.passed() {
+                outcome_for_passed_gate6()
             } else {
-                let gate6_output = gate6_result.output.clone();
-                let mut task_mut = task.clone();
-                task_mut.gate6_failure_count = task_mut.gate6_failure_count.saturating_add(1);
+                let next_failure_count = task.gate6_failure_count.saturating_add(1);
+                outcome_for_failed_gate6(&gate6_result.output, next_failure_count)
+            };
 
-                if task_mut.gate6_failure_count <= 1 {
-                    // First Gate 6 failure: re-dispatch to the original execution agent
-                    // with the error output appended (same pattern as Gate 3 failure).
+            match outcome {
+                PostMergeOutcome::VerifiedAndClose => {
+                    let plan = successful_plan_for_verified_close(&self.config.merge_target);
+                    success_task = self
+                        .apply_successful_post_merge_plan(task, merge_commit, &plan)
+                        .await;
+                }
+                PostMergeOutcome::RetryExecution { detail } => {
+                    let gate6_output = gate6_result.output.clone();
+                    let mut task_mut = task.clone();
+                    task_mut.gate6_failure_count = task_mut.gate6_failure_count.saturating_add(1);
+
                     warn!(task = %task.id, output = %gate6_output, "gate 6 failed (attempt 1): re-dispatching to agent");
                     self.emit_state_change(
                         task.id,
                         task.agent.clone(),
                         "gate6_failed",
-                        Some(truncate_output(&gate6_output, 200)),
+                        Some(detail),
                     )
                     .await;
 
-                    // Transition Merged -> Amending -> InProgress for re-dispatch
                     if let Err(e) = task_mut.transition(TaskState::Amending {
                         attempt: task_mut.amend_count + 1,
                     }) {
@@ -3822,39 +3980,26 @@ impl Conductor {
 
                     self.dispatch_gate6_retry_assignment(&task_mut, &gate6_output)
                         .await;
-                    // Return early — don't run reflection/cleanup since the task is being retried
                     return;
-                } else {
-                    // Second Gate 6 failure: fail closed. There is no automatic
-                    // revert path here, so holding the task is safer than
-                    // leaving it stranded in Reverting.
-                    let reason = format!(
-                        "gate 6 failed after retry; merged changes may need manual revert: {}",
-                        truncate_output(&gate6_output, 500)
-                    );
+                }
+                PostMergeOutcome::Hold { reason } => {
                     warn!(task = %task.id, %reason, "gate 6 failed (attempt 2): escalating");
                     self.escalate_to_arbiter_hold(task.id, &reason).await;
                     return;
                 }
+                PostMergeOutcome::CloseWithoutVerification => {
+                    unreachable!("verified worktree path should not skip gate 6");
+                }
             }
         } else {
-            // No worktree path: skip Gate 6, proceed to Verified → Closed
-            info!(task = %task.id, "no worktree path for gate 6, skipping verification");
-            let mut task_mut = task.clone();
-            if let Err(e) = task_mut.transition(TaskState::Verified) {
-                error!(task = %task.id, error = %e, "failed to transition to Verified (no worktree)");
-            } else {
-                self.update_task_in_store(&task_mut).await;
-                let mut closed_task = task_mut.clone();
-                if let Err(e) = closed_task.transition(TaskState::Closed) {
-                    error!(task = %task.id, error = %e, "failed to transition to Closed (no worktree)");
-                } else {
-                    self.update_task_in_store(&closed_task).await;
-                    if let Some(sha) = merge_commit.filter(|sha| !sha.is_empty()) {
-                        self.github_create_pr(task, sha).await;
-                    }
-                    success_task = Some(closed_task);
+            match outcome_for_missing_worktree() {
+                PostMergeOutcome::CloseWithoutVerification => {
+                    let plan = successful_plan_for_close_without_verification();
+                    success_task = self
+                        .apply_successful_post_merge_plan(task, merge_commit, &plan)
+                        .await;
                 }
+                _ => unreachable!("missing worktree only produces close-without-verification"),
             }
         }
 
@@ -3863,19 +4008,77 @@ impl Conductor {
         }
     }
 
+    async fn apply_successful_post_merge_plan(
+        &mut self,
+        task: &Task,
+        merge_commit: Option<&str>,
+        plan: &SuccessfulPostMergePlan,
+    ) -> Option<Task> {
+        let effect = match prepare_successful_post_merge_effect(task, plan) {
+            Ok(effect) => effect,
+            Err(e) => {
+                error!(task = %task.id, error = %e, "failed to prepare successful post-merge transitions");
+                return None;
+            }
+        };
+
+        if effect.verification_skipped {
+            info!(task = %task.id, "no worktree path for gate 6, skipping verification");
+        } else {
+            info!(task = %task.id, "gate 6 passed: post-merge verified");
+        }
+
+        if let Some(request) = &effect.verify_request {
+            if let Some(resolvers) = self.agents.get(&AgentId::Resolver) {
+                if let Some(resolver) = resolvers.first() {
+                    let msg = Message::new(
+                        AgentId::Conductor,
+                        AgentId::Resolver,
+                        MessageKind::PostMergeVerifyRequest,
+                        task.id,
+                        MessagePayload::PostMergeVerifyRequest {
+                            branch: request.branch.clone(),
+                            merge_commit: request.merge_commit.clone(),
+                        },
+                    );
+                    let _ = resolver.send(msg).await;
+                }
+            }
+        }
+
+        self.update_task_in_store(&effect.verified_task).await;
+        self.update_task_in_store(&effect.closed_task).await;
+
+        if let Some(sha) = merge_commit.filter(|sha| !sha.is_empty()) {
+            self.github_create_pr(task, sha).await;
+        }
+        if effect.verification_skipped {
+            info!(task = %task.id, "task closed after skipping gate 6 verification");
+        } else {
+            info!(task = %task.id, "task closed after gate 6 verification");
+        }
+        Some(effect.closed_task)
+    }
+
     async fn finalize_successful_task(&mut self, task: &Task) {
-        // Unblock any sibling sub-tasks that depended on this task
-        // (only relevant for sub-tasks that have a parent)
-        if task.parent_id.is_some() {
+        let plan = successful_task_maintenance_plan(
+            task,
+            self.tasks_since_evolution,
+            self.tasks_since_scaffold_evolution,
+            self.tasks_since_consolidation,
+            self.tasks_since_library_curation,
+            &self.evolution_config,
+            self.library_config.as_ref(),
+        );
+
+        if plan.unblock_dependents {
             self.try_unblock_dependents(task.id).await;
         }
 
-        // Reflection: terminal state (task completed successfully)
         self.send_reflection_request(task, "pass", false).await;
         self.cleanup_task_maps(task.id);
 
-        // Check if it's time to trigger skill evolution
-        self.tasks_since_evolution += 1;
+        self.tasks_since_evolution = plan.next_tasks_since_evolution;
         tracing::debug!(
             counter = self.tasks_since_evolution,
             threshold = self.evolution_config.evolution_interval,
@@ -3883,13 +4086,11 @@ impl Conductor {
             self.tasks_since_evolution,
             self.evolution_config.evolution_interval
         );
-        if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
-            self.tasks_since_evolution = 0;
+        if plan.trigger_skill_evolution {
             self.send_skill_evolve_request(task).await;
         }
 
-        // Check if it's time to trigger scaffold evolution
-        self.tasks_since_scaffold_evolution += 1;
+        self.tasks_since_scaffold_evolution = plan.next_tasks_since_scaffold_evolution;
         tracing::debug!(
             counter = self.tasks_since_scaffold_evolution,
             threshold = self.evolution_config.scaffold_evolution_interval,
@@ -3897,14 +4098,11 @@ impl Conductor {
             self.tasks_since_scaffold_evolution,
             self.evolution_config.scaffold_evolution_interval
         );
-        if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval
-        {
-            self.tasks_since_scaffold_evolution = 0;
+        if plan.trigger_scaffold_evolution {
             self.send_scaffold_evolve_request(task).await;
         }
 
-        // Check if it's time to trigger memory consolidation
-        self.tasks_since_consolidation += 1;
+        self.tasks_since_consolidation = plan.next_tasks_since_consolidation;
         tracing::debug!(
             counter = self.tasks_since_consolidation,
             threshold = self.evolution_config.consolidation_interval,
@@ -3912,27 +4110,123 @@ impl Conductor {
             self.tasks_since_consolidation,
             self.evolution_config.consolidation_interval
         );
-        if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
-            self.tasks_since_consolidation = 0;
+        if plan.trigger_consolidation {
             self.send_consolidate_request(task).await;
         }
 
-        // Library curation trigger
-        self.tasks_since_library_curation += 1;
-        if let Some(ref library_config) = self.library_config {
-            if library_config.enabled
-                && self.tasks_since_library_curation >= library_config.promotion_interval
-            {
-                self.tasks_since_library_curation = 0;
-                self.send_library_curate_request(task);
-            }
+        self.tasks_since_library_curation = plan.next_tasks_since_library_curation;
+        if plan.trigger_library_curation {
+            self.send_library_curate_request(task);
         }
 
-        // Monitor applied evolutions for auto-rollback (success path)
         self.monitor_evolutions(true).await;
-
-        // Cleanup worktree for completed task
         self.cleanup_worktree(&task.id).await;
+    }
+
+    async fn apply_failure_maintenance_plan(&mut self, task: &Task, reason_label: &str) {
+        let plan = failure_task_maintenance_plan(
+            self.tasks_since_evolution,
+            self.tasks_since_scaffold_evolution,
+            self.tasks_since_consolidation,
+            self.tasks_since_library_curation,
+            &self.evolution_config,
+            self.library_config.as_ref(),
+        );
+
+        self.tasks_since_evolution = plan.next_tasks_since_evolution;
+        tracing::debug!(
+            counter = self.tasks_since_evolution,
+            threshold = self.evolution_config.evolution_interval,
+            "skill evolution ({}): {}/{} tasks since last run",
+            reason_label,
+            self.tasks_since_evolution,
+            self.evolution_config.evolution_interval
+        );
+        if plan.trigger_skill_evolution {
+            self.send_skill_evolve_request(task).await;
+        }
+
+        self.tasks_since_scaffold_evolution = plan.next_tasks_since_scaffold_evolution;
+        tracing::debug!(
+            counter = self.tasks_since_scaffold_evolution,
+            threshold = self.evolution_config.scaffold_evolution_interval,
+            "scaffold evolution ({}): {}/{} tasks since last run",
+            reason_label,
+            self.tasks_since_scaffold_evolution,
+            self.evolution_config.scaffold_evolution_interval
+        );
+        if plan.trigger_scaffold_evolution {
+            self.send_scaffold_evolve_request(task).await;
+        }
+
+        self.tasks_since_consolidation = plan.next_tasks_since_consolidation;
+        tracing::debug!(
+            counter = self.tasks_since_consolidation,
+            threshold = self.evolution_config.consolidation_interval,
+            "memory consolidation ({}): {}/{} tasks since last run",
+            reason_label,
+            self.tasks_since_consolidation,
+            self.evolution_config.consolidation_interval
+        );
+        if plan.trigger_consolidation {
+            self.send_consolidate_request(task).await;
+        }
+
+        self.tasks_since_library_curation = plan.next_tasks_since_library_curation;
+        if plan.trigger_library_curation {
+            self.send_library_curate_request(task);
+        }
+    }
+
+    async fn invoke_triggered_skills_for_task(
+        &mut self,
+        task: &Task,
+        worktree_path: &std::path::Path,
+        actions: &[&str],
+        skill_detail_prefix: &str,
+    ) {
+        let file_paths: Vec<String> = task_output_files(task);
+        let trigger_result = self
+            .gatekeeper
+            .check_triggers_with_actions(&file_paths, actions);
+
+        if trigger_result.skills_to_invoke.is_empty() {
+            return;
+        }
+
+        if let Some(registry) = self.skill_registry() {
+            for skill_id in &trigger_result.skills_to_invoke {
+                let result = self
+                    .gatekeeper
+                    .invoke_skill(skill_id, &registry, worktree_path)
+                    .await;
+                info!(
+                    task = %task.id,
+                    skill = %skill_id,
+                    success = result.success,
+                    scripts = result.scripts_run.len(),
+                    "skill invocation complete"
+                );
+                self.task_skills_invoked
+                    .entry(task.id)
+                    .or_default()
+                    .push(skill_id.clone());
+                self.record_skill_invocation(skill_id, result.success);
+                self.emit_state_change(
+                    task.id,
+                    task.agent.clone(),
+                    "skill_invoked",
+                    Some(format_skill_invocation_detail(
+                        skill_detail_prefix,
+                        skill_id,
+                        &result,
+                    )),
+                )
+                .await;
+            }
+        } else {
+            warn!(task = %task.id, "skill triggers detected but no skill registry configured");
+        }
     }
 
     /// Remove the worktree for a task if one exists.
@@ -4088,37 +4382,13 @@ impl Conductor {
                     .await;
 
                     let agent = t.agent.clone().unwrap_or(AgentId::Backend);
-                    // Resolve worktree path: try cached path, then parent's cached path,
-                    // then resolve from disk (handles daemon restart where blocked tasks
-                    // didn't get their worktree paths cached during recovery).
-                    let mut worktree = self
-                        .worktree_paths
-                        .get(&t.id)
-                        .cloned()
-                        .or_else(|| self.worktree_paths.get(&parent_id).cloned());
-                    if worktree.is_none() {
-                        let project_root =
-                            t.project_path.as_deref().or(self.project_root.as_deref());
-                        if let Some(root) = project_root {
-                            let wt = root.join(".worktrees").join(parent_id.to_string());
-                            if wt.exists() {
-                                info!(task = %t.id, parent = %parent_id, path = %wt.display(),
-                                      "resolved worktree from disk for unblocked sub-task");
-                                self.worktree_paths.insert(t.id, wt.clone());
-                                self.worktree_paths.insert(parent_id, wt.clone());
-                                worktree = Some(wt);
-                            }
-                        }
-                    }
+                    let worktree = self.worktree_paths.get(&t.id).cloned();
                     self.route_classified_sub_task(t.id, &t.description, &worktree, agent)
                         .await;
                 }
                 DependencyStatus::Waiting => {}
                 DependencyStatus::Failed(failed) => {
-                    let reason = format!(
-                        "dependent task blocked by failed prerequisite: {}",
-                        failed.join(", ")
-                    );
+                    let reason = dependent_task_blocked_reason(&failed);
                     warn!(task = %sibling.id, %reason, "cannot unblock dependent task");
                     Box::pin(self.escalate_to_arbiter_hold(sibling.id, &reason)).await;
                 }
@@ -4376,7 +4646,7 @@ impl Conductor {
                             "INTEGRATION FIX: The complete project fails to build after \
                             all sub-tasks merged.\nBuild errors:\n{}\n\n\
                             Fix these compilation/type errors in the worktree. \
-                            Read .swx/docs/architecture.md for type contracts. \
+                            Read .swx/runtime-docs/architecture.md for type contracts. \
                             Search for existing type definitions before creating new ones. \
                             Import types from the shared types file — do NOT redefine them.",
                             result.output
@@ -4458,6 +4728,23 @@ impl Conductor {
             "merge failed".into()
         };
 
+        if merge_failure_requires_external_cleanup(&detail) {
+            let reason = format!(
+                "merge blocked by dirty target worktree outside the task branch: {}",
+                detail
+            );
+            warn!(task = %task_id, %reason, "merge requires external cleanup");
+            self.emit_state_change(
+                task_id,
+                Some(AgentId::Merger),
+                "merge_blocked_dirty_target",
+                Some("target repo has local changes or untracked files that would be overwritten by merge".into()),
+            )
+            .await;
+            self.escalate_to_arbiter_hold(task_id, &reason).await;
+            return;
+        }
+
         // Route merge failures through the amend cycle so the execution agent
         // can fix the issue (resolve conflicts, push missing commits, etc.)
         // instead of dead-ending in ArbiterHold.
@@ -4492,134 +4779,52 @@ impl Conductor {
             None => return,
         };
 
-        // Debounce: if task is already InProgress (agent working on previous amend),
-        // don't burn an amend count. Feedback will be addressed in the next review cycle.
-        if matches!(task.state, TaskState::InProgress) {
-            info!(
-                task = %task_id,
-                "amend requested but agent is already working (InProgress), skipping to avoid burning amend count"
-            );
-            self.emit_state_change(
-                task_id,
-                task.agent,
-                "amend_debounced",
-                Some(
-                    "feedback received while agent is working, will be addressed in next cycle"
-                        .into(),
-                ),
-            )
-            .await;
-            return;
-        }
-
-        // Get current amend attempt count (persistent counter on Task struct)
-        let current_attempt = task.amend_count;
-
         let max = self.config.max_amend_attempts;
 
-        if current_attempt >= max {
-            // At limit: escalate to ArbiterHold
-            let reason = format!("max amendment attempts ({}) exceeded", max);
-            warn!(task = %task_id, %reason);
-            self.escalate_to_arbiter_hold(task_id, &reason).await;
-            return;
-        }
+        match prepare_reviewer_amend_action(&task, &feedback_detail, max) {
+            ReviewerAmendAction::Debounced => {
+                info!(
+                    task = %task_id,
+                    "amend requested but agent is already working (InProgress), skipping to avoid burning amend count"
+                );
+                self.emit_state_change(
+                    task_id,
+                    task.agent,
+                    "amend_debounced",
+                    Some(
+                        "feedback received while agent is working, will be addressed in next cycle"
+                            .into(),
+                    ),
+                )
+                .await;
+            }
+            ReviewerAmendAction::Escalate { reason } => {
+                warn!(task = %task_id, %reason);
+                self.escalate_to_arbiter_hold(task_id, &reason).await;
+            }
+            ReviewerAmendAction::Amend {
+                new_attempt,
+                state_detail,
+                active_feedback,
+            } => {
+                info!(task = %task_id, attempt = new_attempt, max = max, "amending task");
 
-        task.amend_count += 1;
-        let new_attempt = task.amend_count;
-        info!(task = %task_id, attempt = new_attempt, max = max, "amending task");
+                // Reflection: failed attempt (reviewer feedback triggered amend)
+                self.send_reflection_request(&task, "fail:reviewer_feedback:review", true)
+                    .await;
 
-        // InReview -> Amending
-        if let Err(e) = task.transition(TaskState::Amending {
-            attempt: new_attempt,
-        }) {
-            error!(task = %task_id, error = %e, "failed to transition task to Amending");
-            return;
-        }
-        self.update_task_in_store(&task).await;
-
-        // Amending -> InProgress
-        if let Err(e) = task.transition(TaskState::InProgress) {
-            error!(task = %task_id, error = %e, "failed to transition task to InProgress");
-            return;
-        }
-        self.update_task_in_store(&task).await;
-        self.emit_state_change(
-            task_id,
-            task.agent.clone(),
-            "amending",
-            Some(format!(
-                "attempt {}/{}: {}",
-                new_attempt, max, feedback_detail
-            )),
-        )
-        .await;
-
-        // Reflection: failed attempt (reviewer feedback triggered amend)
-        self.send_reflection_request(&task, "fail:reviewer_feedback:review", true)
-            .await;
-
-        // Count reviewer amend cycles toward evolution/consolidation triggers
-        self.tasks_since_evolution += 1;
-        tracing::debug!(
-            counter = self.tasks_since_evolution,
-            threshold = self.evolution_config.evolution_interval,
-            "skill evolution (reviewer amend): {}/{} tasks since last run",
-            self.tasks_since_evolution,
-            self.evolution_config.evolution_interval
-        );
-        if self.tasks_since_evolution >= self.evolution_config.evolution_interval {
-            self.tasks_since_evolution = 0;
-            self.send_skill_evolve_request(&task).await;
-        }
-        self.tasks_since_scaffold_evolution += 1;
-        tracing::debug!(
-            counter = self.tasks_since_scaffold_evolution,
-            threshold = self.evolution_config.scaffold_evolution_interval,
-            "scaffold evolution (reviewer amend): {}/{} tasks since last run",
-            self.tasks_since_scaffold_evolution,
-            self.evolution_config.scaffold_evolution_interval
-        );
-        if self.tasks_since_scaffold_evolution >= self.evolution_config.scaffold_evolution_interval
-        {
-            self.tasks_since_scaffold_evolution = 0;
-            self.send_scaffold_evolve_request(&task).await;
-        }
-        self.tasks_since_consolidation += 1;
-        tracing::debug!(
-            counter = self.tasks_since_consolidation,
-            threshold = self.evolution_config.consolidation_interval,
-            "memory consolidation (reviewer amend): {}/{} tasks since last run",
-            self.tasks_since_consolidation,
-            self.evolution_config.consolidation_interval
-        );
-        if self.tasks_since_consolidation >= self.evolution_config.consolidation_interval {
-            self.tasks_since_consolidation = 0;
-            self.send_consolidate_request(&task).await;
-        }
-
-        // Library curation trigger
-        self.tasks_since_library_curation += 1;
-        if let Some(ref library_config) = self.library_config {
-            if library_config.enabled
-                && self.tasks_since_library_curation >= library_config.promotion_interval
-            {
-                self.tasks_since_library_curation = 0;
-                self.send_library_curate_request(&task);
+                self.apply_failure_maintenance_plan(&task, "reviewer amend")
+                    .await;
+                self.apply_retry_amend_cycle(
+                    &mut task,
+                    new_attempt,
+                    state_detail,
+                    active_feedback,
+                    "amend",
+                )
+                .await;
             }
         }
-
-        // Reset token budget for the amend attempt (previous budget may be exhausted)
-        self.gateway
-            .set_task_budget(&task_id.to_string(), self.task_budget_default)
-            .await;
-
-        let active_feedback = format!(
-            "[Amendment attempt {}/{}]: {}",
-            new_attempt, max, feedback_detail
-        );
-        self.dispatch_contextual_retry_assignment(&task, &active_feedback, "amend")
-            .await;
     }
 
     /// Handle defer: log deferral, clear assurance state, run Gate 5 to advance.
@@ -4640,6 +4845,15 @@ impl Conductor {
 
     /// Escalate task to ArbiterHold state.
     async fn escalate_to_arbiter_hold(&mut self, task_id: TaskId, reason: &str) {
+        self.set_task_arbiter_hold(task_id, reason, true).await;
+    }
+
+    async fn set_task_arbiter_hold(
+        &mut self,
+        task_id: TaskId,
+        reason: &str,
+        try_unblock_dependents: bool,
+    ) {
         let mut task = match self.load_task(&task_id).await {
             Some(t) => t,
             None => return,
@@ -4668,9 +4882,11 @@ impl Conductor {
         )
         .await;
 
-        // Unblock any dependents — treat ArbiterHold as terminal for dependency purposes
-        // so the rest of the swarm can continue working
-        self.try_unblock_dependents(task_id).await;
+        if try_unblock_dependents {
+            // Unblock any dependents — treat ArbiterHold as terminal for dependency purposes
+            // so the rest of the swarm can continue working
+            Box::pin(self.try_unblock_dependents(task_id)).await;
+        }
 
         // Reflection: terminal failure (escalated)
         self.send_reflection_request(&task, &format!("fail:{}:escalation", reason), false)
@@ -4766,30 +4982,15 @@ impl Conductor {
         if task.depends_on.is_empty() {
             return DependencyStatus::Ready;
         }
-        let mut failed = Vec::new();
+        let mut dependencies = Vec::with_capacity(task.depends_on.len());
         for dep_id in &task.depends_on {
-            if let Some(dep) = self.load_task(dep_id).await {
-                match dep.state {
-                    TaskState::Closed | TaskState::Verified | TaskState::Merged => {}
-                    TaskState::Cancelled
-                    | TaskState::ArbiterHold { .. }
-                    | TaskState::Reverting
-                    | TaskState::BudgetExhausted { .. }
-                    | TaskState::Escalated { .. } => {
-                        failed.push(format!("{} ({:?})", dep.id, dep.state));
-                    }
-                    _ => return DependencyStatus::Waiting,
-                }
-            } else {
-                return DependencyStatus::Waiting;
-            }
+            let state = self.load_task(dep_id).await.map(|dep| dep.state);
+            dependencies.push(DependencySnapshot {
+                id: dep_id.to_string(),
+                state,
+            });
         }
-
-        if failed.is_empty() {
-            DependencyStatus::Ready
-        } else {
-            DependencyStatus::Failed(failed)
-        }
+        evaluate_dependency_status(&dependencies)
     }
 
     async fn update_task_in_store(&self, task: &Task) {
@@ -5081,6 +5282,49 @@ impl Conductor {
         }
     }
 
+    async fn store_planning_manifest(
+        &self,
+        task_id: TaskId,
+        artifact_type: &str,
+        manifest: &serde_json::Value,
+    ) {
+        match serde_json::to_string_pretty(manifest) {
+            Ok(content) => self.store_artifact(task_id, artifact_type, &content).await,
+            Err(error) => tracing::warn!(
+                task = %task_id,
+                artifact = artifact_type,
+                %error,
+                "failed to serialize planning manifest"
+            ),
+        }
+    }
+
+    async fn load_planning_manifest(
+        &self,
+        task_id: TaskId,
+        artifact_type: &str,
+    ) -> Option<PlanningContractManifest> {
+        let content = self
+            .store
+            .get_artifact(&task_id.to_string(), artifact_type)
+            .await
+            .ok()
+            .flatten()
+            .map(|artifact| artifact.content)?;
+        match serde_json::from_str::<PlanningContractManifest>(&content) {
+            Ok(manifest) => Some(manifest),
+            Err(error) => {
+                tracing::warn!(
+                    task = %task_id,
+                    artifact = artifact_type,
+                    %error,
+                    "failed to parse stored planning manifest"
+                );
+                None
+            }
+        }
+    }
+
     /// Load all planning artifacts for a task (or its parent) and materialize
     /// them as files in the worktree.
     async fn materialize_planning_docs(
@@ -5110,6 +5354,110 @@ impl Conductor {
             }
             Err(e) => {
                 tracing::warn!(task = %task_id, error = %e, "failed to load planning artifacts");
+            }
+        }
+    }
+
+    async fn scrub_ephemeral_planning_docs_for_merge(
+        &self,
+        worktree_path: &std::path::Path,
+    ) -> Result<(), String> {
+        for relative_path in ephemeral_planning_doc_paths() {
+            let relative = relative_path.to_string_lossy().to_string();
+            let absolute = worktree_path.join(&relative_path);
+            if !absolute.exists() {
+                continue;
+            }
+
+            let tracked = swx_git::ops::git(
+                worktree_path,
+                &["ls-files", "--error-unmatch", "--", &relative],
+            )
+            .await
+            .is_ok();
+
+            if tracked {
+                continue;
+            }
+
+            std::fs::remove_file(&absolute).map_err(|error| {
+                format!(
+                    "failed to remove ephemeral planning doc {} before dependency merge: {}",
+                    absolute.display(),
+                    error
+                )
+            })?;
+
+            if let Some(parent) = absolute.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn unstage_ephemeral_planning_docs(
+        &self,
+        worktree_path: &std::path::Path,
+    ) -> Result<(), String> {
+        let relative_paths = ephemeral_planning_doc_paths();
+        let mut reset_args = vec![
+            "reset".to_string(),
+            "-q".to_string(),
+            "HEAD".to_string(),
+            "--".to_string(),
+        ];
+        for relative in &relative_paths {
+            reset_args.push(relative.to_string_lossy().to_string());
+        }
+        let reset_args_ref: Vec<&str> = reset_args.iter().map(|arg| arg.as_str()).collect();
+
+        swx_git::ops::git(worktree_path, &reset_args_ref)
+            .await
+            .map(|_| ())
+            .or_else(|error| {
+                let error_text = error.to_string();
+                // If none of the ephemeral docs are staged, git reset exits non-zero.
+                // Treat that as benign so normal commits can proceed.
+                if error_text.contains("did not match any file(s) known to git")
+                    || error_text.contains("ambiguous argument")
+                {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "failed to unstage ephemeral planning docs before commit: {}",
+                        error
+                    ))
+                }
+            })
+    }
+
+    async fn auto_commit_task_outputs(&self, task_id: TaskId, task: &Task, wt: &std::path::Path) {
+        let agent_name = task
+            .agent
+            .as_ref()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|| "agent".into());
+        let task_title = &task.description;
+        let short_title: String = task_title.chars().take(50).collect();
+        let commit_msg = format!("feat({}): {}", agent_name, short_title);
+
+        match swx_git::ops::git(wt, &["add", "-A"]).await {
+            Ok(_) => {
+                if let Err(error) = self.unstage_ephemeral_planning_docs(wt).await {
+                    warn!(task = %task_id, %error, "failed to unstage ephemeral planning docs");
+                }
+
+                if swx_git::ops::git(wt, &["diff", "--cached", "--quiet"])
+                    .await
+                    .is_err()
+                {
+                    let _ = swx_git::ops::git(wt, &["commit", "-m", &commit_msg]).await;
+                    info!(task = %task_id, "auto-committed agent work in worktree");
+                }
+            }
+            Err(e) => {
+                warn!(task = %task_id, error = %e, "failed to git add in worktree");
             }
         }
     }
@@ -5237,6 +5585,8 @@ impl Conductor {
                                 winner_score
                             ),
                             acceptance_criteria: None,
+                            changed_files: vec![],
+                            review_mode: ReviewMode::SubtaskScoped,
                             worktree_path: self.worktree_paths.get(&task.id).cloned(),
                         },
                     );
@@ -5633,14 +5983,28 @@ fn truncate_output(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    type CapturedReviewCall = StdArc<
+        StdMutex<
+            Option<(
+                String,
+                Option<String>,
+                Vec<String>,
+                ReviewMode,
+                Option<PathBuf>,
+            )>,
+        >,
+    >;
     use super::*;
+    use crate::assurance_policy::{docs_review_relevant, perf_review_relevant};
     use crate::mailbox;
+    use serde_json::json;
+    use std::sync::{Arc as StdArc, Mutex as StdMutex};
     use std::time::Duration;
     use swx_core::agent::AgentState;
-    use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
+    use swx_core::artifact::{Artifact, ArtifactAction, CodeLocation, Sha256};
     use swx_core::config::ConductorConfig;
     use swx_core::id::ProjectId;
-    use swx_core::message::Handoff;
+    use swx_core::message::{Feedback, Handoff, Severity};
     use swx_llm::mock::{MockProvider, MockResponse};
 
     fn test_store() -> SharedStore {
@@ -5655,8 +6019,89 @@ mod tests {
         Arc::new(gw)
     }
 
+    fn test_spec_manifest() -> serde_json::Value {
+        json!({
+            "schema_version": 1,
+            "entities": [
+                {
+                    "name": "SpecContract",
+                    "fields": [
+                        { "name": "value", "required": true, "type": "string" }
+                    ]
+                }
+            ]
+        })
+    }
+
     struct StubAgent {
         id: AgentId,
+    }
+
+    #[test]
+    fn merge_task_outputs_preserves_prior_artifacts_across_amends() {
+        let mut existing = vec![
+            Artifact {
+                path: std::path::PathBuf::from("src/main.ts"),
+                action: ArtifactAction::Created,
+                checksum: Sha256("111".into()),
+                description: "initial".into(),
+            },
+            Artifact {
+                path: std::path::PathBuf::from("index.html"),
+                action: ArtifactAction::Created,
+                checksum: Sha256("222".into()),
+                description: "initial".into(),
+            },
+        ];
+
+        let updates = vec![
+            Artifact {
+                path: std::path::PathBuf::from("tests/main-entry.test.ts"),
+                action: ArtifactAction::Created,
+                checksum: Sha256("333".into()),
+                description: "amend".into(),
+            },
+            Artifact {
+                path: std::path::PathBuf::from("src/main.ts"),
+                action: ArtifactAction::Modified,
+                checksum: Sha256("444".into()),
+                description: "amend".into(),
+            },
+        ];
+
+        merge_task_outputs(&mut existing, &updates);
+
+        assert_eq!(existing.len(), 3);
+        assert!(existing
+            .iter()
+            .any(|a| a.path == std::path::Path::new("index.html")));
+        assert!(existing
+            .iter()
+            .any(|a| a.path == std::path::Path::new("tests/main-entry.test.ts")));
+        let main = existing
+            .iter()
+            .find(|a| a.path == std::path::Path::new("src/main.ts"))
+            .unwrap();
+        assert!(matches!(main.action, ArtifactAction::Modified));
+        assert_eq!(main.checksum.0, "444");
+    }
+
+    #[test]
+    fn dedup_preserve_order_removes_repeated_skill_ids() {
+        let values = vec![
+            "spec-writing-best-practices".to_string(),
+            "spec-writing-best-practices".to_string(),
+            "external-api-knowledge".to_string(),
+            "spec-writing-best-practices".to_string(),
+        ];
+
+        assert_eq!(
+            dedup_preserve_order(&values),
+            vec![
+                "spec-writing-best-practices".to_string(),
+                "external-api-knowledge".to_string(),
+            ]
+        );
     }
 
     #[async_trait::async_trait]
@@ -5681,6 +6126,7 @@ mod tests {
                     limitations: vec![],
                     next_focus: vec![],
                     deviations: vec![],
+                    planning_manifest: None,
                     verification_report: None,
                     tokens_used: 0,
                     tools_used: vec![],
@@ -5729,6 +6175,107 @@ mod tests {
         let loaded = conductor.get_task(&task.id).await;
         assert!(loaded.is_some());
         assert!(matches!(loaded.unwrap().state, TaskState::Assigned));
+    }
+
+    #[tokio::test]
+    async fn planning_handoff_records_unique_skill_invocations_and_tokens() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_inbox_tx, inbox_rx) = mpsc::channel(16);
+        let (event_tx, _event_rx) = broadcast::channel(16);
+        let mut conductor = Conductor::new(
+            inbox_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let mut task = Task::new("plan".into(), "write a spec".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        task.agent = Some(AgentId::Spec);
+        store.insert_task(&task).await.unwrap();
+
+        conductor.planning_state.insert(
+            task.id,
+            PlanningContext {
+                original_description: "write a spec".into(),
+                worktree_path: None,
+                gate1_attempts: 0,
+                gate2_attempts: 0,
+                spec_manifest_attempts: 0,
+                architecture_manifest_attempts: 0,
+            },
+        );
+
+        let msg = Message::new(
+            AgentId::Spec,
+            AgentId::Conductor,
+            MessageKind::Handoff,
+            task.id,
+            MessagePayload::Handoff(Handoff {
+                summary: "## Acceptance Criteria\n1. done\n\n## Edge Cases\n- none\n\n## Non-Functional Requirements\n- fast\n\n## Scope\n- only this".into(),
+                artifacts: vec![Artifact {
+                    path: std::path::PathBuf::from(".swx/runtime-docs/spec.md"),
+                    action: ArtifactAction::Created,
+                    checksum: Sha256("spec".into()),
+                    description: "planning deliverable written by @spec".into(),
+                }],
+                limitations: vec![],
+                next_focus: vec![],
+                deviations: vec![],
+                planning_manifest: Some(test_spec_manifest()),
+                verification_report: None,
+                tokens_used: 1234,
+                tools_used: vec![
+                    "activate_skill".into(),
+                    "submit_deliverable".into(),
+                    "activate_skill".into(),
+                ],
+                skills_invoked: vec![
+                    "spec-writing-best-practices".into(),
+                    "spec-writing-best-practices".into(),
+                    "external-api-knowledge".into(),
+                ],
+            }),
+        );
+
+        conductor.handle_handoff(&msg).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let updated = store.get_task(&task.id).await.unwrap();
+        assert_eq!(updated.tokens_used, 1234);
+        assert!(updated
+            .outputs
+            .iter()
+            .any(|artifact| artifact.path == std::path::Path::new(".swx/runtime-docs/spec.md")));
+
+        let task_skills = conductor.task_skills_invoked.get(&task.id).unwrap();
+        assert_eq!(
+            task_skills,
+            &vec![
+                "spec-writing-best-practices".to_string(),
+                "external-api-knowledge".to_string()
+            ]
+        );
+
+        let task_tools = conductor.task_tools_used.get(&task.id).unwrap();
+        assert_eq!(
+            task_tools,
+            &vec![
+                "activate_skill".to_string(),
+                "submit_deliverable".to_string()
+            ]
+        );
+
+        let stats = store.get_skill_stats().await.unwrap();
+        let mut by_id = std::collections::HashMap::new();
+        for (id, count, success, _) in stats {
+            by_id.insert(id, (count, success));
+        }
+        assert_eq!(by_id.get("spec-writing-best-practices"), Some(&(1, 1)));
+        assert_eq!(by_id.get("external-api-knowledge"), Some(&(1, 1)));
     }
 
     /// Helper: create a conductor with channels, returning (conductor, conductor_tx, outbox_rx, store)
@@ -5904,6 +6451,7 @@ mod tests {
                 limitations: vec![],
                 next_focus: vec![],
                 deviations: vec![],
+                planning_manifest: None,
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
@@ -6062,6 +6610,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dirty_target_merge_conflict_escalates_instead_of_reentering_amend() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let mut task = Task::new("merge".into(), "merge proof".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        let _ = task.transition(TaskState::Approved);
+        task.agent = Some(AgentId::Backend);
+        store.insert_task(&task).await.unwrap();
+
+        let conflict = Message::new(
+            AgentId::Merger,
+            AgentId::Conductor,
+            MessageKind::Status,
+            task.id,
+            MessagePayload::Status {
+                state: "merge_conflict".into(),
+                detail: Some(
+                    "conflict merging task into main: git command failed: error: Your local changes to the following files would be overwritten by merge:\n\tsrc/live_provider_proof.ts\nPlease commit your changes or stash them before you merge.".into(),
+                ),
+            },
+        );
+
+        conductor.handle_merge_failed(&conflict).await;
+
+        let loaded = store.get_task(&task.id).await.unwrap();
+        match loaded.state {
+            TaskState::ArbiterHold { reason } => {
+                assert!(reason.contains("dirty target worktree"));
+            }
+            other => panic!("expected ArbiterHold, got {other:?}"),
+        }
+        assert_eq!(loaded.amend_count, 0);
+    }
+
+    #[tokio::test]
     async fn conductor_sends_reflection_on_merged() {
         use std::time::Duration;
 
@@ -6088,6 +6683,7 @@ mod tests {
                 limitations: vec![],
                 next_focus: vec![],
                 deviations: vec![],
+                planning_manifest: None,
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
@@ -6276,6 +6872,7 @@ mod tests {
                 limitations: vec![],
                 next_focus: vec![],
                 deviations: vec![],
+                planning_manifest: None,
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
@@ -6337,6 +6934,7 @@ mod tests {
                 limitations: vec![],
                 next_focus: vec![],
                 deviations: vec![],
+                planning_manifest: None,
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
@@ -6705,6 +7303,7 @@ mod tests {
                 limitations: vec![],
                 next_focus: vec![],
                 deviations: vec![],
+                planning_manifest: None,
                 verification_report: None,
                 tokens_used: 500_000,
                 tools_used: vec![],
@@ -6792,6 +7391,7 @@ mod tests {
                         limitations: vec![],
                         next_focus: vec![],
                         deviations: vec![],
+                        planning_manifest: None,
                         verification_report: None,
                         tokens_used: 0,
                         tools_used: vec![],
@@ -6846,6 +7446,7 @@ mod tests {
                     limitations: vec![],
                     next_focus: vec![],
                     deviations: vec![],
+                    planning_manifest: None,
                     verification_report: None,
                     tokens_used: 0,
                     tools_used: vec![],
@@ -6959,8 +7560,10 @@ mod tests {
         let (_tx, rx) = mpsc::channel::<Message>(1);
         let (event_tx, _event_rx) = broadcast::channel::<Message>(8);
         let (outbox_tx, _outbox_rx) = mpsc::channel::<Message>(8);
-        let mut config = ConductorConfig::default();
-        config.merge_target = "release/2026.03".into();
+        let config = ConductorConfig {
+            merge_target: "release/2026.03".into(),
+            ..ConductorConfig::default()
+        };
 
         let mut conductor = Conductor::new(rx, event_tx, store.clone(), gateway, config.clone());
         let (seen_tx, mut seen_rx) = mpsc::channel::<Message>(1);
@@ -7211,6 +7814,10 @@ mod tests {
             reason: "waiting for dependencies".into(),
         });
         store.insert_task(&dependent).await.unwrap();
+        let dependent_worktree = tempfile::tempdir().unwrap();
+        conductor
+            .worktree_paths
+            .insert(dependent.id, dependent_worktree.path().to_path_buf());
 
         conductor.try_unblock_dependents(prerequisite.id).await;
 
@@ -7265,6 +7872,10 @@ mod tests {
             reason: "waiting for dependencies".into(),
         });
         store.insert_task(&dependent).await.unwrap();
+        let dependent_worktree = tempfile::tempdir().unwrap();
+        conductor
+            .worktree_paths
+            .insert(dependent.id, dependent_worktree.path().to_path_buf());
 
         conductor.try_unblock_dependents(prerequisite.id).await;
 
@@ -7321,6 +7932,10 @@ mod tests {
             reason: "waiting for dependencies".into(),
         });
         store.insert_task(&dependent).await.unwrap();
+        let dependent_worktree = tempfile::tempdir().unwrap();
+        conductor
+            .worktree_paths
+            .insert(dependent.id, dependent_worktree.path().to_path_buf());
 
         let conductor_handle = tokio::spawn(async move {
             conductor.run().await;
@@ -7734,6 +8349,678 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subtask_assurance_review_omits_parent_acceptance_criteria_and_scopes_changed_files() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let (outbox_tx, _outbox_rx) = mpsc::channel::<Message>(8);
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let captured = StdArc::new(StdMutex::new(
+            None::<(
+                String,
+                Option<String>,
+                Vec<String>,
+                ReviewMode,
+                Option<PathBuf>,
+            )>,
+        ));
+        let qa_called = StdArc::new(StdMutex::new(false));
+
+        struct CaptureReviewer {
+            captured: CapturedReviewCall,
+        }
+
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for CaptureReviewer {
+            fn id(&self) -> AgentId {
+                AgentId::Reviewer
+            }
+
+            async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+                if let MessagePayload::ReviewRequest {
+                    description,
+                    acceptance_criteria,
+                    changed_files,
+                    review_mode,
+                    worktree_path,
+                    ..
+                } = msg.payload
+                {
+                    *self.captured.lock().unwrap() = Some((
+                        description,
+                        acceptance_criteria,
+                        changed_files,
+                        review_mode,
+                        worktree_path,
+                    ));
+                }
+                Ok(vec![])
+            }
+
+            fn state(&self) -> AgentState {
+                AgentState::Idle
+            }
+        }
+
+        conductor.register_agent(mailbox::spawn(
+            Box::new(CaptureReviewer {
+                captured: captured.clone(),
+            }),
+            outbox_tx,
+        ));
+
+        struct FailQa {
+            called: StdArc<StdMutex<bool>>,
+        }
+
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for FailQa {
+            fn id(&self) -> AgentId {
+                AgentId::Qa
+            }
+
+            async fn handle(&mut self, _msg: Message) -> anyhow::Result<Vec<Message>> {
+                *self.called.lock().unwrap() = true;
+                Ok(vec![])
+            }
+
+            fn state(&self) -> AgentState {
+                AgentState::Idle
+            }
+        }
+
+        let (qa_outbox_tx, _qa_outbox_rx) = mpsc::channel::<Message>(8);
+        conductor.register_agent(mailbox::spawn(
+            Box::new(FailQa {
+                called: qa_called.clone(),
+            }),
+            qa_outbox_tx,
+        ));
+
+        let parent = Task::new("parent".into(), "top level".into(), ProjectId::new());
+        store.insert_task(&parent).await.unwrap();
+        store
+            .insert_artifact(&swx_store::artifacts::ArtifactRow {
+                id: format!("{}_spec", parent.id),
+                task_id: parent.id.to_string(),
+                artifact_type: "spec".into(),
+                content: "## Acceptance Criteria\n1. MUST: ship the whole game".into(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            })
+            .await
+            .unwrap();
+
+        let mut child = Task::new(
+            "HUD wiring".into(),
+            "Wire the runtime HUD for the player scene".into(),
+            parent.project,
+        );
+        child.parent_id = Some(parent.id);
+        child.outputs = vec![Artifact {
+            path: "src/ui/HUD.ts".into(),
+            action: ArtifactAction::Modified,
+            checksum: Sha256("abc".into()),
+            description: "hud wiring".into(),
+        }];
+        store.insert_task(&child).await.unwrap();
+
+        let worktree = tempfile::tempdir().unwrap();
+        let hud_path = worktree.path().join("src/ui/HUD.ts");
+        std::fs::create_dir_all(hud_path.parent().unwrap()).unwrap();
+        std::fs::write(&hud_path, "export const hud = true;\n").unwrap();
+        let docs_dir = worktree.path().join(".swx/runtime-docs");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::write(docs_dir.join("spec.md"), "# Spec\n").unwrap();
+        conductor
+            .worktree_paths
+            .insert(child.id, worktree.path().to_path_buf());
+
+        conductor.dispatch_assurance_review(&mut child).await;
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut captured_request = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(value) = captured.lock().unwrap().clone() {
+                captured_request = Some(value);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let (description, acceptance_criteria, changed_files, review_mode, worktree_path) =
+            captured_request.expect("expected reviewer to receive a review request");
+        assert!(acceptance_criteria.is_none());
+        assert_eq!(changed_files, vec!["src/ui/HUD.ts"]);
+        assert_eq!(review_mode, ReviewMode::SubtaskScoped);
+        assert!(description.contains("Sub-task review scope"));
+        assert!(description.contains("src/ui/HUD.ts"));
+        assert!(description.contains("isolated sub-task snapshot"));
+        let snapshot_path = worktree_path.expect("expected scoped review snapshot");
+        assert!(snapshot_path.join("src/ui/HUD.ts").exists());
+        assert!(snapshot_path.join(".swx/review-scope.md").exists());
+        assert!(
+            !*qa_called.lock().unwrap(),
+            "sub-task assurance should not dispatch final integration QA"
+        );
+    }
+
+    #[tokio::test]
+    async fn subtask_assurance_review_uses_task_local_contracts_when_present() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let (outbox_tx, _outbox_rx) = mpsc::channel::<Message>(8);
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let captured = StdArc::new(StdMutex::new(None::<Option<String>>));
+
+        struct CaptureReviewer {
+            captured: StdArc<StdMutex<Option<Option<String>>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl crate::actor::Actor for CaptureReviewer {
+            fn id(&self) -> AgentId {
+                AgentId::Reviewer
+            }
+
+            async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+                if let MessagePayload::ReviewRequest {
+                    acceptance_criteria,
+                    ..
+                } = msg.payload
+                {
+                    *self.captured.lock().unwrap() = Some(acceptance_criteria);
+                }
+                Ok(vec![])
+            }
+
+            fn state(&self) -> AgentState {
+                AgentState::Idle
+            }
+        }
+
+        conductor.register_agent(mailbox::spawn(
+            Box::new(CaptureReviewer {
+                captured: captured.clone(),
+            }),
+            outbox_tx,
+        ));
+
+        let parent = Task::new("parent".into(), "top level".into(), ProjectId::new());
+        store.insert_task(&parent).await.unwrap();
+
+        let mut child = Task::new(
+            "Shared contracts".into(),
+            "Implement shared runtime contracts".into(),
+            parent.project,
+        );
+        child.parent_id = Some(parent.id);
+        child.acceptance_criteria = vec![
+            "Implement `RunStartConfig` from ## Shared Types".into(),
+            "Keep `ActionState` aligned with ## API Contracts".into(),
+        ];
+        child.outputs = vec![Artifact {
+            path: "src/shared/types.ts".into(),
+            action: ArtifactAction::Modified,
+            checksum: Sha256("def".into()),
+            description: "shared contracts".into(),
+        }];
+        store.insert_task(&child).await.unwrap();
+
+        let worktree = tempfile::tempdir().unwrap();
+        let target = worktree.path().join("src/shared/types.ts");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "export interface RunStartConfig {}\n").unwrap();
+        conductor
+            .worktree_paths
+            .insert(child.id, worktree.path().to_path_buf());
+
+        conductor.dispatch_assurance_review(&mut child).await;
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut got = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(value) = captured.lock().unwrap().clone() {
+                got = Some(value);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let criteria = got.expect("expected reviewer to receive review request");
+        let criteria = criteria.expect("expected task-local acceptance criteria");
+        assert!(criteria.contains("RunStartConfig"));
+        assert!(criteria.contains("ActionState"));
+    }
+
+    #[tokio::test]
+    async fn subtask_worktree_is_isolated_and_includes_dependency_branches() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path();
+        swx_git::ops::git(repo, &["init"]).await.unwrap();
+        swx_git::ops::git(repo, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        swx_git::ops::git(repo, &["config", "user.name", "Test User"])
+            .await
+            .unwrap();
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        swx_git::ops::git(repo, &["add", "base.txt"]).await.unwrap();
+        swx_git::ops::git(repo, &["commit", "-m", "base"])
+            .await
+            .unwrap();
+
+        let mut parent = Task::new("parent".into(), "parent desc".into(), ProjectId::new());
+        parent.project_path = Some(repo.to_path_buf());
+        parent.branch = Some(format!("task/{}", parent.id));
+        store.insert_task(&parent).await.unwrap();
+
+        swx_git::ops::git(repo, &["checkout", "-b", parent.branch.as_ref().unwrap()])
+            .await
+            .unwrap();
+        std::fs::write(repo.join("parent.txt"), "parent branch content\n").unwrap();
+        swx_git::ops::git(repo, &["add", "parent.txt"])
+            .await
+            .unwrap();
+        swx_git::ops::git(repo, &["commit", "-m", "parent branch"])
+            .await
+            .unwrap();
+
+        store
+            .insert_artifact(&swx_store::artifacts::ArtifactRow {
+                id: format!("{}_spec", parent.id),
+                task_id: parent.id.to_string(),
+                artifact_type: "spec".into(),
+                content: "## Acceptance Criteria\n1. MUST: ship HUD".into(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            })
+            .await
+            .unwrap();
+
+        let mut dependency = Task::new("dep".into(), "dep desc".into(), parent.project);
+        dependency.parent_id = Some(parent.id);
+        dependency.project_path = Some(repo.to_path_buf());
+        dependency.branch = Some(format!("task/{}", dependency.id));
+        let _ = dependency.transition(TaskState::Assigned);
+        let _ = dependency.transition(TaskState::InProgress);
+        let _ = dependency.transition(TaskState::InReview);
+        let _ = dependency.transition(TaskState::Approved);
+        let _ = dependency.transition(TaskState::Merged);
+        let _ = dependency.transition(TaskState::Verified);
+        let _ = dependency.transition(TaskState::Closed);
+        store.insert_task(&dependency).await.unwrap();
+
+        swx_git::ops::git(repo, &["checkout", parent.branch.as_ref().unwrap()])
+            .await
+            .unwrap();
+        swx_git::ops::git(
+            repo,
+            &["checkout", "-b", dependency.branch.as_ref().unwrap()],
+        )
+        .await
+        .unwrap();
+        std::fs::write(repo.join("dependency.txt"), "dependency branch content\n").unwrap();
+        swx_git::ops::git(repo, &["add", "dependency.txt"])
+            .await
+            .unwrap();
+        swx_git::ops::git(repo, &["commit", "-m", "dependency branch"])
+            .await
+            .unwrap();
+        swx_git::ops::git(repo, &["checkout", parent.branch.as_ref().unwrap()])
+            .await
+            .unwrap();
+
+        let mut child = Task::new("child".into(), "child desc".into(), parent.project);
+        child.parent_id = Some(parent.id);
+        child.project_path = Some(repo.to_path_buf());
+        child.depends_on.push(dependency.id);
+        store.insert_task(&child).await.unwrap();
+
+        let worktree_path = conductor
+            .ensure_subtask_execution_worktree(child.id)
+            .await
+            .expect("expected isolated sub-task worktree");
+
+        assert_eq!(
+            swx_git::ops::current_branch(&worktree_path).await.unwrap(),
+            format!("task/{}", child.id)
+        );
+        assert!(worktree_path.join("parent.txt").exists());
+        assert!(worktree_path.join("dependency.txt").exists());
+        assert!(worktree_path.join(".swx/runtime-docs/spec.md").exists());
+
+        let stored_child = store.get_task(&child.id).await.unwrap();
+        assert_eq!(stored_child.branch, Some(format!("task/{}", child.id)));
+    }
+
+    #[tokio::test]
+    async fn dependency_merge_succeeds_with_existing_untracked_planning_docs() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path();
+        swx_git::ops::git(repo, &["init"]).await.unwrap();
+        swx_git::ops::git(repo, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        swx_git::ops::git(repo, &["config", "user.name", "Test User"])
+            .await
+            .unwrap();
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        swx_git::ops::git(repo, &["add", "base.txt"]).await.unwrap();
+        swx_git::ops::git(repo, &["commit", "-m", "base"])
+            .await
+            .unwrap();
+
+        let mut parent = Task::new("parent".into(), "parent desc".into(), ProjectId::new());
+        parent.project_path = Some(repo.to_path_buf());
+        parent.branch = Some(format!("task/{}", parent.id));
+        store.insert_task(&parent).await.unwrap();
+
+        swx_git::ops::git(repo, &["checkout", "-b", parent.branch.as_ref().unwrap()])
+            .await
+            .unwrap();
+        std::fs::write(repo.join("parent.txt"), "parent branch content\n").unwrap();
+        swx_git::ops::git(repo, &["add", "parent.txt"])
+            .await
+            .unwrap();
+        swx_git::ops::git(repo, &["commit", "-m", "parent branch"])
+            .await
+            .unwrap();
+
+        store
+            .insert_artifact(&swx_store::artifacts::ArtifactRow {
+                id: format!("{}_spec", parent.id),
+                task_id: parent.id.to_string(),
+                artifact_type: "spec".into(),
+                content: "## Acceptance Criteria\n1. MUST: use parent spec".into(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            })
+            .await
+            .unwrap();
+
+        let mut dependency = Task::new("dep".into(), "dep desc".into(), parent.project);
+        dependency.parent_id = Some(parent.id);
+        dependency.project_path = Some(repo.to_path_buf());
+        dependency.branch = Some(format!("task/{}", dependency.id));
+        let _ = dependency.transition(TaskState::Assigned);
+        let _ = dependency.transition(TaskState::InProgress);
+        let _ = dependency.transition(TaskState::InReview);
+        let _ = dependency.transition(TaskState::Approved);
+        let _ = dependency.transition(TaskState::Merged);
+        let _ = dependency.transition(TaskState::Verified);
+        let _ = dependency.transition(TaskState::Closed);
+        store.insert_task(&dependency).await.unwrap();
+
+        swx_git::ops::git(repo, &["checkout", parent.branch.as_ref().unwrap()])
+            .await
+            .unwrap();
+        swx_git::ops::git(
+            repo,
+            &["checkout", "-b", dependency.branch.as_ref().unwrap()],
+        )
+        .await
+        .unwrap();
+        let dep_docs = repo.join(".swx/runtime-docs");
+        std::fs::create_dir_all(&dep_docs).unwrap();
+        std::fs::write(dep_docs.join("spec.md"), "tracked dependency spec\n").unwrap();
+        std::fs::write(repo.join("dependency.txt"), "dependency branch content\n").unwrap();
+        swx_git::ops::git(repo, &["add", "."]).await.unwrap();
+        swx_git::ops::git(repo, &["commit", "-m", "dependency branch"])
+            .await
+            .unwrap();
+        swx_git::ops::git(repo, &["checkout", parent.branch.as_ref().unwrap()])
+            .await
+            .unwrap();
+
+        let mut child = Task::new("child".into(), "child desc".into(), parent.project);
+        child.parent_id = Some(parent.id);
+        child.project_path = Some(repo.to_path_buf());
+        child.branch = Some(format!("task/{}", child.id));
+        child.depends_on.push(dependency.id);
+        store.insert_task(&child).await.unwrap();
+
+        let child_worktree = swx_git::worktree::create_from_ref(
+            repo,
+            &repo.join(".worktrees").join(child.id.to_string()),
+            child.branch.as_ref().unwrap(),
+            Some(parent.branch.as_ref().unwrap()),
+        )
+        .await
+        .unwrap();
+        let child_docs = child_worktree.path.join(".swx/runtime-docs");
+        std::fs::create_dir_all(&child_docs).unwrap();
+        std::fs::write(child_docs.join("spec.md"), "untracked local spec\n").unwrap();
+        std::fs::write(child_docs.join("architecture.md"), "untracked local arch\n").unwrap();
+        std::fs::write(child_docs.join("plan.md"), "untracked local plan\n").unwrap();
+        conductor
+            .worktree_paths
+            .insert(child.id, child_worktree.path.clone());
+
+        let resolved = conductor
+            .ensure_subtask_execution_worktree(child.id)
+            .await
+            .expect("expected dependency merge to succeed");
+
+        assert_eq!(resolved, child_worktree.path);
+        assert!(resolved.join("dependency.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(resolved.join(".swx/runtime-docs/spec.md")).unwrap(),
+            "## Acceptance Criteria\n1. MUST: use parent spec"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_commit_excludes_ephemeral_planning_docs() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store,
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path();
+        swx_git::ops::git(repo, &["init"]).await.unwrap();
+        swx_git::ops::git(repo, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        swx_git::ops::git(repo, &["config", "user.name", "Test User"])
+            .await
+            .unwrap();
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        swx_git::ops::git(repo, &["add", "base.txt"]).await.unwrap();
+        swx_git::ops::git(repo, &["commit", "-m", "base"])
+            .await
+            .unwrap();
+
+        let mut task = Task::new("child".into(), "child desc".into(), ProjectId::new());
+        task.agent = Some(AgentId::Backend);
+        task.outputs = vec![Artifact {
+            path: "src/lib.rs".into(),
+            action: ArtifactAction::Created,
+            checksum: Sha256("abc".into()),
+            description: "new code".into(),
+        }];
+
+        let src_path = repo.join("src/lib.rs");
+        std::fs::create_dir_all(src_path.parent().unwrap()).unwrap();
+        std::fs::write(&src_path, "pub fn meaning() -> u32 { 42 }\n").unwrap();
+        let docs_dir = repo.join(".swx/runtime-docs");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::write(docs_dir.join("spec.md"), "ephemeral planning spec\n").unwrap();
+
+        conductor
+            .auto_commit_task_outputs(task.id, &task, repo)
+            .await;
+
+        let committed_files = swx_git::ops::git(repo, &["show", "--name-only", "--pretty="])
+            .await
+            .unwrap();
+        assert!(committed_files.contains("src/lib.rs"));
+        assert!(!committed_files.contains(".swx/runtime-docs/spec.md"));
+    }
+
+    #[tokio::test]
+    async fn blocker_feedback_forces_amend_instead_of_defer_merge() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let mut task = Task::new("sub-task".into(), "fix HUD types".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        task.agent = Some(AgentId::Frontend);
+        task.outputs = vec![Artifact {
+            path: "src/ui/HUD.ts".into(),
+            action: ArtifactAction::Modified,
+            checksum: Sha256("def".into()),
+            description: "hud fix".into(),
+        }];
+        store.insert_task(&task).await.unwrap();
+
+        conductor.assurance_state.insert(
+            task.id,
+            AssuranceState {
+                pending: HashSet::new(),
+                collected_feedback: vec![(
+                    AgentId::Reviewer,
+                    Feedback {
+                        severity: Severity::Blocker,
+                        location: CodeLocation {
+                            file: "src/ui/HUD.ts".into(),
+                            line: Some(12),
+                            column: None,
+                            function: None,
+                            symbol: None,
+                        },
+                        description: "Typecheck fails in src/ui/HUD.ts for this sub-task.".into(),
+                        evidence: "npm run typecheck".into(),
+                        recommendation: "Fix the HUD type errors before approval.".into(),
+                    },
+                )],
+            },
+        );
+
+        conductor.finalize_assurance_round(task.id).await;
+
+        let loaded = store.get_task(&task.id).await.unwrap();
+        assert!(matches!(loaded.state, TaskState::InProgress));
+        assert_eq!(loaded.amend_count, 1);
+        assert!(
+            !matches!(
+                loaded.state,
+                TaskState::Approved | TaskState::Merged | TaskState::Verified | TaskState::Closed
+            ),
+            "blocker feedback should not advance straight through gate 5"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_assurance_feedback_outside_review_cycle_is_ignored() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let mut task = Task::new("proof".into(), "retry proof".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        task.agent = Some(AgentId::Backend);
+        store.insert_task(&task).await.unwrap();
+
+        let stale_feedback = Message::new(
+            AgentId::Reviewer,
+            AgentId::Conductor,
+            MessageKind::Feedback,
+            task.id,
+            MessagePayload::Feedback(Feedback {
+                severity: Severity::Major,
+                location: CodeLocation {
+                    file: "index.html".into(),
+                    line: Some(3),
+                    column: None,
+                    function: None,
+                    symbol: None,
+                },
+                description: "late review feedback".into(),
+                evidence: String::new(),
+                recommendation: "ignore me".into(),
+            }),
+        );
+
+        conductor.handle_feedback(&stale_feedback).await;
+
+        let loaded = store.get_task(&task.id).await.unwrap();
+        assert!(matches!(loaded.state, TaskState::InReview));
+        assert_eq!(loaded.amend_count, 0);
+        assert!(!conductor.assurance_state.contains_key(&task.id));
+    }
+
+    #[tokio::test]
     async fn startup_resumes_in_review_task_from_persisted_handoff() {
         use std::time::Duration;
 
@@ -7835,6 +9122,7 @@ mod tests {
                     limitations: vec![],
                     next_focus: vec![],
                     deviations: vec![],
+                    planning_manifest: None,
                     verification_report: None,
                     tokens_used: 0,
                     tools_used: vec![],
@@ -8246,6 +9534,7 @@ mod tests {
                         limitations: vec![],
                         next_focus: vec![],
                         deviations: vec![],
+                        planning_manifest: None,
                         verification_report: None,
                         tokens_used: 0,
                         tools_used: vec![],
@@ -8363,6 +9652,7 @@ mod tests {
                         limitations: vec![],
                         next_focus: vec![],
                         deviations: vec![],
+                        planning_manifest: None,
                         verification_report: None,
                         tokens_used: 0,
                         tools_used: vec![],
@@ -8491,6 +9781,7 @@ mod tests {
                         limitations: vec![],
                         next_focus: vec![],
                         deviations: vec![],
+                        planning_manifest: None,
                         verification_report: None,
                         tokens_used: 0,
                         tools_used: vec![],
@@ -8579,6 +9870,7 @@ mod tests {
                 limitations: vec![],
                 next_focus: vec![],
                 deviations: vec![],
+                planning_manifest: None,
                 verification_report: None,
                 tokens_used: 100_000,
                 tools_used: vec![],
@@ -8615,5 +9907,48 @@ mod tests {
 
         drop(conductor_tx);
         let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+    }
+
+    #[test]
+    fn docs_review_relevance_prefers_actual_docs_work() {
+        let mut task = Task::new(
+            "Implement gameplay bootstrap".into(),
+            "wire the game".into(),
+            ProjectId::new(),
+        );
+        task.outputs.push(swx_core::artifact::Artifact {
+            path: PathBuf::from("src/main.ts"),
+            action: swx_core::artifact::ArtifactAction::Modified,
+            checksum: swx_core::artifact::Sha256("a".repeat(64)),
+            description: "edit".into(),
+        });
+        assert!(!docs_review_relevant(&task));
+
+        task.outputs.push(swx_core::artifact::Artifact {
+            path: PathBuf::from("docs/gameplay.md"),
+            action: swx_core::artifact::ArtifactAction::Modified,
+            checksum: swx_core::artifact::Sha256("b".repeat(64)),
+            description: "edit".into(),
+        });
+        assert!(docs_review_relevant(&task));
+    }
+
+    #[test]
+    fn perf_review_relevance_skips_plain_scaffold_tasks() {
+        let mut task = Task::new(
+            "Create the Phaser + TypeScript project scaffold".into(),
+            "bootstrap the repo".into(),
+            ProjectId::new(),
+        );
+        task.outputs.push(swx_core::artifact::Artifact {
+            path: PathBuf::from("src/shared/types.ts"),
+            action: swx_core::artifact::ArtifactAction::Modified,
+            checksum: swx_core::artifact::Sha256("c".repeat(64)),
+            description: "edit".into(),
+        });
+        assert!(!perf_review_relevant(&task));
+
+        task.description = "Optimize the render loop and frame time spikes".into();
+        assert!(perf_review_relevant(&task));
     }
 }

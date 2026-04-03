@@ -847,11 +847,7 @@ mod tests {
             let formatted = format_bytes(value);
             let parsed = parse_bytes(&formatted).unwrap();
             // Allow small rounding differences due to decimal formatting
-            let diff = if value > parsed {
-                value - parsed
-            } else {
-                parsed - value
-            };
+            let diff = value.abs_diff(parsed);
             assert!(
                 diff <= value / 1000 + 1,
                 "Roundtrip failed: {} -> {} -> {} (diff: {})",

@@ -1,12 +1,12 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, type Agent, type AgentMetrics, type HistoryEvent, type Task } from '../../api/client';
+import { api, type Agent, type AgentMetrics, type HistoryEvent, type RecoverySummary, type Task } from '../../api/client';
 import {
   dashboardPollIntervals,
   dashboardQueryKeys,
   dashboardRetryPolicy,
 } from '../../hooks/dashboardQueryConfig';
-import { useAgents, useEventHistory, useTasks } from '../../hooks/useDashboardData';
+import { useAgents, useEventHistory, useRecoverySummary, useTasks } from '../../hooks/useDashboardData';
 import { parseTaskState as parseTaskStateValue } from '../../utils/taskState';
 
 export const POOL_ORDER = [
@@ -173,6 +173,8 @@ export interface AgentViewData {
   agentsError: unknown;
   tasksError: unknown;
   eventHistoryError: unknown;
+  recoverySummary: RecoverySummary | undefined;
+  recoverySummaryError: unknown;
   metricsMap: Map<string, AgentMetrics>;
   agentTaskMap: Map<string, Task>;
   agentHistoryMap: Map<string, Task[]>;
@@ -185,6 +187,7 @@ export interface AgentViewData {
   totalAgents: number;
   totalBusy: number;
 }
+
 
 export function normalizeTaskState(state: string): string {
   const parsed = parseTaskStateValue(state);
@@ -269,6 +272,11 @@ export function useAgentViewData({
     data: eventHistory,
     error: eventHistoryError,
   } = useEventHistory({ limit: 500, refetchInterval: dashboardPollIntervals.default });
+
+  const {
+    data: recoverySummary,
+    error: recoverySummaryError,
+  } = useRecoverySummary({ limit: 5000, refetchInterval: dashboardPollIntervals.default });
 
   const agentIds = useMemo(() => (agents ?? []).map((agent) => agent.agent_id), [agents]);
 
@@ -419,6 +427,8 @@ export function useAgentViewData({
     agentsError,
     tasksError,
     eventHistoryError,
+    recoverySummary,
+    recoverySummaryError,
     metricsMap,
     agentTaskMap,
     agentHistoryMap,

@@ -536,7 +536,13 @@ export function DagGraphView({
   }, []);
 
   useEffect(() => {
-    setPan({ x: 0, y: 0 });
+    const timeoutId = window.setTimeout(() => {
+      setPan({ x: 0, y: 0 });
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
   }, [nodes.length]);
 
   if (layout.length === 0) {

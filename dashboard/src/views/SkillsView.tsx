@@ -7,18 +7,15 @@ import { getErrorMessage } from '../utils/errors';
 
 // --- Constants ---
 
-const TRIGGER_TYPES = [
-  'code_changed',
-  'new_file_created',
-  'test_failure',
-  'dependency_added',
-  'api_changed',
-  'schema_changed',
-  'security_finding',
-  'pr_ready',
-] as const;
-
-type TriggerType = (typeof TRIGGER_TYPES)[number];
+type TriggerType =
+  | 'code_changed'
+  | 'new_file_created'
+  | 'test_failure'
+  | 'dependency_added'
+  | 'api_changed'
+  | 'schema_changed'
+  | 'security_finding'
+  | 'pr_ready';
 
 /** Map known skill names to their mandatory trigger types. */
 const SKILL_TRIGGERS: Record<string, TriggerType[]> = {

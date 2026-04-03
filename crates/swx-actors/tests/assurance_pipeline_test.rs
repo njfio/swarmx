@@ -156,6 +156,7 @@ impl Actor for StubBackendAgent {
                 limitations: vec![],
                 next_focus: vec![],
                 deviations: vec![],
+                planning_manifest: None,
                 verification_report: None,
                 tokens_used: 0,
                 tools_used: vec![],
@@ -170,7 +171,14 @@ impl Actor for StubBackendAgent {
 }
 
 /// Helper: build a task in InProgress state and insert into store.
-async fn insert_in_progress_task(store: &SharedStore) -> (Task, swx_core::id::TaskId) {
+async fn insert_in_progress_task(
+    store: &SharedStore,
+) -> (tempfile::TempDir, Task, swx_core::id::TaskId) {
+    let project_dir = tempfile::tempdir().unwrap();
+    let src_dir = project_dir.path().join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(src_dir.join("main.rs"), "fn main() {}\n").unwrap();
+
     let mut task = Task::new(
         "Assurance test task".into(),
         "Implement the assurance feature".into(),
@@ -179,9 +187,10 @@ async fn insert_in_progress_task(store: &SharedStore) -> (Task, swx_core::id::Ta
     let _ = task.transition(TaskState::Assigned);
     let _ = task.transition(TaskState::InProgress);
     task.agent = Some(AgentId::Backend);
+    task.project_path = Some(project_dir.path().to_path_buf());
     let task_id = task.id;
     store.insert_task(&task).await.unwrap();
-    (task, task_id)
+    (project_dir, task, task_id)
 }
 
 /// Helper: send a Handoff from Backend → Conductor with one artifact.
@@ -202,6 +211,7 @@ fn make_backend_handoff(task_id: swx_core::id::TaskId) -> Message {
             limitations: vec![],
             next_focus: vec![],
             deviations: vec![],
+            planning_manifest: None,
             verification_report: None,
             tokens_used: 0,
             tools_used: vec![],
@@ -247,7 +257,7 @@ async fn parallel_assurance_all_approve() {
     ));
 
     // Insert task into store
-    let (_, task_id) = insert_in_progress_task(&store).await;
+    let (_project_dir, _, task_id) = insert_in_progress_task(&store).await;
 
     // Forward outbox -> conductor inbox (CRITICAL)
     let conductor_tx_clone = conductor_tx.clone();
@@ -364,7 +374,7 @@ async fn single_reviewer_backward_compatible() {
     ));
 
     // Insert task into store
-    let (_, task_id) = insert_in_progress_task(&store).await;
+    let (_project_dir, _, task_id) = insert_in_progress_task(&store).await;
 
     // Forward outbox -> conductor inbox (CRITICAL)
     let conductor_tx_clone = conductor_tx.clone();
@@ -462,7 +472,7 @@ async fn no_assurance_agents_skips_review() {
     ));
 
     // Insert task into store
-    let (_, task_id) = insert_in_progress_task(&store).await;
+    let (_project_dir, _, task_id) = insert_in_progress_task(&store).await;
 
     // Forward outbox -> conductor inbox (CRITICAL)
     let conductor_tx_clone = conductor_tx.clone();
@@ -506,14 +516,9 @@ async fn no_assurance_agents_skips_review() {
     // Also verify no ReviewRequest appeared on the event bus during this time
     // (drain any remaining events and check none are ReviewRequest)
     let mut found_review_request = false;
-    loop {
-        match event_rx.try_recv() {
-            Ok(msg) => {
-                if matches!(msg.kind, MessageKind::ReviewRequest) {
-                    found_review_request = true;
-                }
-            }
-            Err(_) => break,
+    while let Ok(msg) = event_rx.try_recv() {
+        if matches!(msg.kind, MessageKind::ReviewRequest) {
+            found_review_request = true;
         }
     }
     assert!(
@@ -571,7 +576,7 @@ async fn defer_clears_assurance_and_advances() {
     ));
 
     // Insert task into store
-    let (_, task_id) = insert_in_progress_task(&store).await;
+    let (_project_dir, _, task_id) = insert_in_progress_task(&store).await;
 
     // Forward outbox -> conductor inbox (CRITICAL)
     let conductor_tx_clone = conductor_tx.clone();
@@ -614,14 +619,9 @@ async fn defer_clears_assurance_and_advances() {
 
     // Verify that a Feedback message appeared on the event bus (confirming the feedback path was exercised)
     let mut found_feedback = false;
-    loop {
-        match event_rx.try_recv() {
-            Ok(msg) => {
-                if matches!(msg.kind, MessageKind::Feedback) {
-                    found_feedback = true;
-                }
-            }
-            Err(_) => break,
+    while let Ok(msg) = event_rx.try_recv() {
+        if matches!(msg.kind, MessageKind::Feedback) {
+            found_feedback = true;
         }
     }
     assert!(

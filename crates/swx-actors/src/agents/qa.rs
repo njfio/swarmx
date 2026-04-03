@@ -8,9 +8,53 @@ use swx_memory::skills::SkillRegistry;
 use tracing::{info, warn};
 
 use crate::actor::Actor;
+use crate::agents::reviewer::format_review_scope;
 use crate::streaming::StreamFanOut;
 use crate::tools::runner::AgentRunner;
 use crate::tools::{build_qa_tools, sandbox::Sandbox};
+
+fn task_requires_browser_interaction(description: &str, handoff_summary: &str) -> bool {
+    let text = format!("{}\n{}", description, handoff_summary).to_ascii_lowercase();
+    [
+        "frontend",
+        "browser",
+        "web app",
+        "ui",
+        "page",
+        "screen",
+        "route",
+        "component",
+        "modal",
+        "dialog",
+        "form",
+        "dashboard",
+        "canvas",
+        "phaser",
+        "game",
+        "hud",
+        "menu",
+        "sprite",
+        "texture",
+        "asset manifest",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+fn browser_interaction_note(description: &str, handoff_summary: &str) -> Option<&'static str> {
+    if task_requires_browser_interaction(description, handoff_summary) {
+        Some(
+            "\n\nBrowser Verification Required:\n\
+             This task is browser-facing. Do not stop at opening the page.\n\
+             You MUST use Playwright to perform at least one meaningful user interaction against the real UI.\n\
+             For normal apps, click or type through the changed surface.\n\
+             For canvas/game apps, focus the canvas or visible start control, send keyboard or pointer input, wait for a visible state change, and report what changed.\n\
+             A page that merely opens is not enough for approval.",
+        )
+    } else {
+        None
+    }
+}
 
 /// The QA Agent performs end-to-end functional verification.
 /// Unlike the TesterAgent (which checks unit test coverage), the QA Agent
@@ -121,6 +165,21 @@ MANDATORY FIRST STEPS for web apps:
           errors.push('[NAVIGATION] ' + e.message);
       }
       await page.waitForTimeout(5000);
+      const canvas = page.locator('canvas').first();
+      if (await canvas.count()) {
+          await canvas.click({ position: { x: 40, y: 40 } }).catch(e => errors.push('[CANVAS CLICK] ' + e.message));
+          await page.keyboard.press('ArrowRight').catch(e => warnings.push('[KEYBOARD] ' + e.message));
+          await page.keyboard.press('Space').catch(e => warnings.push('[KEYBOARD] ' + e.message));
+          await page.waitForTimeout(1500);
+      } else {
+          const primaryButton = page.getByRole('button').first();
+          if (await primaryButton.count()) {
+              await primaryButton.click().catch(e => errors.push('[BUTTON CLICK] ' + e.message));
+              await page.waitForTimeout(1500);
+          } else {
+              warnings.push('[INTERACTION] No obvious button or canvas found for interaction.');
+          }
+      }
       const title = await page.title();
       const bodyText = await page.evaluate(() => document.body.innerText.slice(0, 500));
       await page.screenshot({ path: '/tmp/screenshot.png', fullPage: true });
@@ -138,6 +197,7 @@ MANDATORY FIRST STEPS for web apps:
       ```
    c. Run the test: `node test-smoke.mjs`
    d. READ THE OUTPUT CAREFULLY. ANY errors or warnings mean the app has problems.
+   e. For browser-facing tasks, approval requires evidence that at least one real interaction was attempted after load.
 
 5. CRITICAL VERDICT RULES:
    - If the Playwright test exits with code 1 (errors found): you MUST report ISSUES with severity blocker
@@ -174,17 +234,28 @@ impl Actor for QaAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload
-        {
+        let (
+            description,
+            handoff_summary,
+            acceptance_criteria,
+            changed_files,
+            review_mode,
+            worktree_path,
+        ) = match &msg.payload {
             MessagePayload::ReviewRequest {
                 description,
                 handoff_summary,
                 acceptance_criteria,
+                changed_files,
+                review_mode,
                 worktree_path,
+                ..
             } => (
                 description.clone(),
                 handoff_summary.clone(),
                 acceptance_criteria.clone(),
+                changed_files.clone(),
+                review_mode.clone(),
                 worktree_path.clone(),
             ),
             _ => return Ok(vec![]),
@@ -196,15 +267,20 @@ impl Actor for QaAgent {
         let criteria_section = acceptance_criteria
             .map(|ac| {
                 format!(
-                    "\n\nAcceptance Criteria (from spec — verify each is met):\n{}",
+                    "\n\nAcceptance Criteria / task-local contracts (verify each is met):\n{}",
                     ac
                 )
             })
             .unwrap_or_default();
+        let scope_section = format_review_scope(&review_mode, &changed_files);
 
         let user_message = format!(
-            "Task: {}{}\n\nImplementation summary:\n{}",
-            description, criteria_section, handoff_summary
+            "Task: {}{}{}{}\n\nImplementation summary:\n{}",
+            description,
+            criteria_section,
+            scope_section,
+            browser_interaction_note(&description, &handoff_summary).unwrap_or(""),
+            handoff_summary
         );
 
         let task_id_str = task_id.to_string();
@@ -283,5 +359,28 @@ impl Actor for QaAgent {
 
         self.state = AgentState::Idle;
         Ok(vec![result_msg])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_interaction_detection_flags_frontend_and_game_work() {
+        assert!(task_requires_browser_interaction(
+            "Implement HUD and menu flow",
+            "Updated Phaser canvas interaction"
+        ));
+        assert!(browser_interaction_note("Frontend route polish", "").is_some());
+    }
+
+    #[test]
+    fn browser_interaction_detection_skips_non_ui_tasks() {
+        assert!(!task_requires_browser_interaction(
+            "Add database migration",
+            "Updated SQL schema and repository layer"
+        ));
+        assert!(browser_interaction_note("Add database migration", "").is_none());
     }
 }

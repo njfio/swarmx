@@ -46,10 +46,10 @@ impl Actor for ResolverAgent {
         self.state = AgentState::Executing;
 
         let messages = vec![
-            ChatMessage::new(Role::System, "You are a feedback triage agent for a multi-agent project. Each task is a SUB-TASK that handles only a small part of the project.\n\nGiven review feedback, decide:\n- AMEND: Only if there are CONCRETE bugs in code the agent actually wrote (compilation errors, logic bugs, missing files the task specifically promised)\n- DEFER: If the feedback is about features OTHER sub-tasks will handle, or about the project being incomplete (other sub-tasks will add the missing parts), or about hypothetical concerns not in the agent's code\n\nIMPORTANT: This is a sub-task. If the code compiles, the task's specific deliverables exist, and there are no actual bugs — DEFER. Do not amend because reviewers want more features that are OTHER sub-tasks' responsibility.\n\nRespond with either 'AMEND: [specific instructions]' or 'DEFER: [reason]'."),
+            ChatMessage::new(Role::System, "You are a feedback triage agent for a multi-agent project. Each task is a SUB-TASK that handles only a small part of the project.\n\nGiven review feedback, decide:\n- AMEND: If the feedback cites a concrete problem in the sub-task's changed files or deliverables. This includes build/typecheck/test failures, browser/runtime verification failures, duplicate declarations, missing exports, missing files the task promised, or defects explicitly tied to files changed by the task.\n- DEFER: Only if the feedback is clearly about future work owned by other sub-tasks, whole-project completeness, or hypothetical concerns not caused by this sub-task's output.\n\nIMPORTANT:\n- Treat blocker-severity feedback as AMEND unless the feedback itself explicitly says it is unrelated to this sub-task.\n- The task may be reviewed inside a shared worktree. Unrelated failures elsewhere in the repo are not enough to amend unless the feedback ties them to this sub-task's files.\n- Do not use DEFER just because the project is incomplete; use DEFER only when the issue is clearly outside this sub-task's scope.\n\nRespond with either 'AMEND: [specific instructions]' or 'DEFER: [reason]'."),
             ChatMessage::new(Role::User, format!(
-                "Feedback severity: {:?}\nDescription: {}\nRecommendation: {}",
-                feedback.severity, feedback.description, feedback.recommendation
+                "Feedback severity: {:?}\nDescription: {}\nEvidence: {}\nRecommendation: {}",
+                feedback.severity, feedback.description, feedback.evidence, feedback.recommendation
             )),
         ];
 

@@ -154,6 +154,32 @@ export interface HistoryEvent {
   kind?: string;
 }
 
+export type RecoveryVerdictTone = 'healthy' | 'recovering' | 'needs_intervention';
+
+export interface RecoveryVerdict {
+  tone: RecoveryVerdictTone;
+  label: string;
+  summary: string;
+  reasons: string[];
+}
+
+export interface RecoverySummary {
+  generated_at: string;
+  window_events: number;
+  retry_resumed_count: number;
+  budget_exhausted_count: number;
+  gate3_failed_count: number;
+  gate6_failed_count: number;
+  unblocked_count: number;
+  replanning_count: number;
+  auto_resumed_count: number;
+  current_retrying_tasks: number;
+  current_manual_intervention_tasks: number;
+  current_blocked_tasks: number;
+  current_budget_exhausted_tasks: number;
+  verdict: RecoveryVerdict;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -216,6 +242,11 @@ export const api = {
   getAgentMetrics: (id: string) => fetchJson<AgentMetrics>(`/agents/${id}/metrics`),
   getEventHistory: (limit = 200) =>
     fetchJson<HistoryEvent[]>(`/events/history?limit=${limit}`),
+  getRecoverySummary: (limit = 5000, taskId?: string) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (taskId) params.set('task_id', taskId);
+    return fetchJson<RecoverySummary>(`/recovery/summary?${params.toString()}`);
+  },
   listSkills: () => fetchJson<Skill[]>('/skills'),
   listEvolutions: (status?: string) => {
     const params = status ? `?status=${encodeURIComponent(status)}` : '';
