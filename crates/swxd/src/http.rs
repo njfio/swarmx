@@ -1787,6 +1787,17 @@ pub struct RecoveryVerdictPolicy {
     pub max_healthy_budget_exhausted_tasks: usize,
 }
 
+impl From<swx_core::config::RecoveryConfig> for RecoveryVerdictPolicy {
+    fn from(value: swx_core::config::RecoveryConfig) -> Self {
+        Self {
+            max_healthy_retrying_tasks: value.max_healthy_retrying_tasks,
+            max_healthy_blocked_tasks: value.max_healthy_blocked_tasks,
+            max_healthy_manual_intervention_tasks: value.max_healthy_manual_intervention_tasks,
+            max_healthy_budget_exhausted_tasks: value.max_healthy_budget_exhausted_tasks,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RecoverySummary {
     pub generated_at: String,

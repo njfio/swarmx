@@ -332,9 +332,23 @@ pub struct ProjectFile {
     #[serde(default)]
     pub evolution: EvolutionConfig,
     #[serde(default)]
+    pub recovery: RecoveryConfig,
+    #[serde(default)]
     pub repos: Vec<RepoEntry>,
     #[serde(default)]
     pub github: GitHubConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct RecoveryConfig {
+    #[serde(default)]
+    pub max_healthy_retrying_tasks: usize,
+    #[serde(default)]
+    pub max_healthy_blocked_tasks: usize,
+    #[serde(default)]
+    pub max_healthy_manual_intervention_tasks: usize,
+    #[serde(default)]
+    pub max_healthy_budget_exhausted_tasks: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -592,6 +606,28 @@ promotion_interval = 20
         let config: Config = toml::from_str(toml).unwrap();
         assert!(!config.library.enabled);
         assert_eq!(config.library.promotion_interval, 20);
+    }
+
+    #[test]
+    fn recovery_config_defaults() {
+        let project: ProjectFile = toml::from_str("").unwrap();
+        assert_eq!(project.recovery, RecoveryConfig::default());
+    }
+
+    #[test]
+    fn recovery_config_from_toml() {
+        let toml = r#"
+[recovery]
+max_healthy_retrying_tasks = 1
+max_healthy_blocked_tasks = 2
+max_healthy_manual_intervention_tasks = 0
+max_healthy_budget_exhausted_tasks = 0
+"#;
+        let project: ProjectFile = toml::from_str(toml).unwrap();
+        assert_eq!(project.recovery.max_healthy_retrying_tasks, 1);
+        assert_eq!(project.recovery.max_healthy_blocked_tasks, 2);
+        assert_eq!(project.recovery.max_healthy_manual_intervention_tasks, 0);
+        assert_eq!(project.recovery.max_healthy_budget_exhausted_tasks, 0);
     }
 
     #[test]

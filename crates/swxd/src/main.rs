@@ -35,7 +35,7 @@ use swx_actors::mailbox;
 use swx_actors::recovery;
 use swx_actors::tools::query_peer::PendingQueries;
 use swx_core::agent::AgentId;
-use swx_core::config::{ConductorConfig, Config, ProjectFile};
+use swx_core::config::{ConductorConfig, Config, ProjectFile, RecoveryConfig};
 use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
@@ -1163,7 +1163,7 @@ async fn main() -> anyhow::Result<()> {
         };
 
     // Load ConductorConfig, EvolutionConfig, and GitHubConfig from .swx/project.toml (or defaults)
-    let (conductor_config, evolution_config, github_config) =
+    let (conductor_config, evolution_config, github_config, recovery_config) =
         match std::fs::read_to_string(".swx/project.toml") {
             Ok(contents) => match toml::from_str::<ProjectFile>(&contents) {
                 Ok(pf) => {
@@ -1173,7 +1173,7 @@ async fn main() -> anyhow::Result<()> {
                         scaffold_interval = pf.evolution.scaffold_evolution_interval,
                         "loaded project config"
                     );
-                    (pf.conductor, pf.evolution, pf.github)
+                    (pf.conductor, pf.evolution, pf.github, pf.recovery)
                 }
                 Err(e) => {
                     info!(error = %e, "failed to parse project.toml, using defaults");
@@ -1181,6 +1181,7 @@ async fn main() -> anyhow::Result<()> {
                         ConductorConfig::default(),
                         swx_core::config::EvolutionConfig::default(),
                         swx_core::config::GitHubConfig::default(),
+                        RecoveryConfig::default(),
                     )
                 }
             },
@@ -1190,6 +1191,7 @@ async fn main() -> anyhow::Result<()> {
                     ConductorConfig::default(),
                     swx_core::config::EvolutionConfig::default(),
                     swx_core::config::GitHubConfig::default(),
+                    RecoveryConfig::default(),
                 )
             }
         };
@@ -1869,7 +1871,7 @@ async fn main() -> anyhow::Result<()> {
         stream_fanout: Some(stream_fanout),
         task_project_roots: task_project_roots.clone(),
         default_project_root: default_project_root.clone(),
-        recovery_verdict_policy: http::RecoveryVerdictPolicy::default(),
+        recovery_verdict_policy: http::RecoveryVerdictPolicy::from(recovery_config),
     });
 
     // gRPC server
