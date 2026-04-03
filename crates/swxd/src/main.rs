@@ -53,6 +53,7 @@ pub mod pb {
     tonic::include_proto!("swx");
 }
 
+use crate::config_watcher::{ConfigChange, ConfigWatcher};
 use pb::swarm_x_server::{SwarmX, SwarmXServer};
 use task_control::{
     can_user_approve_review, can_user_lift_veto, can_user_pause_task, can_user_reject_review,
@@ -1871,8 +1872,37 @@ async fn main() -> anyhow::Result<()> {
         stream_fanout: Some(stream_fanout),
         task_project_roots: task_project_roots.clone(),
         default_project_root: default_project_root.clone(),
-        recovery_verdict_policy: http::RecoveryVerdictPolicy::from(recovery_config),
+        recovery_verdict_policy: Arc::new(std::sync::RwLock::new(
+            http::RecoveryVerdictPolicy::from(recovery_config),
+        )),
     });
+
+    if let Some(project_root) = default_project_root.clone() {
+        let project_toml = project_root.join(".swx").join("project.toml");
+        if project_toml.exists() {
+            match ConfigWatcher::start(project_toml.clone()) {
+                Ok(mut watcher) => {
+                    let recovery_policy = app_state.recovery_verdict_policy.clone();
+                    tokio::spawn(async move {
+                        while let Some(change) = watcher.changes.recv().await {
+                            if let ConfigChange::Recovery(cfg) = change {
+                                if let Ok(mut guard) = recovery_policy.write() {
+                                    *guard = http::RecoveryVerdictPolicy::from(cfg);
+                                    info!(
+                                        path = %project_toml.display(),
+                                        "recovery verdict policy hot-reloaded"
+                                    );
+                                }
+                            }
+                        }
+                    });
+                }
+                Err(error) => {
+                    warn!(path = %project_toml.display(), error = %error, "failed to start config watcher");
+                }
+            }
+        }
+    }
 
     // gRPC server
     let grpc_addr: SocketAddr = "127.0.0.1:50051".parse()?;

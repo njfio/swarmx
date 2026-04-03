@@ -1,15 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use swx_core::config::{ConductorConfig, EvolutionConfig, ProjectFile};
+use swx_core::config::{ConductorConfig, EvolutionConfig, ProjectFile, RecoveryConfig};
 use tokio::sync::{mpsc, watch};
 use tracing::{error, info, warn};
 
 /// Events emitted when configuration files change.
 #[derive(Debug, Clone)]
 pub enum ConfigChange {
-    ConductorConfig(ConductorConfig),
-    EvolutionConfig(EvolutionConfig),
+    Conductor(ConductorConfig),
+    Evolution(EvolutionConfig),
+    Recovery(RecoveryConfig),
 }
 
 /// Watches `.swx/project.toml` for changes and broadcasts updated configs.
@@ -59,7 +60,8 @@ impl ConfigWatcher {
             "config reloaded"
         );
 
-        let _ = tx.try_send(ConfigChange::ConductorConfig(project_file.conductor));
+        let _ = tx.try_send(ConfigChange::Conductor(project_file.conductor));
+        let _ = tx.try_send(ConfigChange::Recovery(project_file.recovery));
 
         Ok(())
     }
@@ -150,9 +152,12 @@ planning_enabled = true
             tokio::time::timeout(std::time::Duration::from_secs(5), watcher.changes.recv()).await;
 
         match change {
-            Ok(Some(ConfigChange::ConductorConfig(cfg))) => {
+            Ok(Some(ConfigChange::Conductor(cfg))) => {
                 assert_eq!(cfg.max_amend_attempts, 7);
                 assert!(cfg.planning_enabled);
+            }
+            Ok(Some(ConfigChange::Recovery(_))) => {
+                // acceptable: channel ordering can surface the recovery update first
             }
             Ok(Some(_)) => panic!("unexpected config change variant"),
             Ok(None) => panic!("channel closed"),
@@ -173,11 +178,46 @@ planning_enabled = true
 [conductor]
 max_amend_attempts = 10
 planning_enabled = true
+[recovery]
+max_healthy_retrying_tasks = 1
 "#,
         )
         .unwrap();
 
         let (tx, _rx) = mpsc::channel(16);
         ConfigWatcher::reload_and_send(&config_path, &tx).unwrap();
+    }
+
+    #[test]
+    fn reload_sends_recovery_config() {
+        let dir = tempdir().unwrap();
+        let config_path = dir.path().join("project.toml");
+
+        fs::write(
+            &config_path,
+            r#"
+[recovery]
+max_healthy_retrying_tasks = 2
+max_healthy_blocked_tasks = 1
+"#,
+        )
+        .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(16);
+        ConfigWatcher::reload_and_send(&config_path, &tx).unwrap();
+
+        let mut saw_recovery = false;
+        while let Ok(change) = rx.try_recv() {
+            if let ConfigChange::Recovery(cfg) = change {
+                assert_eq!(cfg.max_healthy_retrying_tasks, 2);
+                assert_eq!(cfg.max_healthy_blocked_tasks, 1);
+                saw_recovery = true;
+            }
+        }
+
+        assert!(
+            saw_recovery,
+            "expected a recovery config change to be emitted"
+        );
     }
 }

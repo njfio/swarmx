@@ -54,7 +54,7 @@ pub struct AppState {
     /// Default project root (from daemon startup).
     pub default_project_root: Option<PathBuf>,
     /// Backend-owned policy for converting recovery counts into an operator verdict.
-    pub recovery_verdict_policy: RecoveryVerdictPolicy,
+    pub recovery_verdict_policy: Arc<std::sync::RwLock<RecoveryVerdictPolicy>>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -1937,7 +1937,11 @@ async fn recovery_summary(
         current_manual_intervention_tasks: 0,
         current_blocked_tasks: 0,
         current_budget_exhausted_tasks: 0,
-        policy: state.recovery_verdict_policy.clone(),
+        policy: state
+            .recovery_verdict_policy
+            .read()
+            .map(|policy| policy.clone())
+            .unwrap_or_default(),
         verdict: RecoveryVerdict {
             tone: RecoveryVerdictTone::Healthy,
             label: String::new(),
@@ -2651,7 +2655,9 @@ mod tests {
             stream_fanout: None,
             task_project_roots: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             default_project_root: None,
-            recovery_verdict_policy: RecoveryVerdictPolicy::default(),
+            recovery_verdict_policy: Arc::new(std::sync::RwLock::new(
+                RecoveryVerdictPolicy::default(),
+            )),
         });
 
         (state, conductor_rx)
@@ -2717,7 +2723,9 @@ mod tests {
             stream_fanout: None,
             task_project_roots: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             default_project_root: Some(repo.clone()),
-            recovery_verdict_policy: RecoveryVerdictPolicy::default(),
+            recovery_verdict_policy: Arc::new(std::sync::RwLock::new(
+                RecoveryVerdictPolicy::default(),
+            )),
         });
 
         let Json(diff) = get_task_diff(State(state), Path(task.id.to_string()))
