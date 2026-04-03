@@ -45,6 +45,20 @@ pub async fn list(repo: &Path) -> GitResult<Vec<Worktree>> {
 /// If the repo has no commits (orphaned HEAD), an empty initial commit is
 /// auto-created so that `git worktree add` can succeed.
 pub async fn create(repo: &Path, worktree_dir: &Path, branch: &str) -> GitResult<Worktree> {
+    create_from_ref(repo, worktree_dir, branch, None).await
+}
+
+/// Create a new worktree with a new branch starting from an explicit ref.
+///
+/// When `start_point` is provided, the new branch is based on that branch/ref
+/// instead of the repository's current HEAD. This is used for isolated
+/// sub-task worktrees that should inherit their parent branch state.
+pub async fn create_from_ref(
+    repo: &Path,
+    worktree_dir: &Path,
+    branch: &str,
+    start_point: Option<&str>,
+) -> GitResult<Worktree> {
     if !has_commits(repo).await {
         warn!(repo = %repo.display(), "empty repo detected — creating initial commit for worktree support");
         git(
@@ -86,17 +100,30 @@ pub async fn create(repo: &Path, worktree_dir: &Path, branch: &str) -> GitResult
         .await;
     }
 
-    git(
-        repo,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            branch,
-            &worktree_dir.to_string_lossy(),
-        ],
-    )
-    .await?;
+    let worktree_dir_string = worktree_dir.to_string_lossy().to_string();
+    match start_point {
+        Some(start_point) => {
+            git(
+                repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    branch,
+                    &worktree_dir_string,
+                    start_point,
+                ],
+            )
+            .await?;
+        }
+        None => {
+            git(
+                repo,
+                &["worktree", "add", "-b", branch, &worktree_dir_string],
+            )
+            .await?;
+        }
+    }
 
     // Ensure .swx directory exists in the worktree so auto-detect verification works
     let swx_dir = worktree_dir.join(".swx");

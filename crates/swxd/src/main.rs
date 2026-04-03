@@ -35,7 +35,7 @@ use swx_actors::mailbox;
 use swx_actors::recovery;
 use swx_actors::tools::query_peer::PendingQueries;
 use swx_core::agent::AgentId;
-use swx_core::config::{ConductorConfig, ProjectFile};
+use swx_core::config::{ConductorConfig, Config, ProjectFile};
 use swx_core::id::{ProjectId, TaskId};
 use swx_core::message::{Message, MessageKind, MessagePayload};
 use swx_core::task::{Task, TaskState};
@@ -62,6 +62,37 @@ use task_control::{
 /// Shared map of per-task project roots. Populated by create_task handlers,
 /// consumed by the Conductor when creating worktrees.
 type TaskProjectRoots = Arc<tokio::sync::Mutex<HashMap<TaskId, PathBuf>>>;
+
+fn configured_default_model() -> Option<String> {
+    let config_path = swx_core::config::dirs().join("config.toml");
+    std::fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|contents| toml::from_str::<Config>(&contents).ok())
+        .map(|cfg| cfg.llm.default_model)
+        .filter(|model| !model.trim().is_empty())
+}
+
+fn select_default_model(
+    env_override: Option<String>,
+    config_default: Option<String>,
+    has_openai_oauth: bool,
+    has_openrouter: bool,
+    has_anthropic: bool,
+) -> String {
+    let _ = has_anthropic;
+    env_override
+        .filter(|model| !model.trim().is_empty())
+        .or(config_default)
+        .unwrap_or_else(|| {
+            if has_openai_oauth {
+                "gpt-5.4-mini".into()
+            } else if has_openrouter {
+                "openai/gpt-5.4-mini".into()
+            } else {
+                "claude-opus-4-6".into()
+            }
+        })
+}
 
 struct SwxService {
     conductor_tx: mpsc::Sender<Message>,
@@ -1164,14 +1195,20 @@ async fn main() -> anyhow::Result<()> {
         };
 
     // Setup LLM gateway
-    // Default model depends on provider; can be overridden with SWX_MODEL env var
-    let default_model = std::env::var("SWX_MODEL").unwrap_or_else(|_| {
-        if std::env::var("OPENROUTER_API_KEY").is_ok() {
-            "openrouter/hunter-alpha".into()
-        } else {
-            "claude-opus-4-6".into()
-        }
-    });
+    // Default model selection priority:
+    // 1. SWX_MODEL env override
+    // 2. ~/.swx/config.toml llm.default_model
+    // 3. Provider-aware safe fallback
+    let openai_oauth = swx_llm::openai_oauth::OpenAiOAuthProvider::from_codex_auth();
+    let has_openrouter = std::env::var("OPENROUTER_API_KEY").is_ok();
+    let has_anthropic = std::env::var("ANTHROPIC_API_KEY").is_ok();
+    let default_model = select_default_model(
+        std::env::var("SWX_MODEL").ok(),
+        configured_default_model(),
+        openai_oauth.is_some(),
+        has_openrouter,
+        has_anthropic,
+    );
     // Session token budget: configurable via SWX_SESSION_BUDGET env var or ~/.swx/config.toml.
     // Default 200M allows multiple agents to work on complex multi-task sessions.
     // Per-task budgets (set below) provide fine-grained per-task limits.
@@ -1195,14 +1232,16 @@ async fn main() -> anyhow::Result<()> {
     info!(session_budget = ?session_budget, task_budget_default, "token budgets configured");
     let mut gateway = LlmGateway::new(default_model.clone(), session_budget);
 
-    if std::env::var("OPENROUTER_API_KEY").is_ok() {
+    info!(model = %default_model, "default model configured");
+
+    if has_openrouter {
         let openrouter = swx_llm::openrouter::OpenRouterProvider::from_env("OPENROUTER_API_KEY")?;
         gateway.add_provider("openrouter", Arc::new(openrouter));
-        info!(model = %default_model, "using OpenRouter provider");
-    } else if std::env::var("ANTHROPIC_API_KEY").is_ok() {
+        info!("OpenRouter provider loaded");
+    } else if has_anthropic {
         let claude = swx_llm::claude::ClaudeProvider::from_env("ANTHROPIC_API_KEY")?;
         gateway.add_provider("claude", Arc::new(claude));
-        info!(model = %default_model, "using Claude API provider");
+        info!("Claude API provider loaded");
     } else {
         let mock = MockProvider::new(vec![MockResponse::text(
             "I would implement this feature with proper error handling, tests, and documentation.",
@@ -1213,7 +1252,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Register OpenAI OAuth provider if ~/.codex/auth.json exists (ChatGPT subscription)
-    if let Some(oauth) = swx_llm::openai_oauth::OpenAiOAuthProvider::from_codex_auth() {
+    if let Some(oauth) = openai_oauth {
         info!("OpenAI OAuth provider loaded (ChatGPT subscription)");
         gateway.add_provider("openai_oauth", Arc::new(oauth));
     }
@@ -1238,24 +1277,6 @@ async fn main() -> anyhow::Result<()> {
                     info!(routing = ?llm.model_routing, "per-agent model routing configured");
                     gateway.set_model_routing(llm.model_routing).await;
                 }
-                // Also load persisted hot-reload routing from .swx/model_routing.toml
-                // (written by POST /api/config/models). This merges on top of project.toml
-                // routing so hot-reloaded values survive daemon restarts.
-                if let Ok(mr_contents) = std::fs::read_to_string(".swx/model_routing.toml") {
-                    #[derive(serde::Deserialize)]
-                    struct ModelRoutingFile {
-                        #[serde(default)]
-                        model_routing: std::collections::HashMap<String, String>,
-                    }
-                    if let Ok(mrf) = toml::from_str::<ModelRoutingFile>(&mr_contents) {
-                        if !mrf.model_routing.is_empty() {
-                            info!(routing = ?mrf.model_routing, "loading persisted model routing from model_routing.toml");
-                            for (agent, model) in mrf.model_routing {
-                                gateway.set_agent_model(&agent, model).await;
-                            }
-                        }
-                    }
-                }
                 if let (Some(cheap), Some(expensive)) =
                     (llm.model_tiers_cheap, llm.model_tiers_expensive)
                 {
@@ -1263,6 +1284,26 @@ async fn main() -> anyhow::Result<()> {
                     gateway
                         .set_model_tiers(swx_llm::gateway::ModelTiers { cheap, expensive })
                         .await;
+                }
+            }
+
+            // Also load persisted hot-reload routing from .swx/model_routing.toml
+            // (written by POST /api/config/models). This merges on top of project.toml
+            // routing so hot-reloaded values survive daemon restarts, even if there is
+            // no [llm] section in project.toml.
+            if let Ok(mr_contents) = std::fs::read_to_string(".swx/model_routing.toml") {
+                #[derive(serde::Deserialize)]
+                struct ModelRoutingFile {
+                    #[serde(default)]
+                    model_routing: std::collections::HashMap<String, String>,
+                }
+                if let Ok(mrf) = toml::from_str::<ModelRoutingFile>(&mr_contents) {
+                    if !mrf.model_routing.is_empty() {
+                        info!(routing = ?mrf.model_routing, "loading persisted model routing from model_routing.toml");
+                        for (agent, model) in mrf.model_routing {
+                            gateway.set_agent_model(&agent, model).await;
+                        }
+                    }
                 }
             }
         }
@@ -1869,4 +1910,39 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_default_model;
+
+    #[test]
+    fn select_default_model_prefers_env_override() {
+        let model = select_default_model(
+            Some("gpt-5.4".into()),
+            Some("claude-opus-4-6".into()),
+            true,
+            true,
+            true,
+        );
+        assert_eq!(model, "gpt-5.4");
+    }
+
+    #[test]
+    fn select_default_model_prefers_config_before_provider_defaults() {
+        let model = select_default_model(None, Some("gpt-5.3-codex".into()), true, true, true);
+        assert_eq!(model, "gpt-5.3-codex");
+    }
+
+    #[test]
+    fn select_default_model_prefers_openai_oauth_when_available() {
+        let model = select_default_model(None, None, true, true, false);
+        assert_eq!(model, "gpt-5.4-mini");
+    }
+
+    #[test]
+    fn select_default_model_uses_safe_openrouter_fallback_without_oauth() {
+        let model = select_default_model(None, None, false, true, false);
+        assert_eq!(model, "openai/gpt-5.4-mini");
+    }
 }

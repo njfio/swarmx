@@ -134,18 +134,46 @@ impl LlmGateway {
         self.model_routing.read().await.clone()
     }
 
+    fn inherited_model_for_agent(
+        agent: &AgentId,
+        routing: &HashMap<String, String>,
+    ) -> Option<String> {
+        let fallback_keys: &[&str] = match agent {
+            // The conductor uses LLM-based routing/classification prompts but is not normally
+            // surfaced in the dashboard routing UI. Inherit the planning model by default.
+            AgentId::Conductor => &["planner", "architect", "spec", "reviewer"],
+            // Internal summarization/reduction should follow the cheap assurance-style model
+            // unless explicitly overridden.
+            AgentId::Summarizer => &["tester", "reviewer", "qa", "docs", "perf"],
+            _ => &[],
+        };
+
+        fallback_keys
+            .iter()
+            .find_map(|key| routing.get(*key).cloned())
+    }
+
     pub async fn model_for_agent(&self, agent: &AgentId) -> String {
         let agent_key = serde_json::to_value(agent)
             .ok()
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_default();
 
+        let routing = self.model_routing.read().await;
+
         // 1. Per-agent override (highest priority)
-        if let Some(model) = self.model_routing.read().await.get(&agent_key).cloned() {
+        if let Some(model) = routing.get(&agent_key).cloned() {
             return model;
         }
 
-        // 2. Pool-based tier routing
+        // 2. Internal agent inheritance from configured peer agents.
+        if let Some(model) = Self::inherited_model_for_agent(agent, &routing) {
+            return model;
+        }
+
+        drop(routing);
+
+        // 3. Pool-based tier routing
         if let Some(ref tiers) = *self.model_tiers.read().await {
             return match agent.pool() {
                 AgentPool::Planning | AgentPool::Assurance => tiers.cheap.clone(),
@@ -153,7 +181,7 @@ impl LlmGateway {
             };
         }
 
-        // 3. Default model
+        // 4. Default model
         self.default_model.clone()
     }
 
@@ -460,6 +488,34 @@ mod tests {
             gw.model_for_agent(&AgentId::Frontend).await,
             "expensive-model"
         );
+    }
+
+    #[tokio::test]
+    async fn gateway_conductor_inherits_planning_route() {
+        let gw = LlmGateway::new("default-model".into(), None);
+        gw.set_agent_model("planner", "gpt-5.4".into()).await;
+
+        assert_eq!(gw.model_for_agent(&AgentId::Conductor).await, "gpt-5.4");
+    }
+
+    #[tokio::test]
+    async fn gateway_summarizer_inherits_assurance_route() {
+        let gw = LlmGateway::new("default-model".into(), None);
+        gw.set_agent_model("tester", "gpt-5.4-mini".into()).await;
+
+        assert_eq!(
+            gw.model_for_agent(&AgentId::Summarizer).await,
+            "gpt-5.4-mini"
+        );
+    }
+
+    #[tokio::test]
+    async fn gateway_explicit_internal_route_beats_inheritance() {
+        let gw = LlmGateway::new("default-model".into(), None);
+        gw.set_agent_model("tester", "gpt-5.4-mini".into()).await;
+        gw.set_agent_model("summarizer", "gpt-5.4".into()).await;
+
+        assert_eq!(gw.model_for_agent(&AgentId::Summarizer).await, "gpt-5.4");
     }
 
     #[tokio::test]
