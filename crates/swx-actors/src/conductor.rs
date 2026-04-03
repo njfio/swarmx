@@ -2396,11 +2396,17 @@ impl Conductor {
     }
 
     async fn completed_siblings_for_parent(&self, parent_id: TaskId) -> Vec<String> {
+        let parent_replan_count = self
+            .load_task(&parent_id)
+            .await
+            .map(|task| task.replan_count)
+            .unwrap_or(0);
         if let Ok(all_tasks) = self.store.list_tasks(None, None).await {
             all_tasks
                 .iter()
                 .filter(|t| {
                     t.parent_id == Some(parent_id)
+                        && t.replan_count == parent_replan_count
                         && matches!(t.state, TaskState::Closed | TaskState::Verified)
                 })
                 .map(|t| format!("{}: {}", t.id, t.title))
@@ -3098,6 +3104,10 @@ impl Conductor {
                     parent_task
                         .as_ref()
                         .and_then(|parent| parent.project_path.clone()),
+                    parent_task
+                        .as_ref()
+                        .map(|parent| parent.replan_count)
+                        .unwrap_or(0),
                     subtask_drafts,
                 );
                 let mut sub_task_ids: Vec<TaskId> = Vec::with_capacity(planned_subtasks.len());
@@ -4405,11 +4415,12 @@ impl Conductor {
 
     /// When a sub-task completes, check if any blocked siblings can now be unblocked.
     async fn try_unblock_dependents(&mut self, completed_task_id: TaskId) {
-        let parent_id = if let Some(task) = self.load_task(&completed_task_id).await {
-            task.parent_id
-        } else {
-            return;
-        };
+        let (parent_id, parent_replan_count) =
+            if let Some(task) = self.load_task(&completed_task_id).await {
+                (task.parent_id, task.replan_count)
+            } else {
+                return;
+            };
         let Some(parent_id) = parent_id else { return };
 
         let siblings: Vec<Task> = {
@@ -4421,6 +4432,7 @@ impl Conductor {
                 .into_iter()
                 .filter(|t| {
                     t.parent_id == Some(parent_id)
+                        && t.replan_count == parent_replan_count
                         && matches!(t.state, TaskState::Blocked { .. })
                         && !is_legacy_user_paused_blocked(&t.state)
                         && t.depends_on.contains(&completed_task_id)
@@ -4464,12 +4476,20 @@ impl Conductor {
     /// Check if all sub-tasks of a parent are terminal. If so, unblock the parent
     /// and advance it through the merge pipeline (using the parent's own branch).
     async fn try_complete_parent(&mut self, parent_id: TaskId) {
+        let mut parent = match self.load_task(&parent_id).await {
+            Some(t) => t,
+            None => return,
+        };
+        let current_plan_generation = parent.replan_count;
+
         // Load all tasks and check siblings
         let sibling_states: Vec<(TaskId, TaskState)> =
             if let Ok(all_tasks) = self.store.list_tasks(None, None).await {
                 all_tasks
                     .into_iter()
-                    .filter(|t| t.parent_id == Some(parent_id))
+                    .filter(|t| {
+                        t.parent_id == Some(parent_id) && t.replan_count == current_plan_generation
+                    })
                     .map(|t| (t.id, t.state))
                     .collect()
             } else {
@@ -4503,11 +4523,7 @@ impl Conductor {
             })
             .collect();
 
-        info!(parent = %parent_id, "all sub-tasks complete, unblocking parent task");
-        let mut parent = match self.load_task(&parent_id).await {
-            Some(t) => t,
-            None => return,
-        };
+        info!(parent = %parent_id, "all current-plan sub-tasks complete, evaluating parent task");
 
         // If parent is already in a terminal state, nothing to do
         if matches!(
@@ -4522,16 +4538,59 @@ impl Conductor {
                 "sub-task failures block parent completion: {}",
                 failed_children.join(", ")
             );
-            warn!(parent = %parent_id, %reason, "parent completion blocked by failed child task");
+            if parent.replan_count < MAX_REPLANS {
+                let new_replan_count = parent.replan_count.saturating_add(1);
+                let completed_siblings = self.completed_siblings_for_parent(parent_id).await;
+                let completed_list = if completed_siblings.is_empty() {
+                    "none".to_string()
+                } else {
+                    completed_siblings.join(", ")
+                };
 
-            if !matches!(parent.state, TaskState::InProgress) {
-                if let Err(e) = parent.transition(TaskState::InProgress) {
-                    error!(parent = %parent_id, error = %e, "failed to transition parent before escalation");
-                    return;
+                if !matches!(parent.state, TaskState::InProgress) {
+                    if let Err(e) = parent.transition(TaskState::InProgress) {
+                        error!(parent = %parent_id, error = %e, "failed to transition parent before replanning");
+                        return;
+                    }
                 }
+                parent.replan_count = new_replan_count;
                 self.update_task_in_store(&parent).await;
+
+                let description = format!(
+                    "REPLAN: Current sub-task plan generation {} failed with: {}\nCompleted sub-tasks: {}\nRevise the remaining plan with fewer overlapping responsibilities and cleaner boundaries.\n\nOriginal description:\n{}",
+                    current_plan_generation,
+                    reason,
+                    completed_list,
+                    parent.description
+                );
+                self.emit_state_change(
+                    parent_id,
+                    Some(AgentId::Planner),
+                    "replanning",
+                    Some(format!(
+                        "current child plan generation failed, replanning (attempt {})",
+                        new_replan_count
+                    )),
+                )
+                .await;
+                self.gateway
+                    .set_task_budget(&parent_id.to_string(), self.task_budget_default)
+                    .await;
+                let replan_msg = Message::new(
+                    AgentId::Conductor,
+                    AgentId::Planner,
+                    MessageKind::TaskAssign,
+                    parent_id,
+                    MessagePayload::TaskAssign {
+                        description,
+                        worktree_path: self.worktree_paths.get(&parent_id).cloned(),
+                    },
+                );
+                self.route_to_agent_nonblocking(&replan_msg);
+                return;
             }
 
+            warn!(parent = %parent_id, %reason, "parent completion blocked by failed child task");
             self.escalate_to_arbiter_hold(parent_id, &reason).await;
             return;
         }
@@ -4564,6 +4623,7 @@ impl Conductor {
                         .iter()
                         .filter(|t| {
                             t.parent_id == Some(parent_id)
+                                && t.replan_count == current_plan_generation
                                 && !matches!(t.state, TaskState::Cancelled)
                         })
                         .filter_map(|t| t.branch.clone())
@@ -7560,7 +7620,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_child_prevents_parent_completion_and_escalates() {
+    async fn failed_child_prevents_parent_completion_and_triggers_replan() {
         let store = test_store();
         let gateway = mock_gateway();
         let (_tx, rx) = mpsc::channel::<Message>(1);
@@ -7592,10 +7652,11 @@ mod tests {
 
         let loaded_parent = store.get_task(&parent.id).await.unwrap();
         assert!(
-            matches!(loaded_parent.state, TaskState::ArbiterHold { .. }),
-            "expected parent to escalate instead of advancing, got {:?}",
+            matches!(loaded_parent.state, TaskState::InProgress),
+            "expected parent to replan instead of escalating, got {:?}",
             loaded_parent.state
         );
+        assert_eq!(loaded_parent.replan_count, 1);
     }
 
     #[tokio::test]

@@ -311,6 +311,7 @@ pub fn build_planned_subtasks(
     parent_task_id: TaskId,
     project_id: ProjectId,
     project_path: Option<PathBuf>,
+    parent_replan_count: u8,
     drafts: Vec<PlanningSubtaskDraft>,
 ) -> Vec<PlannedSubtaskRecord> {
     drafts
@@ -320,6 +321,7 @@ pub fn build_planned_subtasks(
             task.parent_id = Some(parent_task_id);
             task.acceptance_criteria = draft.contracts.clone();
             task.project_path = project_path.clone();
+            task.replan_count = parent_replan_count;
 
             PlannedSubtaskRecord {
                 task,
@@ -876,6 +878,7 @@ mod tests {
             parent_task_id,
             project_id,
             project_path.clone(),
+            0,
             vec![PlanningSubtaskDraft {
                 title: "Build shared types".into(),
                 description: "Subtask body".into(),
@@ -888,6 +891,7 @@ mod tests {
 
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].task.parent_id, Some(parent_task_id));
+        assert_eq!(records[0].task.replan_count, 0);
         assert_eq!(records[0].task.project_path, project_path);
         assert_eq!(records[0].task.acceptance_criteria, vec!["RunConfig"]);
         assert_eq!(records[0].agent_hint.as_deref(), Some("backend"));
