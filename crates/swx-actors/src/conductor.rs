@@ -72,6 +72,7 @@ struct PlanningContext {
     gate2_attempts: u32,
     spec_manifest_attempts: u32,
     architecture_manifest_attempts: u32,
+    planning_consistency_attempts: u32,
 }
 
 /// Tracks an applied evolution for auto-rollback monitoring.
@@ -1468,6 +1469,7 @@ impl Conductor {
                     gate2_attempts: 0,
                     spec_manifest_attempts: 0,
                     architecture_manifest_attempts: 0,
+                    planning_consistency_attempts: 0,
                 },
             );
             let spec_msg = Message::new(
@@ -2762,7 +2764,8 @@ impl Conductor {
                                     ctx.spec_manifest_attempts += 1
                                 }
                                 PlanningRetryCounter::Gate2
-                                | PlanningRetryCounter::ArchitectureManifest => {}
+                                | PlanningRetryCounter::ArchitectureManifest
+                                | PlanningRetryCounter::PlanningConsistency => {}
                             }
                             let worktree_path = ctx.worktree_path.clone();
                             let spec_msg = Message::new(
@@ -2847,11 +2850,17 @@ impl Conductor {
                         ctx.original_description.clone(),
                         ctx.gate2_attempts,
                         ctx.architecture_manifest_attempts,
+                        ctx.planning_consistency_attempts,
                     )
                 });
                 let spec_manifest = self.load_planning_manifest(task_id, "spec_manifest").await;
                 let architecture_validation = planning_ctx.map(
-                    |(original_description, gate2_attempts, architecture_manifest_attempts)| {
+                    |(
+                        original_description,
+                        gate2_attempts,
+                        architecture_manifest_attempts,
+                        planning_consistency_attempts,
+                    )| {
                         validate_architecture_handoff(
                             &summary,
                             handoff.planning_manifest.as_ref(),
@@ -2859,6 +2868,7 @@ impl Conductor {
                             &self.architect_assignment_description(&original_description),
                             gate2_attempts,
                             architecture_manifest_attempts,
+                            planning_consistency_attempts,
                         )
                     },
                 );
@@ -2899,6 +2909,9 @@ impl Conductor {
                                 PlanningRetryCounter::Gate2 => ctx.gate2_attempts += 1,
                                 PlanningRetryCounter::ArchitectureManifest => {
                                     ctx.architecture_manifest_attempts += 1
+                                }
+                                PlanningRetryCounter::PlanningConsistency => {
+                                    ctx.planning_consistency_attempts += 1
                                 }
                                 PlanningRetryCounter::Gate1
                                 | PlanningRetryCounter::SpecManifest => {}
@@ -6206,6 +6219,7 @@ mod tests {
                 gate2_attempts: 0,
                 spec_manifest_attempts: 0,
                 architecture_manifest_attempts: 0,
+                planning_consistency_attempts: 0,
             },
         );
 

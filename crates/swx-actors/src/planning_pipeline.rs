@@ -18,6 +18,7 @@ pub enum PlanningRetryCounter {
     Gate2,
     SpecManifest,
     ArchitectureManifest,
+    PlanningConsistency,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +85,7 @@ pub enum PlannerDispatchDecision {
 
 pub const MAX_SECTION_RETRIES: u32 = 2;
 pub const MAX_MANIFEST_RETRIES: u32 = 1;
+pub const MAX_CONSISTENCY_RETRIES: u32 = 2;
 pub const MAX_SUBTASKS_PER_PLAN: usize = 10;
 pub const MAX_DEPENDENCY_DEPTH: usize = 4;
 
@@ -172,7 +174,7 @@ pub fn planning_consistency_failure_action(
     reason: &str,
     attempts: u32,
 ) -> PlanningFailureAction {
-    if attempts < MAX_SECTION_RETRIES {
+    if attempts < MAX_CONSISTENCY_RETRIES {
         PlanningFailureAction::Retry {
             description: format!(
                 "{}\n\n[PLANNING CONSISTENCY FAILED]: {}. Regenerate the architecture and its `planning_manifest` so every shared field/function from the spec remains present with the same requiredness. Type-text differences are allowed, but missing shared fields/functions and required/optional drift are not.",
@@ -442,6 +444,7 @@ pub fn validate_architecture_handoff(
     architect_assignment: &str,
     gate2_attempts: u32,
     architecture_manifest_attempts: u32,
+    planning_consistency_attempts: u32,
 ) -> PlanningValidationOutcome<PlanningContractManifest> {
     if let Err(reason) = check_gate2(summary) {
         return match gate2_failure_action(architect_assignment, &reason, gate2_attempts) {
@@ -505,14 +508,14 @@ pub fn validate_architecture_handoff(
         return match planning_consistency_failure_action(
             architect_assignment,
             &reason,
-            gate2_attempts,
+            planning_consistency_attempts,
         ) {
             PlanningFailureAction::Retry { description } => PlanningValidationOutcome::Retry {
                 event: "planning_consistency_failed",
                 reason: reason.clone(),
                 reflection_outcome: format!("gate2_consistency_fail: {}", reason),
                 description,
-                counter: PlanningRetryCounter::Gate2,
+                counter: PlanningRetryCounter::PlanningConsistency,
             },
             PlanningFailureAction::Hold { reason } => PlanningValidationOutcome::Hold {
                 event: "planning_consistency_failed",
@@ -612,6 +615,7 @@ mod tests {
             "architect assignment",
             0,
             0,
+            0,
         );
 
         match outcome {
@@ -620,6 +624,43 @@ mod tests {
             }
             other => panic!("expected continue outcome, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn validate_architecture_handoff_uses_dedicated_consistency_retry_budget() {
+        let spec_manifest = PlanningContractManifest {
+            schema_version: 1,
+            entities: vec![crate::planning::ManifestEntity {
+                name: "ScoreState".into(),
+                fields: vec![crate::planning::ManifestField {
+                    name: "combo".into(),
+                    required: true,
+                    type_ref: "number".into(),
+                }],
+            }],
+            functions: Vec::new(),
+        };
+        let architecture_manifest = json!({
+            "entities": [{"name": "ScoreState", "fields": [{"name": "combo", "required": false, "type": "number"}]}]
+        });
+
+        let outcome = validate_architecture_handoff(
+            "## Approach\n- a\n## Data Design\n- d\n## API Contracts\n- api\n## Shared Types\n- types\n## File Boundaries\n- files\n## Risks\n- low",
+            Some(&architecture_manifest),
+            Some(&spec_manifest),
+            "architect assignment",
+            MAX_SECTION_RETRIES,
+            0,
+            0,
+        );
+
+        assert!(matches!(
+            outcome,
+            PlanningValidationOutcome::Retry {
+                counter: PlanningRetryCounter::PlanningConsistency,
+                ..
+            }
+        ));
     }
 
     #[test]
