@@ -83,6 +83,19 @@ describe('AgentView', () => {
   });
 
 
+
+  it('shows an autonomy verdict derived from recovery pressure', async () => {
+    mockApi.listAgents.mockResolvedValue([
+      { agent_id: 'agent-1', pool: 'execution' },
+    ]);
+
+    renderAgentView();
+
+    expect(await screen.findByText('Autonomy summary')).toBeInTheDocument();
+    expect(screen.getByText('Needs intervention')).toBeInTheDocument();
+    expect(screen.getByText('1 task(s) still require human attention.')).toBeInTheDocument();
+  });
+
   it('shows recovery summary counts when the query succeeds', async () => {
     mockApi.listAgents.mockResolvedValue([
       { agent_id: 'agent-1', pool: 'execution' },

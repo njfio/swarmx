@@ -188,6 +188,36 @@ export interface AgentViewData {
   totalBusy: number;
 }
 
+
+export interface RecoveryVerdict {
+  label: string;
+  tone: 'healthy' | 'recovering' | 'needs_attention';
+  summary: string;
+}
+
+export function deriveRecoveryVerdict(summary: RecoverySummary): RecoveryVerdict {
+  if (summary.current_manual_intervention_tasks > 0) {
+    return {
+      label: 'Needs intervention',
+      tone: 'needs_attention',
+      summary: `${summary.current_manual_intervention_tasks} task(s) still require human attention.`,
+    };
+  }
+
+  if (summary.current_retrying_tasks > 0 || summary.current_blocked_tasks > 0) {
+    return {
+      label: 'Recovering',
+      tone: 'recovering',
+      summary: `${summary.current_retrying_tasks} retrying / ${summary.current_blocked_tasks} blocked task(s) are still active.`,
+    };
+  }
+
+  return {
+    label: 'Healthy under load',
+    tone: 'healthy',
+    summary: `${summary.retry_resumed_count} retries resumed and ${summary.unblocked_count} tasks unblocked in the current window.`,
+  };
+}
 export function normalizeTaskState(state: string): string {
   const parsed = parseTaskStateValue(state);
   if (parsed.normalized.startsWith('amending_')) {
