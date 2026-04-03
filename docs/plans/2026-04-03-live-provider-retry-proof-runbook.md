@@ -14,6 +14,7 @@ The smoke path creates a temporary git repo whose verification script fails once
 
 ## Script
 - `scripts/live-provider-retry-proof.sh`
+- `scripts/live-provider-retry-proof-batch.sh`
 
 ## Provider selection
 The script prefers, in order:
@@ -50,6 +51,18 @@ or with Codex OAuth already present:
 ```bash
 scripts/live-provider-retry-proof.sh
 ```
+
+## Small repeatability batch
+```bash
+scripts/live-provider-retry-proof-batch.sh --runs 3 --port-start 3920
+```
+
+The batch runner exits non-zero if any run fails and prints one compact line per run with:
+- terminal status
+- final task state
+- task-scoped `gate3_failed_count`
+- task-scoped `retry_resumed_count`
+- whether the task event stream proved a real forced failure + amend/retry path
 
 ## Success signals
 - printed `final_state` is `closed`, `verified`, or `merged`
