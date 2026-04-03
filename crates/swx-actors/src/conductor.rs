@@ -73,6 +73,7 @@ struct PlanningContext {
     spec_manifest_attempts: u32,
     architecture_manifest_attempts: u32,
     planning_consistency_attempts: u32,
+    planner_retry_attempts: u32,
 }
 
 /// Tracks an applied evolution for auto-rollback monitoring.
@@ -1470,6 +1471,7 @@ impl Conductor {
                     spec_manifest_attempts: 0,
                     architecture_manifest_attempts: 0,
                     planning_consistency_attempts: 0,
+                    planner_retry_attempts: 0,
                 },
             );
             let spec_msg = Message::new(
@@ -2996,10 +2998,10 @@ impl Conductor {
             AgentId::Planner => {
                 let summary = self.planning_handoff_content(task_id, msg, "plan", &summary);
                 info!(task = %task_id, "planning complete, parsing sub-tasks");
-                let ctx = self.planning_state.remove(&task_id);
+                let ctx = self.planning_state.get(&task_id);
                 self.store_artifact(task_id, "plan", &summary).await;
 
-                let parent_context = if let Some(ref ctx) = ctx {
+                let parent_context = if let Some(ctx) = ctx {
                     self.parent_subtask_context(&ctx.original_description)
                 } else {
                     String::new()
@@ -3011,17 +3013,65 @@ impl Conductor {
                     swx_core::id::ProjectId::new()
                 };
 
-                let worktree_path = ctx.as_ref().and_then(|c| c.worktree_path.clone());
+                let worktree_path = ctx.and_then(|c| c.worktree_path.clone());
 
                 // Materialize planning docs into worktree for execution agents
                 if let Some(ref wt) = worktree_path {
                     self.materialize_planning_docs(task_id, None, wt).await;
                 }
 
-                let subtask_drafts = match prepare_planner_subtasks(&summary, &parent_context) {
+                let planner_assignment = if let Some(ctx) = ctx {
+                    self.planner_assignment_description(&ctx.original_description)
+                } else {
+                    self.planner_assignment_description("")
+                };
+                let planner_retry_attempts = ctx.map(|c| c.planner_retry_attempts).unwrap_or(0);
+                let subtask_drafts = match prepare_planner_subtasks(
+                    &summary,
+                    &parent_context,
+                    &planner_assignment,
+                    planner_retry_attempts,
+                ) {
                     PlannerPreparationOutcome::Ready { drafts } => drafts,
+                    PlannerPreparationOutcome::Retry {
+                        reason,
+                        description,
+                    } => {
+                        warn!(task = %task_id, %reason, "planner output needs decomposition retry");
+                        self.emit_state_change(
+                            task_id,
+                            Some(AgentId::Planner),
+                            "planning_decomposition_failed",
+                            Some(reason.clone()),
+                        )
+                        .await;
+                        if let Some(task) = self.load_task(&task_id).await {
+                            self.send_reflection_request(
+                                &task,
+                                &format!("planner_decomposition_fail: {}", reason),
+                                false,
+                            )
+                            .await;
+                        }
+                        if let Some(ctx) = self.planning_state.get_mut(&task_id) {
+                            ctx.planner_retry_attempts += 1;
+                            let plan_msg = Message::new(
+                                AgentId::Conductor,
+                                AgentId::Planner,
+                                MessageKind::TaskAssign,
+                                task_id,
+                                MessagePayload::TaskAssign {
+                                    description,
+                                    worktree_path: ctx.worktree_path.clone(),
+                                },
+                            );
+                            self.route_to_agent_nonblocking(&plan_msg);
+                        }
+                        return;
+                    }
                     PlannerPreparationOutcome::Hold { reason } => {
                         error!(task = %task_id, %reason, "planner output could not be prepared for execution");
+                        self.planning_state.remove(&task_id);
                         if let Some(mut task) = self.load_task(&task_id).await {
                             let _ = task.transition(TaskState::ArbiterHold {
                                 reason: reason.clone(),
@@ -3038,6 +3088,8 @@ impl Conductor {
                         return;
                     }
                 };
+
+                self.planning_state.remove(&task_id);
 
                 let parent_task = self.load_task(&task_id).await;
                 let planned_subtasks = build_planned_subtasks(
@@ -6220,6 +6272,7 @@ mod tests {
                 spec_manifest_attempts: 0,
                 architecture_manifest_attempts: 0,
                 planning_consistency_attempts: 0,
+                planner_retry_attempts: 0,
             },
         );
 

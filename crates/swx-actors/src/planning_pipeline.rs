@@ -61,6 +61,7 @@ pub struct PlannedSubtaskRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlannerPreparationOutcome {
     Ready { drafts: Vec<PlanningSubtaskDraft> },
+    Retry { reason: String, description: String },
     Hold { reason: String },
 }
 
@@ -86,6 +87,7 @@ pub enum PlannerDispatchDecision {
 pub const MAX_SECTION_RETRIES: u32 = 2;
 pub const MAX_MANIFEST_RETRIES: u32 = 1;
 pub const MAX_CONSISTENCY_RETRIES: u32 = 2;
+pub const MAX_PLANNER_STRUCTURE_RETRIES: u32 = 2;
 pub const MAX_SUBTASKS_PER_PLAN: usize = 10;
 pub const MAX_DEPENDENCY_DEPTH: usize = 4;
 
@@ -192,6 +194,25 @@ pub fn planner_llm_failure_reason(summary: &str) -> String {
     format!("Planner LLM failure: {}", summary)
 }
 
+pub fn planner_structure_failure_action(
+    planner_assignment: &str,
+    reason: &str,
+    attempts: u32,
+) -> PlanningFailureAction {
+    if attempts < MAX_PLANNER_STRUCTURE_RETRIES {
+        PlanningFailureAction::Retry {
+            description: format!(
+                "{}\n\n[PLANNER DECOMPOSITION FAILED]: {}. Regenerate the sub-task plan with fewer dependency layers, broader boundary-centered tasks, and no chains deeper than {}. Preserve clear Files/Contracts ownership while flattening the graph.",
+                planner_assignment, reason, MAX_DEPENDENCY_DEPTH
+            ),
+        }
+    } else {
+        PlanningFailureAction::Hold {
+            reason: reason.to_string(),
+        }
+    }
+}
+
 pub fn format_subtask_description(parent_context: &str, sub_description: &str) -> String {
     if parent_context.is_empty() {
         sub_description.to_string()
@@ -203,7 +224,12 @@ pub fn format_subtask_description(parent_context: &str, sub_description: &str) -
     }
 }
 
-pub fn prepare_planner_subtasks(summary: &str, parent_context: &str) -> PlannerPreparationOutcome {
+pub fn prepare_planner_subtasks(
+    summary: &str,
+    parent_context: &str,
+    planner_assignment: &str,
+    planner_retry_attempts: u32,
+) -> PlannerPreparationOutcome {
     if summary.starts_with("LLM error:") {
         return PlannerPreparationOutcome::Hold {
             reason: planner_llm_failure_reason(summary),
@@ -265,7 +291,17 @@ pub fn prepare_planner_subtasks(summary: &str, parent_context: &str) -> PlannerP
     }
 
     if let Err(reason) = lint_subtask_decomposition(&drafts) {
-        return PlannerPreparationOutcome::Hold { reason };
+        return match planner_structure_failure_action(
+            planner_assignment,
+            &reason,
+            planner_retry_attempts,
+        ) {
+            PlanningFailureAction::Retry { description } => PlannerPreparationOutcome::Retry {
+                reason,
+                description,
+            },
+            PlanningFailureAction::Hold { reason } => PlannerPreparationOutcome::Hold { reason },
+        };
     }
 
     PlannerPreparationOutcome::Ready { drafts }
@@ -668,6 +704,8 @@ mod tests {
         let outcome = prepare_planner_subtasks(
             "### 1. Build shared types\nAgent: backend\nContracts:\n- RunConfig shape\n### 2. Build UI\nAgent: frontend\nDependencies: 1",
             "# Parent Task\nmake game",
+            "planner assignment",
+            0,
         );
 
         match outcome {
@@ -683,7 +721,12 @@ mod tests {
 
     #[test]
     fn prepare_planner_subtasks_rejects_invalid_dependency_indexes() {
-        let outcome = prepare_planner_subtasks("### 1. Build shared types\nDependencies: 2", "");
+        let outcome = prepare_planner_subtasks(
+            "### 1. Build shared types\nDependencies: 2",
+            "",
+            "planner assignment",
+            MAX_PLANNER_STRUCTURE_RETRIES,
+        );
 
         match outcome {
             PlannerPreparationOutcome::Hold { reason } => {
@@ -702,6 +745,8 @@ mod tests {
              ### 4. Four\nFiles: src/four.rs\nDependencies: 3\n\
              ### 5. Five\nFiles: src/five.rs\nDependencies: 4",
             "",
+            "planner assignment",
+            MAX_PLANNER_STRUCTURE_RETRIES,
         );
 
         match outcome {
@@ -713,10 +758,37 @@ mod tests {
     }
 
     #[test]
+    fn prepare_planner_subtasks_retries_overly_deep_dependency_chain_before_hold() {
+        let outcome = prepare_planner_subtasks(
+            "### 1. One\nFiles: src/one.rs\n\
+             ### 2. Two\nFiles: src/two.rs\nDependencies: 1\n\
+             ### 3. Three\nFiles: src/three.rs\nDependencies: 2\n\
+             ### 4. Four\nFiles: src/four.rs\nDependencies: 3\n\
+             ### 5. Five\nFiles: src/five.rs\nDependencies: 4",
+            "",
+            "planner assignment",
+            0,
+        );
+
+        match outcome {
+            PlannerPreparationOutcome::Retry {
+                reason,
+                description,
+            } => {
+                assert!(reason.contains("dependency depth"));
+                assert!(description.contains("fewer dependency layers"));
+            }
+            other => panic!("expected retry outcome, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn prepare_planner_subtasks_rejects_broad_scope_less_plan() {
         let outcome = prepare_planner_subtasks(
             "### 1. One\n### 2. Two\n### 3. Three\n### 4. Four\n### 5. Five\nFiles: src/five.rs\n### 6. Six",
             "",
+            "planner assignment",
+            MAX_PLANNER_STRUCTURE_RETRIES,
         );
 
         match outcome {
