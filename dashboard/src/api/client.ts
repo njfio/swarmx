@@ -154,6 +154,15 @@ export interface HistoryEvent {
   kind?: string;
 }
 
+export type RecoveryVerdictTone = 'healthy' | 'recovering' | 'needs_intervention';
+
+export interface RecoveryVerdict {
+  tone: RecoveryVerdictTone;
+  label: string;
+  summary: string;
+  reasons: string[];
+}
+
 export interface RecoverySummary {
   generated_at: string;
   window_events: number;
@@ -168,6 +177,7 @@ export interface RecoverySummary {
   current_manual_intervention_tasks: number;
   current_blocked_tasks: number;
   current_budget_exhausted_tasks: number;
+  verdict: RecoveryVerdict;
 }
 
 export interface Project {

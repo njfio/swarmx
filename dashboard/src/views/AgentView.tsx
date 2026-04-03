@@ -3,7 +3,6 @@ import { PanelPlaceholder } from '../components/PanelPlaceholder';
 import { StatusNotice } from '../components/StatusNotice';
 import { getErrorMessage } from '../utils/errors';
 import {
-  deriveRecoveryVerdict,
   FALLBACK_POOL_META,
   POOL_META,
   type FilterMode,
@@ -54,7 +53,7 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
     sort,
   });
 
-  const recoveryVerdict = recoverySummary ? deriveRecoveryVerdict(recoverySummary) : null;
+  const recoveryVerdict = recoverySummary?.verdict ?? null;
 
   const toggleAgent = useCallback((agentId: string) => {
     setExpandedAgent((prev) => (prev === agentId ? null : agentId));

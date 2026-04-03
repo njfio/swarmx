@@ -1762,6 +1762,22 @@ async fn approve_evolution(
 // ── Event history endpoint ───────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryVerdictTone {
+    Healthy,
+    Recovering,
+    NeedsIntervention,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryVerdict {
+    pub tone: RecoveryVerdictTone,
+    pub label: String,
+    pub summary: String,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RecoverySummary {
     pub generated_at: String,
     pub window_events: usize,
@@ -1776,6 +1792,70 @@ pub struct RecoverySummary {
     pub current_manual_intervention_tasks: usize,
     pub current_blocked_tasks: usize,
     pub current_budget_exhausted_tasks: usize,
+    pub verdict: RecoveryVerdict,
+}
+
+fn derive_recovery_verdict(summary: &RecoverySummary) -> RecoveryVerdict {
+    let mut reasons = Vec::new();
+
+    if summary.current_manual_intervention_tasks > 0 {
+        reasons.push(format!(
+            "{} task(s) currently require human intervention",
+            summary.current_manual_intervention_tasks
+        ));
+    }
+    if summary.current_budget_exhausted_tasks > 0 {
+        reasons.push(format!(
+            "{} task(s) are budget-exhausted right now",
+            summary.current_budget_exhausted_tasks
+        ));
+    }
+    if summary.current_retrying_tasks > 0 {
+        reasons.push(format!(
+            "{} task(s) are actively retrying",
+            summary.current_retrying_tasks
+        ));
+    }
+    if summary.current_blocked_tasks > 0 {
+        reasons.push(format!(
+            "{} task(s) remain blocked",
+            summary.current_blocked_tasks
+        ));
+    }
+
+    if summary.current_manual_intervention_tasks > 0 {
+        return RecoveryVerdict {
+            tone: RecoveryVerdictTone::NeedsIntervention,
+            label: "Needs intervention".into(),
+            summary: format!(
+                "{} task(s) still require human attention.",
+                summary.current_manual_intervention_tasks
+            ),
+            reasons,
+        };
+    }
+
+    if summary.current_retrying_tasks > 0 || summary.current_blocked_tasks > 0 {
+        return RecoveryVerdict {
+            tone: RecoveryVerdictTone::Recovering,
+            label: "Recovering".into(),
+            summary: format!(
+                "{} retrying / {} blocked task(s) are still active.",
+                summary.current_retrying_tasks, summary.current_blocked_tasks
+            ),
+            reasons,
+        };
+    }
+
+    RecoveryVerdict {
+        tone: RecoveryVerdictTone::Healthy,
+        label: "Healthy under load".into(),
+        summary: format!(
+            "{} retries resumed and {} tasks unblocked in the current window.",
+            summary.retry_resumed_count, summary.unblocked_count
+        ),
+        reasons,
+    }
 }
 
 #[derive(Deserialize)]
@@ -1817,6 +1897,12 @@ async fn recovery_summary(
         current_manual_intervention_tasks: 0,
         current_blocked_tasks: 0,
         current_budget_exhausted_tasks: 0,
+        verdict: RecoveryVerdict {
+            tone: RecoveryVerdictTone::Healthy,
+            label: String::new(),
+            summary: String::new(),
+            reasons: vec![],
+        },
     };
 
     for event in events {
@@ -1856,6 +1942,8 @@ async fn recovery_summary(
             _ => {}
         }
     }
+
+    summary.verdict = derive_recovery_verdict(&summary);
 
     Ok(Json(summary))
 }
@@ -2916,5 +3004,44 @@ mod tests {
         assert_eq!(summary.current_blocked_tasks, 2);
         assert_eq!(summary.current_budget_exhausted_tasks, 1);
         assert_eq!(summary.current_manual_intervention_tasks, 1);
+        assert_eq!(summary.verdict.tone, RecoveryVerdictTone::NeedsIntervention);
+        assert_eq!(summary.verdict.label, "Needs intervention");
+        assert!(summary.verdict.summary.contains("require human attention"));
+        assert!(summary
+            .verdict
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("human intervention")));
+    }
+
+    #[test]
+    fn derive_recovery_verdict_reports_healthy_when_no_intervention_pressure_exists() {
+        let summary = RecoverySummary {
+            generated_at: String::new(),
+            window_events: 5,
+            retry_resumed_count: 4,
+            budget_exhausted_count: 0,
+            gate3_failed_count: 1,
+            gate6_failed_count: 0,
+            unblocked_count: 2,
+            replanning_count: 0,
+            auto_resumed_count: 1,
+            current_retrying_tasks: 0,
+            current_manual_intervention_tasks: 0,
+            current_blocked_tasks: 0,
+            current_budget_exhausted_tasks: 0,
+            verdict: RecoveryVerdict {
+                tone: RecoveryVerdictTone::Healthy,
+                label: String::new(),
+                summary: String::new(),
+                reasons: vec![],
+            },
+        };
+
+        let verdict = derive_recovery_verdict(&summary);
+        assert_eq!(verdict.tone, RecoveryVerdictTone::Healthy);
+        assert_eq!(verdict.label, "Healthy under load");
+        assert!(verdict.summary.contains("retries resumed"));
+        assert!(verdict.reasons.is_empty());
     }
 }

@@ -54,6 +54,12 @@ describe('AgentView', () => {
       current_manual_intervention_tasks: 1,
       current_blocked_tasks: 3,
       current_budget_exhausted_tasks: 1,
+      verdict: {
+        tone: "needs_intervention",
+        label: "Needs intervention",
+        summary: "1 task(s) still require human attention.",
+        reasons: ["1 task(s) currently require human intervention"],
+      },
     });
     mockApi.getAgentMetrics.mockResolvedValue({
       agent_id: 'agent-1',
