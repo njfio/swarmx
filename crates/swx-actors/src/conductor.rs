@@ -3582,6 +3582,21 @@ impl Conductor {
             state.pending.remove(&msg.from);
             state.pending.is_empty()
         } else {
+            if msg.from.pool() == AgentPool::Assurance {
+                warn!(
+                    from = %msg.from,
+                    task = %task_id,
+                    "ignoring stale assurance feedback outside active review cycle"
+                );
+                self.emit_state_change(
+                    task_id,
+                    Some(msg.from.clone()),
+                    "stale_feedback_ignored",
+                    Some("ignored late assurance feedback from a closed review round".into()),
+                )
+                .await;
+                return;
+            }
             // No assurance state (feedback outside review cycle) — route directly
             info!(from = %msg.from, task = %task_id, "feedback received outside review cycle, routing directly to resolver");
             let resolver_msg = Message::new(
@@ -8884,6 +8899,55 @@ mod tests {
             ),
             "blocker feedback should not advance straight through gate 5"
         );
+    }
+
+    #[tokio::test]
+    async fn stale_assurance_feedback_outside_review_cycle_is_ignored() {
+        let store = test_store();
+        let gateway = mock_gateway();
+        let (_conductor_tx, conductor_rx) = mpsc::channel::<Message>(8);
+        let (event_tx, _event_rx) = broadcast::channel::<Message>(16);
+        let mut conductor = Conductor::new(
+            conductor_rx,
+            event_tx,
+            store.clone(),
+            gateway,
+            ConductorConfig::default(),
+        );
+
+        let mut task = Task::new("proof".into(), "retry proof".into(), ProjectId::new());
+        let _ = task.transition(TaskState::Assigned);
+        let _ = task.transition(TaskState::InProgress);
+        let _ = task.transition(TaskState::InReview);
+        task.agent = Some(AgentId::Backend);
+        store.insert_task(&task).await.unwrap();
+
+        let stale_feedback = Message::new(
+            AgentId::Reviewer,
+            AgentId::Conductor,
+            MessageKind::Feedback,
+            task.id,
+            MessagePayload::Feedback(Feedback {
+                severity: Severity::Major,
+                location: CodeLocation {
+                    file: "index.html".into(),
+                    line: Some(3),
+                    column: None,
+                    function: None,
+                    symbol: None,
+                },
+                description: "late review feedback".into(),
+                evidence: String::new(),
+                recommendation: "ignore me".into(),
+            }),
+        );
+
+        conductor.handle_feedback(&stale_feedback).await;
+
+        let loaded = store.get_task(&task.id).await.unwrap();
+        assert!(matches!(loaded.state, TaskState::InReview));
+        assert_eq!(loaded.amend_count, 0);
+        assert!(!conductor.assurance_state.contains_key(&task.id));
     }
 
     #[tokio::test]

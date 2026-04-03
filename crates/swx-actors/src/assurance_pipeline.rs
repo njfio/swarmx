@@ -32,7 +32,10 @@ pub fn review_description_for_task(task: &Task, output_scope: &str) -> String {
             task.description, output_scope,
         )
     } else {
-        task.description.clone()
+        format!(
+            "{}\n\nTask review scope:\n- Review ONLY this task, not unrelated whole-project concerns.\n- Prioritize the files changed by this task:\n{}\n- Only request changes for defects in the files above or issues directly caused by this task's deliverable.\n- If the deliverable is intentionally narrow, do not fail it for missing future work outside this task description.",
+            task.description, output_scope,
+        )
     }
 }
 
@@ -200,6 +203,20 @@ mod tests {
         let description = review_description_for_task(&task, "- src/main.ts");
         assert!(description.contains("Review ONLY this sub-task"));
         assert!(description.contains("src/main.ts"));
+    }
+
+    #[test]
+    fn review_description_scopes_root_tasks_to_deliverable() {
+        let task = Task::new(
+            "Root".into(),
+            "Create the retry proof marker".into(),
+            ProjectId::new(),
+        );
+        let description =
+            review_description_for_task(&task, "- index.html\n- src/live_provider_proof.ts");
+        assert!(description.contains("Review ONLY this task"));
+        assert!(description.contains("src/live_provider_proof.ts"));
+        assert!(description.contains("outside this task description"));
     }
 
     #[test]

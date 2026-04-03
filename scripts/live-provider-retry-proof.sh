@@ -115,7 +115,88 @@ trap cleanup EXIT
 cat > "$PROOF_REPO/.swx/project.toml" <<'TOML'
 [conductor]
 planning_enabled = false
+
+[evolution]
+auto_apply_enabled = false
+
+[library]
+enabled = false
 TOML
+
+cat > "$PROOF_REPO/package.json" <<'JSON'
+{
+  "name": "live-provider-proof-repo",
+  "private": true,
+  "scripts": {
+    "build": "node -e \"process.exit(0)\"",
+    "dev": "node server.mjs"
+  }
+}
+JSON
+
+cat > "$PROOF_REPO/.gitignore" <<'GITIGNORE'
+.swx/live-provider-proof-attempt
+test-smoke.mjs
+GITIGNORE
+
+cat > "$PROOF_REPO/server.mjs" <<'JS'
+import { createServer } from 'node:http';
+import { readFileSync, existsSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
+
+const root = process.cwd();
+const portFlagIndex = process.argv.indexOf('--port');
+const port = portFlagIndex >= 0 ? Number(process.argv[portFlagIndex + 1]) : 4444;
+
+const contentType = (pathname) => {
+  switch (extname(pathname)) {
+    case '.html':
+      return 'text/html; charset=utf-8';
+    case '.js':
+      return 'text/javascript; charset=utf-8';
+    case '.ts':
+      return 'text/plain; charset=utf-8';
+    default:
+      return 'text/plain; charset=utf-8';
+  }
+};
+
+createServer((req, res) => {
+  const pathname = req.url === '/' ? '/index.html' : req.url;
+  const file = resolve(join(root, pathname.replace(/^\//, '')));
+  if (!file.startsWith(root) || !existsSync(file)) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('not found');
+    return;
+  }
+
+  res.writeHead(200, { 'content-type': contentType(file) });
+  res.end(readFileSync(file));
+}).listen(port, '127.0.0.1', () => {
+  console.log(`proof server listening on ${port}`);
+});
+JS
+
+cat > "$PROOF_REPO/index.html" <<'HTML'
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Live Provider Retry Proof</title>
+  </head>
+  <body>
+    <main>
+      <h1>Live Provider Retry Proof</h1>
+      <p id="proof-status">Retry Proof Ready</p>
+      <button id="proof-button" type="button">Retry Proof OK</button>
+    </main>
+  </body>
+</html>
+HTML
+
+cat > "$PROOF_REPO/src/live_provider_proof.ts" <<'TS'
+export const LIVE_PROVIDER_PROOF = 'pending';
+TS
 
 cat > "$PROOF_REPO/.swx/verification.sh" <<'SH'
 #!/usr/bin/env bash
@@ -132,6 +213,7 @@ if [[ "$attempt" -lt 2 ]]; then
   exit 1
 fi
 test -f src/live_provider_proof.ts
+grep -q "retry-ok" src/live_provider_proof.ts
 echo "Gate 3 proof passed on attempt $attempt"
 SH
 chmod +x "$PROOF_REPO/.swx/verification.sh"
@@ -141,7 +223,14 @@ cat > "$PROOF_REPO/.swx/verification.toml" <<'TOML'
 commands = ["bash .swx/verification.sh"]
 TOML
 
-echo '# Live Provider Retry Proof Repo' > "$PROOF_REPO/README.md"
+cat > "$PROOF_REPO/README.md" <<'MD'
+# Live Provider Retry Proof Repo
+
+Acceptance notes for the retry proof task:
+- keep the static proof app runnable with `npm run dev -- --port 4444`
+- update `src/live_provider_proof.ts` so it exports the retry-proof marker value `retry-ok`
+- do not expand scope beyond the proof fixture
+MD
 
 git -C "$PROOF_REPO" init -b main >/dev/null 2>&1
 git -C "$PROOF_REPO" config user.email "proof@example.com"
@@ -191,7 +280,7 @@ done
 TASK_PAYLOAD="$(python3 - <<PY
 import json
 print(json.dumps({
-  'description': 'Create src/live_provider_proof.ts exporting a simple constant. If Gate 3 fails, recover on retry and finish the task.',
+  'description': 'This is a narrow retry-proof fixture, not a whole app build. Update src/live_provider_proof.ts so it exports the retry-proof marker value \"retry-ok\". Keep the existing static proof app runnable, do not rewrite unrelated files unless strictly necessary, and if Gate 3 fails recover on retry and finish the task.',
   'title': 'Live provider retry proof',
   'project_path': '$PROOF_REPO'
 }))
