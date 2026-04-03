@@ -52,7 +52,9 @@ pub fn build_review_snapshot(
     let _ = std::fs::remove_dir_all(&snapshot_root);
     std::fs::create_dir_all(&snapshot_root).ok()?;
 
-    for rel in changed_files {
+    let files_to_copy = expand_review_snapshot_files(source_worktree, changed_files);
+
+    for rel in &files_to_copy {
         let rel_path = PathBuf::from(rel);
         let src = source_worktree.join(&rel_path);
         if !src.exists() || !src.is_file() {
@@ -99,10 +101,10 @@ pub fn build_review_snapshot(
          Handoff summary:\n{}\n",
         task.description,
         source_worktree.display(),
-        if changed_files.is_empty() {
+        if files_to_copy.is_empty() {
             "- (no recorded output files)".to_string()
         } else {
-            changed_files
+            files_to_copy
                 .iter()
                 .map(|path| format!("- {}", path))
                 .collect::<Vec<_>>()
@@ -117,6 +119,93 @@ pub fn build_review_snapshot(
     std::fs::write(scope_path, scope_doc).ok()?;
 
     Some(snapshot_root)
+}
+
+fn expand_review_snapshot_files(source_worktree: &Path, changed_files: &[String]) -> Vec<String> {
+    let mut queue: Vec<PathBuf> = changed_files.iter().map(PathBuf::from).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut expanded = Vec::new();
+
+    while let Some(rel_path) = queue.pop() {
+        if !seen.insert(rel_path.clone()) {
+            continue;
+        }
+        expanded.push(rel_path.clone());
+
+        for dependency in local_import_dependencies(source_worktree, &rel_path) {
+            if !seen.contains(&dependency) {
+                queue.push(dependency);
+            }
+        }
+    }
+
+    expanded
+        .into_iter()
+        .map(|path| path.to_string_lossy().to_string())
+        .collect()
+}
+
+fn local_import_dependencies(source_worktree: &Path, rel_path: &Path) -> Vec<PathBuf> {
+    let extension = rel_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("");
+    if !matches!(extension, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs") {
+        return Vec::new();
+    }
+
+    let full_path = source_worktree.join(rel_path);
+    let content = match std::fs::read_to_string(&full_path) {
+        Ok(content) => content,
+        Err(_) => return Vec::new(),
+    };
+
+    let import_re =
+        regex::Regex::new(r#"(?m)(?:import|export)\s+(?:[^;]*?\s+from\s+)?["'](\.[^"']+)["']"#)
+            .expect("valid import regex");
+    let Some(base_dir) = rel_path.parent() else {
+        return Vec::new();
+    };
+
+    let mut dependencies = Vec::new();
+    for capture in import_re.captures_iter(&content) {
+        let Some(import_path) = capture.get(1).map(|m| m.as_str()) else {
+            continue;
+        };
+        let import_base = base_dir.join(import_path);
+        for candidate in import_resolution_candidates(&import_base) {
+            let full_candidate = source_worktree.join(&candidate);
+            if full_candidate.is_file() {
+                dependencies.push(candidate);
+                break;
+            }
+        }
+    }
+
+    dependencies
+}
+
+fn import_resolution_candidates(base: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+
+    if base.extension().is_some() {
+        candidates.push(base.to_path_buf());
+    } else {
+        candidates.push(base.with_extension("ts"));
+        candidates.push(base.with_extension("tsx"));
+        candidates.push(base.with_extension("js"));
+        candidates.push(base.with_extension("jsx"));
+        candidates.push(base.with_extension("mjs"));
+        candidates.push(base.with_extension("cjs"));
+        candidates.push(base.join("index.ts"));
+        candidates.push(base.join("index.tsx"));
+        candidates.push(base.join("index.js"));
+        candidates.push(base.join("index.jsx"));
+        candidates.push(base.join("index.mjs"));
+        candidates.push(base.join("index.cjs"));
+    }
+
+    candidates
 }
 
 pub fn final_integration_qa_description(sibling_count: usize, parent_description: &str) -> String {
@@ -256,6 +345,33 @@ mod tests {
         assert!(snapshot.join("src/main.ts").exists());
         assert!(snapshot.join(".swx/runtime-docs/spec.md").exists());
         assert!(snapshot.join(".swx/review-scope.md").exists());
+    }
+
+    #[test]
+    fn build_review_snapshot_includes_local_import_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("worktree");
+        std::fs::create_dir_all(source.join("src/game")).unwrap();
+        std::fs::write(
+            source.join("src/game/engine.ts"),
+            "import { NEXT_QUEUE_SIZE } from './constants';\nexport const size = NEXT_QUEUE_SIZE;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            source.join("src/game/constants.ts"),
+            "export const NEXT_QUEUE_SIZE = 3;\n",
+        )
+        .unwrap();
+
+        let mut task = Task::new("Child".into(), "Implement child".into(), ProjectId::new());
+        task.parent_id = Some(swx_core::id::TaskId::new());
+
+        let snapshot =
+            build_review_snapshot(&task, &source, "summary", &["src/game/engine.ts".into()])
+                .expect("snapshot");
+
+        assert!(snapshot.join("src/game/engine.ts").exists());
+        assert!(snapshot.join("src/game/constants.ts").exists());
     }
 
     #[test]
