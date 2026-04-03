@@ -14,6 +14,9 @@ Use this when a task is ready to merge.
 
 1. Confirm the required gates passed for the task.
 2. Rerun the relevant verification stack or confirm a fresh passing run exists.
+2a. If the repo uses a type system, confirm the latest typecheck/compile gate passes, and verify any new or changed imports, type aliases, and symbol references resolve against the current exports; check for renamed or removed symbols, duplicate declarations, and stale local aliases in shared modules/types/models.
+2b. If shared modules/types/models were touched, verify all downstream consumers still compile against the current exported names and definitions.
+2c. If changes touch shared type or model contracts, confirm there are no stale local aliases, missing symbols, or duplicate declarations before merge.
 3. Review changed files for:
    - `TODO` / `FIXME` left behind unintentionally
    - debug logging or temporary prints

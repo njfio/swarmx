@@ -5,15 +5,17 @@
 pub const PLANNING_DOCS_SECTION: &str = "
 ## Planning Documents
 
-Before starting work, check `.swx/docs/` in your working directory for planning documents:
+Before starting work, check `.swx/runtime-docs/` in your working directory for planning documents:
 - `spec.md` — Requirements specification with acceptance criteria, data design, and API contracts
+- `spec.contracts.json` — Structured shared-boundary contract manifest from the spec
 - `architecture.md` — Architecture decision with finalized data models, API contracts, shared types, and file boundaries
+- `architecture.contracts.json` — Structured shared-boundary contract manifest from the architecture
 - `data-design.md` — Detailed data model definitions (if produced separately)
 - `api-contracts.md` — Interface specifications between components (if produced separately)
 
 These documents define WHAT to build and the INTERFACES your code must conform to. Read them before writing any code. Your implementation must match the contracts defined in these documents.
 
-If `.swx/docs/` doesn't exist, work from the task description alone.";
+If `.swx/runtime-docs/` doesn't exist, work from the task description alone.";
 
 /// Instructions for using skills.
 pub const SKILLS_SECTION: &str = "
@@ -41,7 +43,7 @@ pub const CONTRACT_COORDINATION_SECTION: &str = "
 ## Contract Coordination
 
 When working on a sub-task that involves interfaces with other agents' code:
-1. Read the `## API Contracts` and `## Shared Types` sections in `.swx/docs/architecture.md`
+1. Read the `## API Contracts` and `## Shared Types` sections in `.swx/runtime-docs/architecture.md`, plus `.swx/runtime-docs/architecture.contracts.json` when present
 2. Implement interfaces EXACTLY as specified — other agents depend on these contracts
 3. If you need to deviate from a contract, use `query_peer` to notify the affected agent
 4. Shared types should be defined in the file specified in `## Shared Types`, not duplicated
@@ -55,9 +57,9 @@ When consuming an interface built by another agent:
 pub const WORKFLOW_SECTION: &str = "
 ## Workflow
 
-1. FIRST: Read `.swx/docs/architecture.md` — find the ## Shared Types section. Note the shared types file path (e.g., src/types/index.ts or src/types.rs).
+1. FIRST: Read `.swx/runtime-docs/architecture.md` and `.swx/runtime-docs/architecture.contracts.json` when present. Find the ## Shared Types section and note the shared types file path (e.g., src/types/index.ts or src/types.rs).
 2. Read the shared types file itself to see exactly what types, interfaces, and enums are available.
-3. Read `.swx/docs/spec.md` and `.swx/docs/plan.md` for requirements and task context.
+3. Read `.swx/runtime-docs/spec.md` and `.swx/runtime-docs/plan.md` for requirements and task context.
 4. Read existing code — check what already exists before creating new files.
 5. Implement by creating/editing files. ALWAYS import types from the shared types file:
    CORRECT: `import { Player, Enemy, GameConfig } from '../types';`

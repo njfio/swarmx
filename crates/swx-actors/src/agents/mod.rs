@@ -14,6 +14,7 @@ pub mod merger;
 pub mod migrate;
 pub mod perf;
 pub mod planner;
+pub mod planning_skill;
 pub mod prompts;
 pub mod qa;
 pub mod refactor;

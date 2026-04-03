@@ -33,3 +33,5 @@ Use this when schema or migration files change.
 - rollout or sequencing concerns
 
 This skill is about migration safety, not just scanning for SQL keywords.
+
+Before finalizing, for each risk you report, cite the exact migration line(s) that support it, state whether rollback is possible, and note any required deployment sequencing or compatibility checks. If a point cannot be verified from the files, say so explicitly instead of inferring. Do not report risks that cannot be tied to specific lines.

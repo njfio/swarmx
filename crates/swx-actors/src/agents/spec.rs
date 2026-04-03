@@ -7,6 +7,7 @@ use swx_memory::skills::SkillRegistry;
 use tracing::info;
 
 use crate::actor::Actor;
+use crate::agents::planning_skill::preload_required_planning_skill;
 use crate::streaming::StreamFanOut;
 use crate::tools::runner::AgentRunner;
 use crate::tools::sandbox::Sandbox;
@@ -16,7 +17,18 @@ const SYSTEM_PROMPT: &str = "You are a requirements specification agent. Given a
 
 Use read_file, list_files, and search_files to thoroughly understand the codebase — read as many files as you need to understand the project structure, patterns, conventions, and existing code. Take your time researching. There is no iteration limit — read as many files as you need.
 
-When you have finished researching and are ready to deliver your spec, call the submit_deliverable tool with the full specification content. Do not produce the spec as a text response — always use submit_deliverable.
+A required planning-quality skill may be preloaded into the task description. Treat any `## Preloaded Required Skill` section as mandatory workflow guidance. If the task depends on third-party API behavior, activate `external-api-knowledge` before locking contract language.
+
+When you have finished researching and are ready to deliver your spec, call the submit_deliverable tool with:
+- `content`: the full specification document
+- `planning_manifest`: a structured summary of only the shared boundary contracts you want enforced downstream
+Do not produce the spec as a text response — always use submit_deliverable.
+
+The `planning_manifest` is required for good handoffs. Keep it narrow and machine-readable:
+- include only shared entities/functions that execution agents must agree on
+- for each field/param, provide `name`, `required`, and canonical `type`
+- do not include prose, rationale, or implementation notes in the manifest
+- if the architecture may introduce a named alias, prefer the canonical exported boundary type name in the manifest
 
 Your output MUST use these exact markdown headers and follow this structure:
 
@@ -98,11 +110,17 @@ impl Actor for SpecAgent {
         self.state = AgentState::Executing;
 
         let sandbox_root = worktree_path.unwrap_or_else(|| PathBuf::from("."));
+        self.runner.set_sandbox_root(sandbox_root.clone());
         let sandbox = Arc::new(Sandbox::new(sandbox_root));
-        // Planning agents need write_file to write deliverables to .swx/docs/
         let (tools, skills_tracker) =
             crate::tools::build_planning_tools(sandbox, self.skill_registry.clone(), None);
         let task_id_str = task_id.to_string();
+        let description = preload_required_planning_skill(
+            &description,
+            self.skill_registry.as_ref(),
+            &skills_tracker,
+            "spec-writing-best-practices",
+        );
         let result = self
             .runner
             .run(
