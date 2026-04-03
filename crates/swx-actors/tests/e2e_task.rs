@@ -451,3 +451,238 @@ async fn multi_agent_pipeline() {
     drop(conductor_tx);
     let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
 }
+
+#[tokio::test]
+async fn gate3_retry_recovers_with_preserved_context_end_to_end() {
+    use std::fs;
+    use std::sync::{Arc, Mutex};
+    use swx_actors::actor::Actor;
+    use swx_core::agent::AgentState;
+    use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
+    use swx_core::message::Handoff;
+
+    #[derive(Clone)]
+    struct RetryBackend {
+        seen_descriptions: Arc<Mutex<Vec<String>>>,
+        attempts: Arc<Mutex<u8>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Actor for RetryBackend {
+        fn id(&self) -> AgentId {
+            AgentId::Backend
+        }
+
+        async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+            let MessagePayload::TaskAssign {
+                description,
+                worktree_path,
+            } = msg.payload
+            else {
+                return Ok(vec![]);
+            };
+
+            self.seen_descriptions
+                .lock()
+                .unwrap()
+                .push(description.clone());
+            let mut attempts = self.attempts.lock().unwrap();
+            let current_attempt = *attempts;
+            *attempts += 1;
+            drop(attempts);
+
+            let (summary, artifacts) = if current_attempt == 0 {
+                ("missing semicolon".to_string(), vec![])
+            } else if description.contains("[Gate 3 BUILD VERIFICATION FAILED") {
+                if let Some(worktree_path) = worktree_path {
+                    let file_path = worktree_path.join("src/recovered.ts");
+                    if let Some(parent) = file_path.parent() {
+                        std::fs::create_dir_all(parent).unwrap();
+                    }
+                    std::fs::write(
+                        &file_path,
+                        "export const recovered = true;
+",
+                    )
+                    .unwrap();
+                }
+                (
+                    "retry recovered after gate 3 failure".to_string(),
+                    vec![Artifact {
+                        path: "src/recovered.ts".into(),
+                        action: ArtifactAction::Created,
+                        checksum: Sha256("retry-ok".into()),
+                        description: "recovered implementation".into(),
+                    }],
+                )
+            } else {
+                ("retry missing preserved context".to_string(), vec![])
+            };
+
+            Ok(vec![Message::new(
+                AgentId::Backend,
+                AgentId::Conductor,
+                MessageKind::Handoff,
+                msg.task_ref,
+                MessagePayload::Handoff(Handoff {
+                    summary,
+                    artifacts,
+                    limitations: vec![],
+                    next_focus: vec![],
+                    deviations: vec![],
+                    planning_manifest: None,
+                    verification_report: None,
+                    tokens_used: 0,
+                    tools_used: vec![],
+                    skills_invoked: vec![],
+                }),
+            )])
+        }
+
+        fn state(&self) -> AgentState {
+            AgentState::Idle
+        }
+    }
+
+    let mut gateway = LlmGateway::new("mock".into(), None);
+    gateway.add_provider(
+        "mock",
+        Arc::new(MockProvider::new(vec![MockResponse::text("ok")]).with_cycling(true)),
+    );
+    let gateway = Arc::new(gateway);
+
+    let store = test_store();
+    let worktree_dir = tempfile::tempdir().unwrap();
+    let swx_dir = worktree_dir.path().join(".swx");
+    fs::create_dir_all(&swx_dir).unwrap();
+    fs::write(
+        swx_dir.join("verification.toml"),
+        r#"[verification]
+commands = ["echo ok"]
+"#,
+    )
+    .unwrap();
+
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway,
+        ConductorConfig::default(),
+    );
+
+    let seen_descriptions = Arc::new(Mutex::new(Vec::new()));
+    let attempts = Arc::new(Mutex::new(0));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(RetryBackend {
+            seen_descriptions: seen_descriptions.clone(),
+            attempts: attempts.clone(),
+        }),
+        outbox_tx,
+    ));
+
+    let mut task = Task::new(
+        "Retry gate3".into(),
+        "Recover from an initial Gate 3 failure".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(swx_core::task::TaskState::Assigned);
+    let _ = task.transition(swx_core::task::TaskState::InProgress);
+    task.agent = Some(AgentId::Backend);
+    let task_id = task.id;
+    store.insert_task(&task).await.unwrap();
+    conductor.set_worktree_path(task_id, worktree_dir.path().to_path_buf());
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    conductor_tx
+        .send(Message::new(
+            AgentId::Conductor,
+            AgentId::Backend,
+            MessageKind::TaskAssign,
+            task_id,
+            MessagePayload::TaskAssign {
+                description: "Recover from an initial Gate 3 failure".into(),
+                worktree_path: None,
+            },
+        ))
+        .await
+        .unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let mut reached_terminal = false;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(
+                t.state,
+                swx_core::task::TaskState::Closed
+                    | swx_core::task::TaskState::Verified
+                    | swx_core::task::TaskState::Merged
+            ) {
+                reached_terminal = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        reached_terminal,
+        "expected retry path to recover and complete the task"
+    );
+
+    let descriptions = seen_descriptions.lock().unwrap().clone();
+    assert_eq!(
+        descriptions.len(),
+        2,
+        "expected initial dispatch plus retry dispatch"
+    );
+    assert!(descriptions
+        .iter()
+        .any(|d| d.contains("[Gate 3 BUILD VERIFICATION FAILED")));
+
+    let gate_results = store.get_gate_results_for_task(&task_id).await.unwrap();
+    assert!(gate_results
+        .iter()
+        .any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && !r.passed()));
+    assert!(gate_results
+        .iter()
+        .any(|r| r.gate == swx_core::gate::GateId::Gate3Implementation && r.passed()));
+
+    let mut saw_gate3_failed = false;
+    let mut saw_amending = false;
+    while let Ok(msg) = event_rx.try_recv() {
+        if let MessagePayload::Status { state, .. } = msg.payload {
+            if state == "gate3_failed" {
+                saw_gate3_failed = true;
+            }
+            if state == "amending" {
+                saw_amending = true;
+            }
+        }
+    }
+    assert!(
+        saw_gate3_failed,
+        "expected gate3_failed event during forced failure path"
+    );
+    assert!(
+        saw_amending,
+        "expected amending event during forced retry path"
+    );
+
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
+}
