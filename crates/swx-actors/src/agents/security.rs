@@ -7,7 +7,7 @@ use swx_memory::skills::SkillRegistry;
 use tracing::{info, warn};
 
 use crate::actor::Actor;
-use crate::agents::reviewer::run_single_llm_call;
+use crate::agents::reviewer::{format_review_scope, run_single_llm_call};
 use crate::streaming::StreamFanOut;
 use crate::tools::runner::AgentRunner;
 use crate::tools::{build_assurance_tools, sandbox::Sandbox};
@@ -56,17 +56,28 @@ impl Actor for SecurityAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload
-        {
+        let (
+            description,
+            handoff_summary,
+            acceptance_criteria,
+            changed_files,
+            review_mode,
+            worktree_path,
+        ) = match &msg.payload {
             MessagePayload::ReviewRequest {
                 description,
                 handoff_summary,
                 acceptance_criteria,
+                changed_files,
+                review_mode,
                 worktree_path,
+                ..
             } => (
                 description.clone(),
                 handoff_summary.clone(),
                 acceptance_criteria.clone(),
+                changed_files.clone(),
+                review_mode.clone(),
                 worktree_path.clone(),
             ),
             _ => return Ok(vec![]),
@@ -78,11 +89,12 @@ impl Actor for SecurityAgent {
         let criteria_section = acceptance_criteria
             .map(|ac| {
                 format!(
-                    "\n\nAcceptance Criteria (from spec — verify each is met):\n{}",
+                    "\n\nAcceptance Criteria / task-local contracts (verify each is met):\n{}",
                     ac
                 )
             })
             .unwrap_or_default();
+        let scope_section = format_review_scope(&review_mode, &changed_files);
 
         let system_prompt = "You are a security review agent with access to read-only tools (read_file, list_files, search_files) and a completion tool (complete_review). SCOPE: You are reviewing ONE sub-task of a larger project. Only check for issues in the files THIS task created. If the code compiles and the task-specific deliverables exist, lean toward approved unless you find a concrete security bug in the actual code.
 
@@ -107,8 +119,8 @@ When done, you MUST call the complete_review tool with your structured verdict:
 
 IMPORTANT: Always finish by calling complete_review. Do not just respond with text.";
         let user_message = format!(
-            "Task: {}{}\n\nImplementation summary:\n{}",
-            description, criteria_section, handoff_summary
+            "Task: {}{}{}\n\nImplementation summary:\n{}",
+            description, criteria_section, scope_section, handoff_summary
         );
 
         let task_id_str = task_id.to_string();
@@ -181,6 +193,8 @@ mod tests {
                     "Implemented JWT middleware with input validation and secure error handling"
                         .into(),
                 acceptance_criteria: None,
+                changed_files: vec![],
+                review_mode: swx_core::message::ReviewMode::SubtaskScoped,
                 worktree_path: None,
             },
         )

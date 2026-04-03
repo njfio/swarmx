@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use swx_core::agent::{AgentId, AgentState};
 use swx_core::artifact::CodeLocation;
-use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, Severity};
+use swx_core::message::{Feedback, Message, MessageKind, MessagePayload, ReviewMode, Severity};
 use swx_llm::gateway::LlmGateway;
 use swx_llm::provider::{ChatMessage, Role};
 use swx_memory::skills::SkillRegistry;
@@ -55,6 +55,26 @@ fn parse_severity(text: &str) -> Severity {
     }
 }
 
+pub(crate) fn format_review_scope(review_mode: &ReviewMode, changed_files: &[String]) -> String {
+    let mode_line = match review_mode {
+        ReviewMode::SubtaskScoped => "subtask_scoped",
+        ReviewMode::FinalIntegration => "final_integration",
+    };
+    let changed_files_block = if changed_files.is_empty() {
+        "- (no specific changed files provided)".to_string()
+    } else {
+        changed_files
+            .iter()
+            .map(|path| format!("- {}", path))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "\n\nReview Scope:\n- mode: {}\n- changed files:\n{}",
+        mode_line, changed_files_block
+    )
+}
+
 #[async_trait::async_trait]
 impl Actor for ReviewerAgent {
     fn id(&self) -> AgentId {
@@ -69,17 +89,28 @@ impl Actor for ReviewerAgent {
         self.state = AgentState::Activated;
 
         let task_id = msg.task_ref;
-        let (description, handoff_summary, acceptance_criteria, worktree_path) = match &msg.payload
-        {
+        let (
+            description,
+            handoff_summary,
+            acceptance_criteria,
+            changed_files,
+            review_mode,
+            worktree_path,
+        ) = match &msg.payload {
             MessagePayload::ReviewRequest {
                 description,
                 handoff_summary,
                 acceptance_criteria,
+                changed_files,
+                review_mode,
                 worktree_path,
+                ..
             } => (
                 description.clone(),
                 handoff_summary.clone(),
                 acceptance_criteria.clone(),
+                changed_files.clone(),
+                review_mode.clone(),
                 worktree_path.clone(),
             ),
             _ => return Ok(vec![]),
@@ -91,11 +122,12 @@ impl Actor for ReviewerAgent {
         let criteria_section = acceptance_criteria
             .map(|ac| {
                 format!(
-                    "\n\nAcceptance Criteria (from spec -- verify each is met):\n{}",
+                    "\n\nAcceptance Criteria / task-local contracts (verify each is met):\n{}",
                     ac
                 )
             })
             .unwrap_or_default();
+        let scope_section = format_review_scope(&review_mode, &changed_files);
 
         let system_prompt = "You are a code review agent with access to read-only tools (read_file, list_files, search_files) and a completion tool (complete_review). Given a task description, acceptance criteria, and the implementation summary, evaluate whether THIS SPECIFIC SUB-TASK is complete. You are reviewing ONE sub-task of a larger project -- only evaluate the scope described in the task description below, NOT the entire project. If the task says create shared types then check if shared types were created -- do not reject because the full game is not implemented yet.
 
@@ -110,8 +142,8 @@ WORKFLOW:
 
 IMPORTANT: Always finish by calling complete_review. Do not just respond with text.";
         let user_message = format!(
-            "Task: {}{}\n\nImplementation summary:\n{}",
-            description, criteria_section, handoff_summary
+            "Task: {}{}{}\n\nImplementation summary:\n{}",
+            description, criteria_section, scope_section, handoff_summary
         );
 
         let task_id_str = task_id.to_string();
@@ -277,8 +309,20 @@ pub(crate) fn parse_review_response(
 
     // Fallback: legacy text-based parsing
     let upper = trimmed.to_uppercase();
-    if upper.contains("ISSUES") || upper.contains("REJECTED") || upper.contains("FAIL") {
-        let severity = parse_severity(trimmed);
+    let explicit_request_changes = upper.contains("REQUEST CHANGES")
+        || upper.contains("REQUEST_CHANGES")
+        || upper.contains("NOT MET");
+    if upper.contains("ISSUES")
+        || upper.contains("REJECTED")
+        || upper.contains("FAIL")
+        || explicit_request_changes
+    {
+        let parsed = parse_severity(trimmed);
+        let severity = if explicit_request_changes && matches!(parsed, Severity::Suggestion) {
+            Severity::Major
+        } else {
+            parsed
+        };
         let issue_text = trimmed
             .strip_prefix("ISSUES:")
             .unwrap_or(trimmed)
@@ -384,6 +428,8 @@ mod tests {
                 description: "Add JWT auth middleware".into(),
                 handoff_summary: "Implemented JWT middleware with token validation".into(),
                 acceptance_criteria: None,
+                changed_files: vec![],
+                review_mode: swx_core::message::ReviewMode::SubtaskScoped,
                 worktree_path: None,
             },
         )
@@ -468,6 +514,8 @@ mod tests {
                 acceptance_criteria: Some(
                     "1. MUST: validate JWT tokens\n2. MUST: return 401 for invalid tokens".into(),
                 ),
+                changed_files: vec!["src/auth.rs".into()],
+                review_mode: swx_core::message::ReviewMode::SubtaskScoped,
                 worktree_path: None,
             },
         );
@@ -529,6 +577,33 @@ mod tests {
         assert!(matches!(msg.kind, MessageKind::Feedback));
         if let MessagePayload::Feedback(fb) = &msg.payload {
             assert_eq!(fb.severity, Severity::Major);
+        } else {
+            panic!("expected Feedback payload");
+        }
+    }
+
+    #[test]
+    fn parse_markdown_request_changes_as_feedback() {
+        let text = "## Verdict\n**Request changes**\n\n## Findings\n- `ActionState.special` is inconsistent.";
+        let msg = parse_review_response(text, AgentId::Reviewer, TaskId::new(), "summary", "fix");
+        assert!(matches!(msg.kind, MessageKind::Feedback));
+        if let MessagePayload::Feedback(fb) = &msg.payload {
+            assert_eq!(fb.severity, Severity::Major);
+            assert!(fb.description.contains("Request changes"));
+        } else {
+            panic!("expected Feedback payload");
+        }
+    }
+
+    #[test]
+    fn parse_not_met_text_as_feedback() {
+        let text =
+            "Acceptance Criteria\n1. NOT MET — shared contract diverges from the architecture.";
+        let msg = parse_review_response(text, AgentId::Reviewer, TaskId::new(), "summary", "fix");
+        assert!(matches!(msg.kind, MessageKind::Feedback));
+        if let MessagePayload::Feedback(fb) = &msg.payload {
+            assert_eq!(fb.severity, Severity::Major);
+            assert!(fb.description.contains("NOT MET"));
         } else {
             panic!("expected Feedback payload");
         }
