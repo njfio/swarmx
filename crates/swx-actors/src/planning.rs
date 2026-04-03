@@ -574,6 +574,98 @@ pub fn compare_planning_contract_manifests(
     comparison
 }
 
+pub fn reconcile_architecture_manifest(
+    spec: &PlanningContractManifest,
+    architecture: &PlanningContractManifest,
+) -> PlanningContractManifest {
+    let mut reconciled = architecture.clone();
+
+    let mut entity_index: HashMap<String, usize> = reconciled
+        .entities
+        .iter()
+        .enumerate()
+        .map(|(idx, entity)| (normalize_manifest_name(&entity.name), idx))
+        .collect();
+
+    for spec_entity in &spec.entities {
+        let entity_name = normalize_manifest_name(&spec_entity.name);
+        let entity_idx = if let Some(idx) = entity_index.get(&entity_name).copied() {
+            idx
+        } else {
+            reconciled.entities.push(spec_entity.clone());
+            let idx = reconciled.entities.len() - 1;
+            entity_index.insert(entity_name.clone(), idx);
+            idx
+        };
+
+        let arch_entity = &mut reconciled.entities[entity_idx];
+        let mut field_index: HashMap<String, usize> = arch_entity
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(idx, field)| (normalize_manifest_name(&field.name), idx))
+            .collect();
+
+        for spec_field in &spec_entity.fields {
+            let field_name = normalize_manifest_name(&spec_field.name);
+            if let Some(idx) = field_index.get(&field_name).copied() {
+                arch_entity.fields[idx].required = spec_field.required;
+                if arch_entity.fields[idx].type_ref.trim().is_empty() {
+                    arch_entity.fields[idx].type_ref = spec_field.type_ref.clone();
+                }
+            } else {
+                arch_entity.fields.push(spec_field.clone());
+                field_index.insert(field_name, arch_entity.fields.len() - 1);
+            }
+        }
+    }
+
+    let mut function_index: HashMap<String, usize> = reconciled
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(idx, func)| (normalize_manifest_name(&func.name), idx))
+        .collect();
+
+    for spec_function in &spec.functions {
+        let function_name = normalize_manifest_name(&spec_function.name);
+        let function_idx = if let Some(idx) = function_index.get(&function_name).copied() {
+            idx
+        } else {
+            reconciled.functions.push(spec_function.clone());
+            let idx = reconciled.functions.len() - 1;
+            function_index.insert(function_name.clone(), idx);
+            idx
+        };
+
+        let arch_function = &mut reconciled.functions[function_idx];
+        if arch_function.return_type.is_none() {
+            arch_function.return_type = spec_function.return_type.clone();
+        }
+        let mut param_index: HashMap<String, usize> = arch_function
+            .params
+            .iter()
+            .enumerate()
+            .map(|(idx, param)| (normalize_manifest_name(&param.name), idx))
+            .collect();
+
+        for spec_param in &spec_function.params {
+            let param_name = normalize_manifest_name(&spec_param.name);
+            if let Some(idx) = param_index.get(&param_name).copied() {
+                arch_function.params[idx].required = spec_param.required;
+                if arch_function.params[idx].type_ref.trim().is_empty() {
+                    arch_function.params[idx].type_ref = spec_param.type_ref.clone();
+                }
+            } else {
+                arch_function.params.push(spec_param.clone());
+                param_index.insert(param_name, arch_function.params.len() - 1);
+            }
+        }
+    }
+
+    reconciled
+}
+
 /// A single sub-task parsed from a planner agent output.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubTaskDef {
@@ -1312,5 +1404,69 @@ export interface RunConfig {
         assert!(comparison.hard_errors.is_empty());
         assert_eq!(comparison.warnings.len(), 1);
         assert!(comparison.warnings[0].contains("DungeonFloorState.tiles"));
+    }
+
+    #[test]
+    fn reconcile_architecture_manifest_restores_missing_and_required_fields() {
+        let spec = PlanningContractManifest {
+            entities: vec![ManifestEntity {
+                name: "GameSessionState".into(),
+                fields: vec![
+                    ManifestField {
+                        name: "activePiece".into(),
+                        required: true,
+                        type_ref: "ActivePieceState".into(),
+                    },
+                    ManifestField {
+                        name: "lossReason".into(),
+                        required: false,
+                        type_ref: "string".into(),
+                    },
+                ],
+            }],
+            functions: vec![ManifestFunction {
+                name: "moveActivePiece".into(),
+                params: vec![ManifestParam {
+                    name: "direction".into(),
+                    required: true,
+                    type_ref: "'left'|'right'".into(),
+                }],
+                return_type: Some("GameSessionState".into()),
+            }],
+            ..PlanningContractManifest::default()
+        };
+        let architecture = PlanningContractManifest {
+            entities: vec![ManifestEntity {
+                name: "GameSessionState".into(),
+                fields: vec![ManifestField {
+                    name: "activePiece".into(),
+                    required: false,
+                    type_ref: "ActivePieceState".into(),
+                }],
+            }],
+            functions: vec![ManifestFunction {
+                name: "moveActivePiece".into(),
+                params: vec![],
+                return_type: None,
+            }],
+            ..PlanningContractManifest::default()
+        };
+
+        let reconciled = reconcile_architecture_manifest(&spec, &architecture);
+        let comparison = compare_planning_contract_manifests(&spec, &reconciled);
+
+        assert!(comparison.hard_errors.is_empty());
+        assert!(reconciled.entities[0]
+            .fields
+            .iter()
+            .any(|f| f.name == "lossReason"));
+        assert!(reconciled.entities[0]
+            .fields
+            .iter()
+            .any(|f| f.name == "activePiece" && f.required));
+        assert!(reconciled.functions[0]
+            .params
+            .iter()
+            .any(|p| p.name == "direction" && p.required));
     }
 }

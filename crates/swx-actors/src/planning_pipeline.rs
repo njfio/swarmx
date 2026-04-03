@@ -1,6 +1,6 @@
 use crate::planning::{
     check_gate1, check_gate2, compare_planning_contract_manifests, parse_sub_tasks,
-    ManifestComparison, PlanningContractManifest,
+    reconcile_architecture_manifest, ManifestComparison, PlanningContractManifest,
 };
 use std::path::PathBuf;
 use swx_core::id::{ProjectId, TaskId};
@@ -534,13 +534,28 @@ pub fn validate_architecture_handoff(
 
     let ManifestComparison {
         hard_errors,
-        warnings,
+        mut warnings,
     } = compare_planning_contract_manifests(spec_manifest, &architecture_manifest);
     if !hard_errors.is_empty() {
         let reason = format!(
             "Planning contract drift detected: {}",
             hard_errors.join("; ")
         );
+        let reconciled_manifest =
+            reconcile_architecture_manifest(spec_manifest, &architecture_manifest);
+        let post_reconcile =
+            compare_planning_contract_manifests(spec_manifest, &reconciled_manifest);
+        if post_reconcile.hard_errors.is_empty() {
+            warnings.push(format!(
+                "auto-reconciled architecture manifest to preserve shared spec contract: {}",
+                hard_errors.join("; ")
+            ));
+            warnings.extend(post_reconcile.warnings);
+            return PlanningValidationOutcome::Continue {
+                manifest: reconciled_manifest,
+                warnings,
+            };
+        }
         return match planning_consistency_failure_action(
             architect_assignment,
             &reason,
@@ -710,6 +725,45 @@ mod tests {
                 assert!(description.contains("repair pass"));
             }
             other => panic!("expected retry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_architecture_handoff_auto_reconciles_requiredness_drift() {
+        let spec_manifest = PlanningContractManifest {
+            schema_version: 1,
+            entities: vec![crate::planning::ManifestEntity {
+                name: "ScoreState".into(),
+                fields: vec![crate::planning::ManifestField {
+                    name: "combo".into(),
+                    required: true,
+                    type_ref: "number".into(),
+                }],
+            }],
+            functions: Vec::new(),
+        };
+        let architecture_manifest = json!({
+            "entities": [{"name": "ScoreState", "fields": [{"name": "combo", "required": false, "type": "number"}]}]
+        });
+
+        let outcome = validate_architecture_handoff(
+            "## Approach\n- a\n## Data Design\n- d\n## API Contracts\n- api\n## Shared Types\n- types\n## File Boundaries\n- files\n## Risks\n- low",
+            Some(&architecture_manifest),
+            Some(&spec_manifest),
+            "architect assignment",
+            0,
+            0,
+            0,
+        );
+
+        match outcome {
+            PlanningValidationOutcome::Continue { manifest, warnings } => {
+                assert!(warnings
+                    .iter()
+                    .any(|warning| warning.contains("auto-reconciled")));
+                assert!(manifest.entities[0].fields[0].required);
+            }
+            other => panic!("expected continue outcome, got {other:?}"),
         }
     }
 
