@@ -78,6 +78,14 @@ pub enum MessageKind {
     LibraryCurateComplete,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewMode {
+    #[default]
+    SubtaskScoped,
+    FinalIntegration,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MessagePayload {
@@ -111,6 +119,10 @@ pub enum MessagePayload {
         handoff_summary: String,
         #[serde(default)]
         acceptance_criteria: Option<String>,
+        #[serde(default)]
+        changed_files: Vec<String>,
+        #[serde(default)]
+        review_mode: ReviewMode,
         /// Path to the task's worktree so assurance agents can inspect actual code.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree_path: Option<std::path::PathBuf>,
@@ -261,6 +273,9 @@ pub struct Handoff {
     pub limitations: Vec<String>,
     pub next_focus: Vec<String>,
     pub deviations: Vec<String>,
+    /// Optional structured planning-contract manifest attached by planning agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_manifest: Option<serde_json::Value>,
     /// Verification report from code-change-verification skill. Populated in Plan 2+.
     pub verification_report: Option<serde_json::Value>,
     /// Total tokens consumed by the agent run (input + output).
@@ -335,6 +350,7 @@ mod tests {
             limitations: vec!["no tests yet".into()],
             next_focus: vec!["add tests".into()],
             deviations: vec![],
+            planning_manifest: None,
             verification_report: None,
             tokens_used: 0,
             tools_used: vec![],
@@ -360,6 +376,8 @@ mod tests {
             description: "Add auth".into(),
             handoff_summary: "Implemented JWT middleware".into(),
             acceptance_criteria: None,
+            changed_files: vec!["src/auth.rs".into()],
+            review_mode: ReviewMode::SubtaskScoped,
             worktree_path: None,
         };
         let json = serde_json::to_string(&payload).unwrap();
@@ -368,11 +386,15 @@ mod tests {
         if let MessagePayload::ReviewRequest {
             description,
             handoff_summary,
+            changed_files,
+            review_mode,
             ..
         } = parsed
         {
             assert_eq!(description, "Add auth");
             assert_eq!(handoff_summary, "Implemented JWT middleware");
+            assert_eq!(changed_files, vec!["src/auth.rs"]);
+            assert_eq!(review_mode, ReviewMode::SubtaskScoped);
         } else {
             panic!("expected ReviewRequest payload");
         }

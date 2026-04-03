@@ -44,6 +44,58 @@ impl Tool for SubmitDeliverableTool {
                 "content": {
                     "type": "string",
                     "description": "The full content of your deliverable (spec, architecture document, or task plan)."
+                },
+                "planning_manifest": {
+                    "type": "object",
+                    "description": "Optional structured manifest for planning agents. Use for spec/architecture handoffs so the conductor can compare shared contracts deterministically.",
+                    "properties": {
+                        "schema_version": { "type": "integer" },
+                        "entities": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "fields": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "name": { "type": "string" },
+                                                "required": { "type": "boolean" },
+                                                "type": { "type": "string" }
+                                            },
+                                            "required": ["name", "required", "type"]
+                                        }
+                                    }
+                                },
+                                "required": ["name", "fields"]
+                            }
+                        },
+                        "functions": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "params": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "name": { "type": "string" },
+                                                "required": { "type": "boolean" },
+                                                "type": { "type": "string" }
+                                            },
+                                            "required": ["name", "required", "type"]
+                                        }
+                                    },
+                                    "return_type": { "type": "string" }
+                                },
+                                "required": ["name"]
+                            }
+                        }
+                    }
                 }
             },
             "required": ["content"]

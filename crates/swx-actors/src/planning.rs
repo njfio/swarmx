@@ -1,3 +1,7 @@
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
 /// Normalize Unicode hyphens/dashes to ASCII hyphen-minus for reliable comparison.
 fn normalize_hyphens(s: &str) -> String {
     s.chars()
@@ -204,12 +208,379 @@ pub fn check_gate2(summary: &str) -> Result<(), String> {
     }
 }
 
+fn contract_sections_for_consistency(content: &str) -> String {
+    let mut sections = Vec::new();
+    for name in ["Shared Types", "API Contracts", "Data Design"] {
+        if let Some(section) = crate::artifact_materializer::extract_section(content, name) {
+            sections.push(section);
+        }
+    }
+    if sections.is_empty() {
+        content.to_string()
+    } else {
+        sections.join("\n\n")
+    }
+}
+
+fn extract_property_signatures(content: &str) -> HashMap<String, HashSet<String>> {
+    let property_re =
+        Regex::new(r#"^\s*(?:[-*+]\s*)?(?:`)?([A-Za-z_][A-Za-z0-9_]*)`?(\?)?\s*:\s*([^,\n;]+)"#)
+            .expect("valid property regex");
+    let ignored_names = [
+        "entity",
+        "validation",
+        "behavior",
+        "requirement",
+        "requirements",
+        "usage",
+        "invariant",
+        "evidence",
+    ];
+
+    let mut result: HashMap<String, HashSet<String>> = HashMap::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("export interface") {
+            continue;
+        }
+        let Some(captures) = property_re.captures(trimmed) else {
+            continue;
+        };
+        let Some(name_match) = captures.get(1) else {
+            continue;
+        };
+        let name = name_match.as_str().to_lowercase();
+        if ignored_names.contains(&name.as_str()) {
+            continue;
+        }
+        let optional = captures.get(2).is_some();
+        let Some(type_match) = captures.get(3) else {
+            continue;
+        };
+        let mut type_text = type_match
+            .as_str()
+            .trim()
+            .trim_end_matches(',')
+            .trim_end_matches(';')
+            .trim()
+            .trim_matches('`')
+            .trim()
+            .to_lowercase();
+        for separator in [" — ", " - "] {
+            if let Some((head, _)) = type_text.split_once(separator) {
+                type_text = head.trim().to_string();
+                break;
+            }
+        }
+        if type_text.ends_with(')') && !type_text.contains('(') {
+            type_text.pop();
+        }
+        type_text = type_text
+            .replace(" | ", "|")
+            .replace(" & ", "&")
+            .replace(", ", ",");
+        if type_text.is_empty() {
+            continue;
+        }
+        let signature = format!(
+            "{}:{}",
+            if optional { "optional" } else { "required" },
+            type_text
+        );
+        result.entry(name).or_default().insert(signature);
+    }
+    result
+}
+
+fn split_signature(signature: &str) -> Option<(&str, &str)> {
+    signature.split_once(':')
+}
+
+fn is_simple_alias_type(type_text: &str) -> bool {
+    !matches!(
+        type_text,
+        "string"
+            | "number"
+            | "boolean"
+            | "null"
+            | "undefined"
+            | "unknown"
+            | "any"
+            | "never"
+            | "object"
+    ) && Regex::new(r"^[a-z_][a-z0-9_]*$")
+        .expect("valid alias regex")
+        .is_match(type_text)
+}
+
+fn signatures_conflict(
+    spec_signatures: &HashSet<String>,
+    arch_signatures: &HashSet<String>,
+) -> bool {
+    if spec_signatures == arch_signatures {
+        return false;
+    }
+
+    for spec in spec_signatures {
+        for arch in arch_signatures {
+            let Some((spec_presence, spec_type)) = split_signature(spec) else {
+                continue;
+            };
+            let Some((arch_presence, arch_type)) = split_signature(arch) else {
+                continue;
+            };
+
+            if spec_presence != arch_presence {
+                return true;
+            }
+
+            if spec_type == arch_type {
+                return false;
+            }
+
+            if is_simple_alias_type(spec_type) || is_simple_alias_type(arch_type) {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+pub fn check_planning_contract_consistency(
+    spec_content: &str,
+    architecture_content: &str,
+) -> Result<(), String> {
+    let spec_props = extract_property_signatures(&contract_sections_for_consistency(spec_content));
+    let arch_props =
+        extract_property_signatures(&contract_sections_for_consistency(architecture_content));
+
+    let mut conflicts = Vec::new();
+    for (prop, spec_signatures) in &spec_props {
+        let Some(arch_signatures) = arch_props.get(prop) else {
+            continue;
+        };
+        if signatures_conflict(spec_signatures, arch_signatures) {
+            conflicts.push(format!(
+                "property `{}` differs between spec ({}) and architecture ({})",
+                prop,
+                spec_signatures
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                arch_signatures
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+
+    if conflicts.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Planning contract drift detected: {}",
+            conflicts.into_iter().take(6).collect::<Vec<_>>().join("; ")
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PlanningContractManifest {
+    #[serde(default = "default_manifest_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub entities: Vec<ManifestEntity>,
+    #[serde(default)]
+    pub functions: Vec<ManifestFunction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestEntity {
+    pub name: String,
+    #[serde(default)]
+    pub fields: Vec<ManifestField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestField {
+    pub name: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(rename = "type")]
+    pub type_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestFunction {
+    pub name: String,
+    #[serde(default)]
+    pub params: Vec<ManifestParam>,
+    #[serde(default)]
+    pub return_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestParam {
+    pub name: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(rename = "type")]
+    pub type_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ManifestComparison {
+    pub hard_errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+fn default_manifest_schema_version() -> u32 {
+    1
+}
+
+fn normalize_manifest_name(value: &str) -> String {
+    value.trim().to_lowercase()
+}
+
+fn normalize_manifest_type(value: &str) -> String {
+    normalize_hyphens(value)
+        .trim()
+        .trim_matches('`')
+        .split_once(" — ")
+        .map(|(head, _)| head)
+        .or_else(|| value.split_once(" - ").map(|(head, _)| head))
+        .unwrap_or(value)
+        .trim()
+        .to_lowercase()
+        .replace(" | ", "|")
+        .replace(" & ", "&")
+        .replace(", ", ",")
+}
+
+pub fn compare_planning_contract_manifests(
+    spec: &PlanningContractManifest,
+    architecture: &PlanningContractManifest,
+) -> ManifestComparison {
+    let mut comparison = ManifestComparison::default();
+
+    let arch_entities: HashMap<String, &ManifestEntity> = architecture
+        .entities
+        .iter()
+        .map(|entity| (normalize_manifest_name(&entity.name), entity))
+        .collect();
+    for spec_entity in &spec.entities {
+        let entity_name = normalize_manifest_name(&spec_entity.name);
+        let Some(arch_entity) = arch_entities.get(&entity_name) else {
+            comparison.hard_errors.push(format!(
+                "shared entity `{}` is missing from architecture manifest",
+                spec_entity.name
+            ));
+            continue;
+        };
+        let arch_fields: HashMap<String, &ManifestField> = arch_entity
+            .fields
+            .iter()
+            .map(|field| (normalize_manifest_name(&field.name), field))
+            .collect();
+        for spec_field in &spec_entity.fields {
+            let field_name = normalize_manifest_name(&spec_field.name);
+            let Some(arch_field) = arch_fields.get(&field_name) else {
+                comparison.hard_errors.push(format!(
+                    "shared field `{}.{}` is missing from architecture manifest",
+                    spec_entity.name, spec_field.name
+                ));
+                continue;
+            };
+            if spec_field.required != arch_field.required {
+                comparison.hard_errors.push(format!(
+                    "shared field `{}.{}` changed requiredness between spec and architecture",
+                    spec_entity.name, spec_field.name
+                ));
+            }
+            let spec_type = normalize_manifest_type(&spec_field.type_ref);
+            let arch_type = normalize_manifest_type(&arch_field.type_ref);
+            if !spec_type.is_empty() && !arch_type.is_empty() && spec_type != arch_type {
+                comparison.warnings.push(format!(
+                    "shared field `{}.{}` uses different type text in architecture (`{}`) than spec (`{}`)",
+                    spec_entity.name, spec_field.name, arch_field.type_ref, spec_field.type_ref
+                ));
+            }
+        }
+    }
+
+    let arch_functions: HashMap<String, &ManifestFunction> = architecture
+        .functions
+        .iter()
+        .map(|func| (normalize_manifest_name(&func.name), func))
+        .collect();
+    for spec_function in &spec.functions {
+        let function_name = normalize_manifest_name(&spec_function.name);
+        let Some(arch_function) = arch_functions.get(&function_name) else {
+            comparison.hard_errors.push(format!(
+                "shared function `{}` is missing from architecture manifest",
+                spec_function.name
+            ));
+            continue;
+        };
+        let arch_params: HashMap<String, &ManifestParam> = arch_function
+            .params
+            .iter()
+            .map(|param| (normalize_manifest_name(&param.name), param))
+            .collect();
+        for spec_param in &spec_function.params {
+            let param_name = normalize_manifest_name(&spec_param.name);
+            let Some(arch_param) = arch_params.get(&param_name) else {
+                comparison.hard_errors.push(format!(
+                    "shared function `{}` is missing parameter `{}` in architecture manifest",
+                    spec_function.name, spec_param.name
+                ));
+                continue;
+            };
+            if spec_param.required != arch_param.required {
+                comparison.hard_errors.push(format!(
+                    "shared function `{}.{}` changed requiredness between spec and architecture",
+                    spec_function.name, spec_param.name
+                ));
+            }
+            let spec_type = normalize_manifest_type(&spec_param.type_ref);
+            let arch_type = normalize_manifest_type(&arch_param.type_ref);
+            if !spec_type.is_empty() && !arch_type.is_empty() && spec_type != arch_type {
+                comparison.warnings.push(format!(
+                    "shared function `{}.{}` uses different type text in architecture (`{}`) than spec (`{}`)",
+                    spec_function.name, spec_param.name, arch_param.type_ref, spec_param.type_ref
+                ));
+            }
+        }
+        if let (Some(spec_return), Some(arch_return)) =
+            (&spec_function.return_type, &arch_function.return_type)
+        {
+            let spec_return = normalize_manifest_type(spec_return);
+            let arch_return = normalize_manifest_type(arch_return);
+            if !spec_return.is_empty() && !arch_return.is_empty() && spec_return != arch_return {
+                comparison.warnings.push(format!(
+                    "shared function `{}` uses different return type text in architecture (`{}`) than spec (`{}`)",
+                    spec_function.name,
+                    arch_function.return_type.clone().unwrap_or_default(),
+                    spec_function.return_type.clone().unwrap_or_default()
+                ));
+            }
+        }
+    }
+
+    comparison
+}
+
 /// A single sub-task parsed from a planner agent output.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubTaskDef {
     pub description: String,
     pub agent_hint: Option<String>,
     pub files: Vec<String>,
+    pub contracts: Vec<String>,
     /// Sub-task numbers (1-indexed) that must complete before this one starts.
     pub depends_on: Vec<usize>,
 }
@@ -242,12 +613,20 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
             description: summary.to_string(),
             agent_hint: None,
             files: Vec::new(),
+            contracts: Vec::new(),
             depends_on: Vec::new(),
         }];
     }
 
     let mut tasks: Vec<SubTaskDef> = Vec::new();
     let mut current: Option<SubTaskDef> = None;
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Files,
+        Contracts,
+        Dependencies,
+    }
+    let mut current_section: Option<Section> = None;
 
     for line in summary.lines() {
         let trimmed = line.trim_start();
@@ -270,8 +649,10 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
                     description,
                     agent_hint: None,
                     files: Vec::new(),
+                    contracts: Vec::new(),
                     depends_on: Vec::new(),
                 });
+                current_section = None;
                 continue;
             }
         }
@@ -280,12 +661,20 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
             let trimmed_line = line.trim();
             if let Some(rest) = trimmed_line.strip_prefix("Agent:") {
                 task.agent_hint = Some(rest.trim().to_lowercase());
+                current_section = None;
             } else if let Some(rest) = trimmed_line.strip_prefix("Files:") {
                 task.files = rest
                     .split(',')
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
+                current_section = Some(Section::Files);
+            } else if let Some(rest) = trimmed_line.strip_prefix("Contracts:") {
+                let value = rest.trim();
+                if !value.is_empty() {
+                    task.contracts.push(value.to_string());
+                }
+                current_section = Some(Section::Contracts);
             } else if let Some(rest) = trimmed_line.strip_prefix("Dependencies:") {
                 let trimmed = rest.trim().to_lowercase();
                 if trimmed != "none" && !trimmed.is_empty() {
@@ -293,6 +682,23 @@ pub fn parse_sub_tasks(summary: &str) -> Vec<SubTaskDef> {
                         .split(',')
                         .filter_map(|s| s.trim().parse::<usize>().ok())
                         .collect();
+                }
+                current_section = Some(Section::Dependencies);
+            } else if let Some(rest) = trimmed_line.strip_prefix("- ") {
+                match current_section {
+                    Some(Section::Contracts) => task.contracts.push(rest.trim().to_string()),
+                    Some(Section::Files) => {
+                        let value = rest.trim();
+                        if !value.is_empty() {
+                            task.files.push(value.to_string());
+                        }
+                    }
+                    Some(Section::Dependencies) => {
+                        if let Ok(dep) = rest.trim().parse::<usize>() {
+                            task.depends_on.push(dep);
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -573,12 +979,13 @@ Dependencies: 1
             tasks[0].files,
             vec!["migrations/001_init.sql", "src/schema.rs"]
         );
-
+        assert!(tasks[0].contracts.is_empty());
         assert!(tasks[0].depends_on.is_empty());
 
         assert_eq!(tasks[1].description, "Implement REST endpoints");
         assert_eq!(tasks[1].agent_hint, Some("@backend".to_string()));
         assert_eq!(tasks[1].files, vec!["src/routes.rs", "src/handlers.rs"]);
+        assert!(tasks[1].contracts.is_empty());
         assert_eq!(tasks[1].depends_on, vec![1]);
     }
 
@@ -615,6 +1022,7 @@ Dependencies: 1, 2
         assert_eq!(tasks[0].description, input);
         assert_eq!(tasks[0].agent_hint, None);
         assert!(tasks[0].files.is_empty());
+        assert!(tasks[0].contracts.is_empty());
     }
 
     #[test]
@@ -691,8 +1099,218 @@ Files: tests/integration.rs
         assert_eq!(tasks[0].description, "Write unit tests");
         assert_eq!(tasks[0].agent_hint, None);
         assert_eq!(tasks[0].files, vec!["tests/unit.rs"]);
+        assert!(tasks[0].contracts.is_empty());
 
         assert_eq!(tasks[1].description, "Write integration tests");
         assert_eq!(tasks[1].agent_hint, Some("@tester".to_string()));
+    }
+
+    #[test]
+    fn parse_sub_tasks_extracts_contracts_lines() {
+        let input = "\
+### 1. Shared contracts
+Agent: @backend
+Files: src/shared/types.ts
+Contracts:
+- Implement `RunStartConfig` from ## Shared Types
+- Keep `ActionState` aligned with ## API Contracts
+Dependencies: none
+";
+        let tasks = parse_sub_tasks(input);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            tasks[0].contracts,
+            vec![
+                "Implement `RunStartConfig` from ## Shared Types",
+                "Keep `ActionState` aligned with ## API Contracts"
+            ]
+        );
+    }
+
+    #[test]
+    fn planning_contract_consistency_detects_optional_vs_required_drift() {
+        let spec = r#"
+## Shared Types
+- Entity: AIAction
+  - moveX: -1 | 0 | 1
+  - jump: boolean
+  - attack: boolean
+  - special?: boolean
+"#;
+        let architecture = r#"
+## Shared Types
+```ts
+export interface ActionState {
+  moveX: -1 | 0 | 1;
+  jump: boolean;
+  attack: boolean;
+  special: boolean;
+}
+```
+"#;
+
+        let err = check_planning_contract_consistency(spec, architecture).unwrap_err();
+        assert!(err.contains("special"));
+        assert!(err.contains("optional:boolean"));
+        assert!(err.contains("required:boolean"));
+    }
+
+    #[test]
+    fn planning_contract_consistency_allows_matching_signatures() {
+        let spec = r#"
+## Shared Types
+- Entity: ActionState
+  - moveX: -1 | 0 | 1
+  - jump: boolean
+  - attack: boolean
+  - special: boolean
+"#;
+        let architecture = r#"
+## Shared Types
+```ts
+export interface ActionState {
+  moveX: -1 | 0 | 1;
+  jump: boolean;
+  attack: boolean;
+  special: boolean;
+}
+```
+"#;
+
+        assert!(check_planning_contract_consistency(spec, architecture).is_ok());
+    }
+
+    #[test]
+    fn planning_contract_consistency_ignores_markdown_backticks_and_spacing_noise() {
+        let spec = r#"
+## Shared Types
+- `maxHealth: number`
+- `connectionType: 'door' | 'corridor' | 'vertical-shaft'`
+"#;
+        let architecture = r#"
+## Shared Types
+```ts
+export interface RuntimeRoom {
+  maxHealth: number;
+  connectionType: 'door'|'corridor'|'vertical-shaft';
+}
+```
+"#;
+
+        assert!(check_planning_contract_consistency(spec, architecture).is_ok());
+    }
+
+    #[test]
+    fn planning_contract_consistency_ignores_inline_spec_descriptions() {
+        let spec = r#"
+## Shared Types
+- width: number — dungeon grid width in tiles or cells
+- height: number - dungeon grid height in tiles or cells
+"#;
+        let architecture = r#"
+## Shared Types
+```ts
+export interface DungeonLayout {
+  width: number;
+  height: number;
+}
+```
+"#;
+
+        assert!(check_planning_contract_consistency(spec, architecture).is_ok());
+    }
+
+    #[test]
+    fn planning_contract_consistency_allows_named_aliases_for_concrete_spec_types() {
+        let spec = r#"
+## Shared Types
+- objectiveMode: 'exit' | 'boss' | 'collect-and-exit'
+"#;
+        let architecture = r#"
+## Shared Types
+```ts
+type ObjectiveMode = 'exit' | 'boss' | 'collect-and-exit';
+
+export interface RunConfig {
+  objectiveMode: ObjectiveMode;
+}
+```
+"#;
+
+        assert!(check_planning_contract_consistency(spec, architecture).is_ok());
+    }
+
+    #[test]
+    fn planning_manifest_comparison_blocks_missing_fields_and_optionality_drift() {
+        let spec = PlanningContractManifest {
+            entities: vec![ManifestEntity {
+                name: "PlayerState".into(),
+                fields: vec![
+                    ManifestField {
+                        name: "health".into(),
+                        required: true,
+                        type_ref: "number".into(),
+                    },
+                    ManifestField {
+                        name: "lives".into(),
+                        required: false,
+                        type_ref: "number".into(),
+                    },
+                ],
+            }],
+            ..PlanningContractManifest::default()
+        };
+        let architecture = PlanningContractManifest {
+            entities: vec![ManifestEntity {
+                name: "PlayerState".into(),
+                fields: vec![ManifestField {
+                    name: "lives".into(),
+                    required: true,
+                    type_ref: "number".into(),
+                }],
+            }],
+            ..PlanningContractManifest::default()
+        };
+
+        let comparison = compare_planning_contract_manifests(&spec, &architecture);
+        assert!(comparison
+            .hard_errors
+            .iter()
+            .any(|error| error.contains("PlayerState.health")));
+        assert!(comparison
+            .hard_errors
+            .iter()
+            .any(|error| error.contains("PlayerState.lives")));
+    }
+
+    #[test]
+    fn planning_manifest_comparison_treats_type_text_drift_as_warning_only() {
+        let spec = PlanningContractManifest {
+            entities: vec![ManifestEntity {
+                name: "DungeonFloorState".into(),
+                fields: vec![ManifestField {
+                    name: "tiles".into(),
+                    required: true,
+                    type_ref: "number[][]".into(),
+                }],
+            }],
+            ..PlanningContractManifest::default()
+        };
+        let architecture = PlanningContractManifest {
+            entities: vec![ManifestEntity {
+                name: "DungeonFloorState".into(),
+                fields: vec![ManifestField {
+                    name: "tiles".into(),
+                    required: true,
+                    type_ref: "TileCell[]".into(),
+                }],
+            }],
+            ..PlanningContractManifest::default()
+        };
+
+        let comparison = compare_planning_contract_manifests(&spec, &architecture);
+        assert!(comparison.hard_errors.is_empty());
+        assert_eq!(comparison.warnings.len(), 1);
+        assert!(comparison.warnings[0].contains("DungeonFloorState.tiles"));
     }
 }
