@@ -1,6 +1,8 @@
 //! End-to-end test: create a task, have the BackendAgent process it via mock LLM,
 //! verify the conductor receives the handoff.
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -133,8 +135,6 @@ async fn task_flows_through_backend_agent() {
 
 #[tokio::test]
 async fn task_pipeline_with_gates() {
-    use std::fs;
-
     // Setup mock LLM: router gets a "backend" classification response, then the
     // agent makes a write_file tool call to produce an artifact (Gate 3), then finishes.
     let mut gateway = LlmGateway::new("mock".into(), None);
@@ -297,7 +297,6 @@ async fn task_pipeline_with_gates() {
 
 #[tokio::test]
 async fn multi_agent_pipeline() {
-    use std::fs;
     use swx_actors::agents::frontend::FrontendAgent;
     use swx_actors::agents::resolver::ResolverAgent;
     use swx_actors::agents::reviewer::ReviewerAgent;
@@ -454,7 +453,6 @@ async fn multi_agent_pipeline() {
 
 #[tokio::test]
 async fn gate3_retry_recovers_with_preserved_context_end_to_end() {
-    use std::fs;
     use std::sync::{Arc, Mutex};
     use swx_actors::actor::Actor;
     use swx_core::agent::AgentState;
@@ -689,7 +687,6 @@ commands = ["echo ok"]
 
 #[tokio::test]
 async fn startup_retry_resume_recovers_after_conductor_restart_end_to_end() {
-    use std::fs;
     use std::sync::{Arc, Mutex};
     use swx_actors::actor::Actor;
     use swx_core::agent::AgentState;
@@ -974,4 +971,276 @@ commands = ["echo ok"]
 
     drop(conductor_tx2);
     let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle2).await;
+}
+
+#[tokio::test]
+async fn gate6_retry_recovers_after_post_merge_failure_end_to_end() {
+    use std::sync::{Arc, Mutex};
+    use swx_actors::actor::Actor;
+    use swx_core::agent::AgentState;
+    use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
+    use swx_core::message::Handoff;
+
+    #[derive(Clone)]
+    struct Gate6RetryBackend {
+        seen_descriptions: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Actor for Gate6RetryBackend {
+        fn id(&self) -> AgentId {
+            AgentId::Backend
+        }
+
+        async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+            let MessagePayload::TaskAssign {
+                description,
+                worktree_path,
+            } = msg.payload
+            else {
+                return Ok(vec![]);
+            };
+
+            self.seen_descriptions
+                .lock()
+                .unwrap()
+                .push(description.clone());
+
+            let (summary, artifacts) =
+                if description.contains("[GATE 6 POST-MERGE VERIFICATION FAILED") {
+                    if let Some(worktree_path) = worktree_path {
+                        let marker = worktree_path.join(".swx/gate6_ok");
+                        if let Some(parent) = marker.parent() {
+                            std::fs::create_dir_all(parent).unwrap();
+                        }
+                        std::fs::write(
+                            &marker, "ok
+",
+                        )
+                        .unwrap();
+                    }
+                    (
+                        "gate6 retry recovered".to_string(),
+                        vec![Artifact {
+                            path: ".swx/gate6_ok".into(),
+                            action: ArtifactAction::Created,
+                            checksum: Sha256("gate6-ok".into()),
+                            description: "gate6 verification marker".into(),
+                        }],
+                    )
+                } else {
+                    if let Some(worktree_path) = worktree_path {
+                        let file_path = worktree_path.join("src/feature.ts");
+                        if let Some(parent) = file_path.parent() {
+                            std::fs::create_dir_all(parent).unwrap();
+                        }
+                        std::fs::write(
+                            &file_path,
+                            "export const feature = true;
+",
+                        )
+                        .unwrap();
+                    }
+                    (
+                        "initial implementation complete".to_string(),
+                        vec![Artifact {
+                            path: "src/feature.ts".into(),
+                            action: ArtifactAction::Created,
+                            checksum: Sha256("feature-ok".into()),
+                            description: "feature implementation".into(),
+                        }],
+                    )
+                };
+
+            Ok(vec![Message::new(
+                AgentId::Backend,
+                AgentId::Conductor,
+                MessageKind::Handoff,
+                msg.task_ref,
+                MessagePayload::Handoff(Handoff {
+                    summary,
+                    artifacts,
+                    limitations: vec![],
+                    next_focus: vec![],
+                    deviations: vec![],
+                    planning_manifest: None,
+                    verification_report: None,
+                    tokens_used: 0,
+                    tools_used: vec![],
+                    skills_invoked: vec![],
+                }),
+            )])
+        }
+
+        fn state(&self) -> AgentState {
+            AgentState::Idle
+        }
+    }
+
+    struct StubMerger {
+        worktree_path: PathBuf,
+    }
+
+    #[async_trait::async_trait]
+    impl Actor for StubMerger {
+        fn id(&self) -> AgentId {
+            AgentId::Merger
+        }
+
+        async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+            assert!(matches!(msg.kind, MessageKind::MergeRequest));
+            let swx_dir = self.worktree_path.join(".swx");
+            std::fs::create_dir_all(&swx_dir).unwrap();
+            std::fs::write(
+                swx_dir.join("verification.toml"),
+                r#"[verification]
+commands = ["bash -lc 'test -f .swx/gate6_ok'"]
+"#,
+            )
+            .unwrap();
+
+            Ok(vec![Message::new(
+                AgentId::Merger,
+                AgentId::Conductor,
+                MessageKind::Status,
+                msg.task_ref,
+                MessagePayload::Status {
+                    state: "merge_complete".into(),
+                    detail: Some("merge-sha".into()),
+                },
+            )])
+        }
+
+        fn state(&self) -> AgentState {
+            AgentState::Idle
+        }
+    }
+
+    let mut gateway = LlmGateway::new("mock".into(), None);
+    gateway.add_provider(
+        "mock",
+        Arc::new(MockProvider::new(vec![MockResponse::text("ok")]).with_cycling(true)),
+    );
+    let gateway = Arc::new(gateway);
+    let store = test_store();
+    let worktree_dir = tempfile::tempdir().unwrap();
+
+    let (conductor_tx, conductor_rx) = mpsc::channel::<Message>(64);
+    let (event_tx, mut event_rx) = broadcast::channel::<Message>(64);
+    let (outbox_tx, mut outbox_rx) = mpsc::channel::<Message>(64);
+
+    let mut conductor = Conductor::new(
+        conductor_rx,
+        event_tx,
+        store.clone(),
+        gateway,
+        ConductorConfig::default(),
+    );
+
+    let seen_descriptions = Arc::new(Mutex::new(Vec::new()));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(Gate6RetryBackend {
+            seen_descriptions: seen_descriptions.clone(),
+        }),
+        outbox_tx.clone(),
+    ));
+    conductor.register_agent(mailbox::spawn(
+        Box::new(StubMerger {
+            worktree_path: worktree_dir.path().to_path_buf(),
+        }),
+        outbox_tx,
+    ));
+
+    let mut task = Task::new(
+        "Gate6 retry".into(),
+        "Recover from a post-merge verification failure".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(swx_core::task::TaskState::Assigned);
+    let _ = task.transition(swx_core::task::TaskState::InProgress);
+    task.agent = Some(AgentId::Backend);
+    let task_id = task.id;
+    store.insert_task(&task).await.unwrap();
+    conductor.set_worktree_path(task_id, worktree_dir.path().to_path_buf());
+
+    let conductor_handle = tokio::spawn(async move {
+        conductor.run().await;
+    });
+
+    let conductor_tx_clone = conductor_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx.recv().await {
+            let _ = conductor_tx_clone.send(msg).await;
+        }
+    });
+
+    conductor_tx
+        .send(Message::new(
+            AgentId::Conductor,
+            AgentId::Backend,
+            MessageKind::TaskAssign,
+            task_id,
+            MessagePayload::TaskAssign {
+                description: "Recover from a post-merge verification failure".into(),
+                worktree_path: Some(worktree_dir.path().to_path_buf()),
+            },
+        ))
+        .await
+        .unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let mut reached_terminal = false;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(
+                t.state,
+                swx_core::task::TaskState::Closed
+                    | swx_core::task::TaskState::Verified
+                    | swx_core::task::TaskState::Merged
+            ) {
+                reached_terminal = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        reached_terminal,
+        "expected Gate 6 retry path to recover and complete the task"
+    );
+
+    let descriptions = seen_descriptions.lock().unwrap().clone();
+    assert_eq!(
+        descriptions.len(),
+        2,
+        "expected initial dispatch plus Gate 6 retry dispatch"
+    );
+    assert!(descriptions
+        .iter()
+        .any(|d| d.contains("[GATE 6 POST-MERGE VERIFICATION FAILED")));
+
+    let gate_results = store.get_gate_results_for_task(&task_id).await.unwrap();
+    assert!(gate_results
+        .iter()
+        .any(|r| r.gate == swx_core::gate::GateId::Gate6PostMerge && !r.passed()));
+    assert!(gate_results
+        .iter()
+        .any(|r| r.gate == swx_core::gate::GateId::Gate6PostMerge && r.passed()));
+
+    let mut saw_gate6_failed = false;
+    while let Ok(msg) = event_rx.try_recv() {
+        if let MessagePayload::Status { state, .. } = msg.payload {
+            if state == "gate6_failed" {
+                saw_gate6_failed = true;
+            }
+        }
+    }
+    assert!(
+        saw_gate6_failed,
+        "expected gate6_failed event during forced Gate 6 retry path"
+    );
+
+    drop(conductor_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
 }
