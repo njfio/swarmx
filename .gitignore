@@ -68,3 +68,5 @@ saves/
 target/
 .zigrep_archive
 .claude/ralph-loop.local.md
+.omx/
+.codex
