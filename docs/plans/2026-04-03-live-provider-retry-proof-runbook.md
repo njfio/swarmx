@@ -52,6 +52,8 @@ or with Codex OAuth already present:
 scripts/live-provider-retry-proof.sh
 ```
 
+The default timeout is now **300 seconds** because live assurance + QA can take materially longer than 90–180 seconds even when the retry path is healthy.
+
 ## Small repeatability batch
 ```bash
 scripts/live-provider-retry-proof-batch.sh --runs 3 --port-start 3920
@@ -63,6 +65,8 @@ The batch runner exits non-zero if any run fails and prints one compact line per
 - task-scoped `gate3_failed_count`
 - task-scoped `retry_resumed_count`
 - whether the task event stream proved a real forced failure + amend/retry path
+
+For live-provider repeatability, prefer the 300-second default timeout unless you are intentionally probing timeout sensitivity.
 
 ## Success signals
 - printed `final_state` is `closed`, `verified`, or `merged`

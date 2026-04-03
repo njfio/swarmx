@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HTTP_PORT="3000"
-TIMEOUT_SECS="90"
+TIMEOUT_SECS="300"
 DRY_RUN=0
 ALLOW_MOCK=0
 

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNS=3
 PORT_START=3920
-TIMEOUT_SECS=180
+TIMEOUT_SECS=300
 ALLOW_MOCK=0
 
 usage() {
