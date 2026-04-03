@@ -686,3 +686,292 @@ commands = ["echo ok"]
     drop(conductor_tx);
     let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle).await;
 }
+
+#[tokio::test]
+async fn startup_retry_resume_recovers_after_conductor_restart_end_to_end() {
+    use std::fs;
+    use std::sync::{Arc, Mutex};
+    use swx_actors::actor::Actor;
+    use swx_core::agent::AgentState;
+    use swx_core::artifact::{Artifact, ArtifactAction, Sha256};
+    use swx_core::message::Handoff;
+
+    #[derive(Clone)]
+    struct FailureOnlyBackend;
+
+    #[async_trait::async_trait]
+    impl Actor for FailureOnlyBackend {
+        fn id(&self) -> AgentId {
+            AgentId::Backend
+        }
+
+        async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+            let MessagePayload::TaskAssign { .. } = msg.payload else {
+                return Ok(vec![]);
+            };
+
+            Ok(vec![Message::new(
+                AgentId::Backend,
+                AgentId::Conductor,
+                MessageKind::Handoff,
+                msg.task_ref,
+                MessagePayload::Handoff(Handoff {
+                    summary: "missing semicolon".into(),
+                    artifacts: vec![],
+                    limitations: vec![],
+                    next_focus: vec![],
+                    deviations: vec![],
+                    planning_manifest: None,
+                    verification_report: None,
+                    tokens_used: 0,
+                    tools_used: vec![],
+                    skills_invoked: vec![],
+                }),
+            )])
+        }
+
+        fn state(&self) -> AgentState {
+            AgentState::Idle
+        }
+    }
+
+    #[derive(Clone)]
+    struct RecoveryBackend {
+        seen_descriptions: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Actor for RecoveryBackend {
+        fn id(&self) -> AgentId {
+            AgentId::Backend
+        }
+
+        async fn handle(&mut self, msg: Message) -> anyhow::Result<Vec<Message>> {
+            let MessagePayload::TaskAssign {
+                description,
+                worktree_path,
+            } = msg.payload
+            else {
+                return Ok(vec![]);
+            };
+
+            self.seen_descriptions
+                .lock()
+                .unwrap()
+                .push(description.clone());
+
+            let (summary, artifacts) = if description.contains("[Gate 3 BUILD VERIFICATION FAILED")
+            {
+                if let Some(worktree_path) = worktree_path {
+                    let file_path = worktree_path.join("src/restarted-recovered.ts");
+                    if let Some(parent) = file_path.parent() {
+                        std::fs::create_dir_all(parent).unwrap();
+                    }
+                    std::fs::write(
+                        &file_path,
+                        "export const restartedRecovered = true;
+",
+                    )
+                    .unwrap();
+                }
+                (
+                    "retry resumed after restart".to_string(),
+                    vec![Artifact {
+                        path: "src/restarted-recovered.ts".into(),
+                        action: ArtifactAction::Created,
+                        checksum: Sha256("restart-ok".into()),
+                        description: "recovered after restart".into(),
+                    }],
+                )
+            } else {
+                ("missing restart retry context".to_string(), vec![])
+            };
+
+            Ok(vec![Message::new(
+                AgentId::Backend,
+                AgentId::Conductor,
+                MessageKind::Handoff,
+                msg.task_ref,
+                MessagePayload::Handoff(Handoff {
+                    summary,
+                    artifacts,
+                    limitations: vec![],
+                    next_focus: vec![],
+                    deviations: vec![],
+                    planning_manifest: None,
+                    verification_report: None,
+                    tokens_used: 0,
+                    tools_used: vec![],
+                    skills_invoked: vec![],
+                }),
+            )])
+        }
+
+        fn state(&self) -> AgentState {
+            AgentState::Idle
+        }
+    }
+
+    let mut gateway = LlmGateway::new("mock".into(), None);
+    gateway.add_provider(
+        "mock",
+        Arc::new(MockProvider::new(vec![MockResponse::text("ok")]).with_cycling(true)),
+    );
+    let gateway = Arc::new(gateway);
+    let store = test_store();
+
+    let worktree_dir = tempfile::tempdir().unwrap();
+    let swx_dir = worktree_dir.path().join(".swx");
+    fs::create_dir_all(&swx_dir).unwrap();
+    fs::write(
+        swx_dir.join("verification.toml"),
+        r#"[verification]
+commands = ["echo ok"]
+"#,
+    )
+    .unwrap();
+
+    let mut task = Task::new(
+        "Restart retry".into(),
+        "Resume a Gate 3 retry after conductor restart".into(),
+        ProjectId::new(),
+    );
+    let _ = task.transition(swx_core::task::TaskState::Assigned);
+    let _ = task.transition(swx_core::task::TaskState::InProgress);
+    task.agent = Some(AgentId::Backend);
+    let task_id = task.id;
+    store.insert_task(&task).await.unwrap();
+
+    // First conductor: force the initial Gate 3 failure and persist retryable state.
+    let (conductor_tx1, conductor_rx1) = mpsc::channel::<Message>(64);
+    let (event_tx1, _event_rx1) = broadcast::channel::<Message>(64);
+    let (outbox_tx1, mut outbox_rx1) = mpsc::channel::<Message>(64);
+    let mut conductor1 = Conductor::new(
+        conductor_rx1,
+        event_tx1,
+        store.clone(),
+        gateway.clone(),
+        ConductorConfig::default(),
+    );
+    conductor1.set_worktree_path(task_id, worktree_dir.path().to_path_buf());
+    conductor1.register_agent(mailbox::spawn(Box::new(FailureOnlyBackend), outbox_tx1));
+    let conductor_handle1 = tokio::spawn(async move {
+        conductor1.run().await;
+    });
+    let conductor_tx1_clone = conductor_tx1.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx1.recv().await {
+            let _ = conductor_tx1_clone.send(msg).await;
+        }
+    });
+    conductor_tx1
+        .send(Message::new(
+            AgentId::Conductor,
+            AgentId::Backend,
+            MessageKind::TaskAssign,
+            task_id,
+            MessagePayload::TaskAssign {
+                description: "Resume a Gate 3 retry after conductor restart".into(),
+                worktree_path: None,
+            },
+        ))
+        .await
+        .unwrap();
+
+    let first_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_retry_state = false;
+    while tokio::time::Instant::now() < first_deadline {
+        if let Ok(task) = store.get_task(&task_id).await {
+            if task.amend_count > 0
+                && matches!(
+                    task.state,
+                    swx_core::task::TaskState::Amending { .. }
+                        | swx_core::task::TaskState::InProgress
+                )
+            {
+                saw_retry_state = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_retry_state,
+        "expected first conductor to persist a retryable amend state"
+    );
+    drop(conductor_tx1);
+    let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle1).await;
+
+    // Second conductor: resume the retry with preserved context and recover.
+    let seen_descriptions = Arc::new(Mutex::new(Vec::new()));
+    let (conductor_tx2, conductor_rx2) = mpsc::channel::<Message>(64);
+    let (event_tx2, mut event_rx2) = broadcast::channel::<Message>(64);
+    let (outbox_tx2, mut outbox_rx2) = mpsc::channel::<Message>(64);
+    let mut conductor2 = Conductor::new(
+        conductor_rx2,
+        event_tx2,
+        store.clone(),
+        gateway,
+        ConductorConfig::default(),
+    );
+    conductor2.set_worktree_path(task_id, worktree_dir.path().to_path_buf());
+    conductor2.register_agent(mailbox::spawn(
+        Box::new(RecoveryBackend {
+            seen_descriptions: seen_descriptions.clone(),
+        }),
+        outbox_tx2,
+    ));
+    let conductor_handle2 = tokio::spawn(async move {
+        conductor2.run().await;
+    });
+    let conductor_tx2_clone = conductor_tx2.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = outbox_rx2.recv().await {
+            let _ = conductor_tx2_clone.send(msg).await;
+        }
+    });
+
+    let second_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let mut retry_advanced = false;
+    while tokio::time::Instant::now() < second_deadline {
+        if let Ok(t) = store.get_task(&task_id).await {
+            if matches!(
+                t.state,
+                swx_core::task::TaskState::InReview
+                    | swx_core::task::TaskState::Approved
+                    | swx_core::task::TaskState::Merged
+                    | swx_core::task::TaskState::Verified
+                    | swx_core::task::TaskState::Closed
+            ) {
+                retry_advanced = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        retry_advanced,
+        "expected restarted conductor to resume the retry path"
+    );
+
+    let descriptions = seen_descriptions.lock().unwrap().clone();
+    assert!(descriptions
+        .iter()
+        .any(|d| d.contains("[Gate 3 BUILD VERIFICATION FAILED")));
+
+    let mut saw_retry_resumed = false;
+    while let Ok(msg) = event_rx2.try_recv() {
+        if let MessagePayload::Status { state, .. } = msg.payload {
+            if state == "retry_resumed" {
+                saw_retry_resumed = true;
+            }
+        }
+    }
+    assert!(
+        saw_retry_resumed,
+        "expected retry_resumed event after conductor restart"
+    );
+
+    drop(conductor_tx2);
+    let _ = tokio::time::timeout(Duration::from_millis(100), conductor_handle2).await;
+}
