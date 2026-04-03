@@ -163,6 +163,13 @@ export interface RecoveryVerdict {
   reasons: string[];
 }
 
+export interface RecoveryVerdictPolicy {
+  max_healthy_retrying_tasks: number;
+  max_healthy_blocked_tasks: number;
+  max_healthy_manual_intervention_tasks: number;
+  max_healthy_budget_exhausted_tasks: number;
+}
+
 export interface RecoverySummary {
   generated_at: string;
   window_events: number;
@@ -177,6 +184,7 @@ export interface RecoverySummary {
   current_manual_intervention_tasks: number;
   current_blocked_tasks: number;
   current_budget_exhausted_tasks: number;
+  policy: RecoveryVerdictPolicy;
   verdict: RecoveryVerdict;
 }
 

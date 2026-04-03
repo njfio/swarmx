@@ -53,6 +53,8 @@ pub struct AppState {
     pub task_project_roots: crate::TaskProjectRoots,
     /// Default project root (from daemon startup).
     pub default_project_root: Option<PathBuf>,
+    /// Backend-owned policy for converting recovery counts into an operator verdict.
+    pub recovery_verdict_policy: RecoveryVerdictPolicy,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -1777,6 +1779,14 @@ pub struct RecoveryVerdict {
     pub reasons: Vec<String>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct RecoveryVerdictPolicy {
+    pub max_healthy_retrying_tasks: usize,
+    pub max_healthy_blocked_tasks: usize,
+    pub max_healthy_manual_intervention_tasks: usize,
+    pub max_healthy_budget_exhausted_tasks: usize,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RecoverySummary {
     pub generated_at: String,
@@ -1792,38 +1802,42 @@ pub struct RecoverySummary {
     pub current_manual_intervention_tasks: usize,
     pub current_blocked_tasks: usize,
     pub current_budget_exhausted_tasks: usize,
+    pub policy: RecoveryVerdictPolicy,
     pub verdict: RecoveryVerdict,
 }
 
-fn derive_recovery_verdict(summary: &RecoverySummary) -> RecoveryVerdict {
+fn derive_recovery_verdict(
+    summary: &RecoverySummary,
+    policy: &RecoveryVerdictPolicy,
+) -> RecoveryVerdict {
     let mut reasons = Vec::new();
 
-    if summary.current_manual_intervention_tasks > 0 {
+    if summary.current_manual_intervention_tasks > policy.max_healthy_manual_intervention_tasks {
         reasons.push(format!(
-            "{} task(s) currently require human intervention",
-            summary.current_manual_intervention_tasks
+            "{} task(s) currently require human intervention (healthy max: {})",
+            summary.current_manual_intervention_tasks, policy.max_healthy_manual_intervention_tasks
         ));
     }
-    if summary.current_budget_exhausted_tasks > 0 {
+    if summary.current_budget_exhausted_tasks > policy.max_healthy_budget_exhausted_tasks {
         reasons.push(format!(
-            "{} task(s) are budget-exhausted right now",
-            summary.current_budget_exhausted_tasks
+            "{} task(s) are budget-exhausted right now (healthy max: {})",
+            summary.current_budget_exhausted_tasks, policy.max_healthy_budget_exhausted_tasks
         ));
     }
-    if summary.current_retrying_tasks > 0 {
+    if summary.current_retrying_tasks > policy.max_healthy_retrying_tasks {
         reasons.push(format!(
-            "{} task(s) are actively retrying",
-            summary.current_retrying_tasks
+            "{} task(s) are actively retrying (healthy max: {})",
+            summary.current_retrying_tasks, policy.max_healthy_retrying_tasks
         ));
     }
-    if summary.current_blocked_tasks > 0 {
+    if summary.current_blocked_tasks > policy.max_healthy_blocked_tasks {
         reasons.push(format!(
-            "{} task(s) remain blocked",
-            summary.current_blocked_tasks
+            "{} task(s) remain blocked (healthy max: {})",
+            summary.current_blocked_tasks, policy.max_healthy_blocked_tasks
         ));
     }
 
-    if summary.current_manual_intervention_tasks > 0 {
+    if summary.current_manual_intervention_tasks > policy.max_healthy_manual_intervention_tasks {
         return RecoveryVerdict {
             tone: RecoveryVerdictTone::NeedsIntervention,
             label: "Needs intervention".into(),
@@ -1835,7 +1849,10 @@ fn derive_recovery_verdict(summary: &RecoverySummary) -> RecoveryVerdict {
         };
     }
 
-    if summary.current_retrying_tasks > 0 || summary.current_blocked_tasks > 0 {
+    if summary.current_retrying_tasks > policy.max_healthy_retrying_tasks
+        || summary.current_blocked_tasks > policy.max_healthy_blocked_tasks
+        || summary.current_budget_exhausted_tasks > policy.max_healthy_budget_exhausted_tasks
+    {
         return RecoveryVerdict {
             tone: RecoveryVerdictTone::Recovering,
             label: "Recovering".into(),
@@ -1909,6 +1926,7 @@ async fn recovery_summary(
         current_manual_intervention_tasks: 0,
         current_blocked_tasks: 0,
         current_budget_exhausted_tasks: 0,
+        policy: state.recovery_verdict_policy.clone(),
         verdict: RecoveryVerdict {
             tone: RecoveryVerdictTone::Healthy,
             label: String::new(),
@@ -1955,7 +1973,7 @@ async fn recovery_summary(
         }
     }
 
-    summary.verdict = derive_recovery_verdict(&summary);
+    summary.verdict = derive_recovery_verdict(&summary, &summary.policy);
 
     Ok(Json(summary))
 }
@@ -2622,6 +2640,7 @@ mod tests {
             stream_fanout: None,
             task_project_roots: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             default_project_root: None,
+            recovery_verdict_policy: RecoveryVerdictPolicy::default(),
         });
 
         (state, conductor_rx)
@@ -2687,6 +2706,7 @@ mod tests {
             stream_fanout: None,
             task_project_roots: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             default_project_root: Some(repo.clone()),
+            recovery_verdict_policy: RecoveryVerdictPolicy::default(),
         });
 
         let Json(diff) = get_task_diff(State(state), Path(task.id.to_string()))
@@ -3019,6 +3039,7 @@ mod tests {
         assert_eq!(summary.current_blocked_tasks, 2);
         assert_eq!(summary.current_budget_exhausted_tasks, 1);
         assert_eq!(summary.current_manual_intervention_tasks, 1);
+        assert_eq!(summary.policy, RecoveryVerdictPolicy::default());
         assert_eq!(summary.verdict.tone, RecoveryVerdictTone::NeedsIntervention);
         assert_eq!(summary.verdict.label, "Needs intervention");
         assert!(summary.verdict.summary.contains("require human attention"));
@@ -3045,6 +3066,7 @@ mod tests {
             current_manual_intervention_tasks: 0,
             current_blocked_tasks: 0,
             current_budget_exhausted_tasks: 0,
+            policy: RecoveryVerdictPolicy::default(),
             verdict: RecoveryVerdict {
                 tone: RecoveryVerdictTone::Healthy,
                 label: String::new(),
@@ -3053,7 +3075,7 @@ mod tests {
             },
         };
 
-        let verdict = derive_recovery_verdict(&summary);
+        let verdict = derive_recovery_verdict(&summary, &summary.policy);
         assert_eq!(verdict.tone, RecoveryVerdictTone::Healthy);
         assert_eq!(verdict.label, "Healthy under load");
         assert!(verdict.summary.contains("retries resumed"));
@@ -3123,5 +3145,40 @@ mod tests {
         assert_eq!(summary.current_manual_intervention_tasks, 0);
         assert_eq!(summary.current_blocked_tasks, 0);
         assert_eq!(summary.verdict.tone, RecoveryVerdictTone::Recovering);
+    }
+
+    #[test]
+    fn derive_recovery_verdict_uses_explicit_policy_thresholds() {
+        let summary = RecoverySummary {
+            generated_at: String::new(),
+            window_events: 2,
+            retry_resumed_count: 1,
+            budget_exhausted_count: 0,
+            gate3_failed_count: 1,
+            gate6_failed_count: 0,
+            unblocked_count: 0,
+            replanning_count: 0,
+            auto_resumed_count: 0,
+            current_retrying_tasks: 1,
+            current_manual_intervention_tasks: 0,
+            current_blocked_tasks: 0,
+            current_budget_exhausted_tasks: 0,
+            policy: RecoveryVerdictPolicy {
+                max_healthy_retrying_tasks: 1,
+                max_healthy_blocked_tasks: 0,
+                max_healthy_manual_intervention_tasks: 0,
+                max_healthy_budget_exhausted_tasks: 0,
+            },
+            verdict: RecoveryVerdict {
+                tone: RecoveryVerdictTone::Healthy,
+                label: String::new(),
+                summary: String::new(),
+                reasons: vec![],
+            },
+        };
+
+        let verdict = derive_recovery_verdict(&summary, &summary.policy);
+        assert_eq!(verdict.tone, RecoveryVerdictTone::Healthy);
+        assert_eq!(verdict.label, "Healthy under load");
     }
 }

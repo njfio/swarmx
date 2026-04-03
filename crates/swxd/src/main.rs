@@ -1869,6 +1869,7 @@ async fn main() -> anyhow::Result<()> {
         stream_fanout: Some(stream_fanout),
         task_project_roots: task_project_roots.clone(),
         default_project_root: default_project_root.clone(),
+        recovery_verdict_policy: http::RecoveryVerdictPolicy::default(),
     });
 
     // gRPC server
