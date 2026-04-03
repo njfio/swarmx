@@ -304,7 +304,7 @@ while [[ $(date +%s) -lt $DEADLINE ]]; do
   sleep 2
 done
 
-RECOVERY_JSON="$(curl -fsS "http://127.0.0.1:$HTTP_PORT/api/recovery/summary?limit=5000")"
+RECOVERY_JSON="$(curl -fsS "http://127.0.0.1:$HTTP_PORT/api/recovery/summary?limit=5000&task_id=$TASK_ID")"
 EVENTS_JSON="$(curl -fsS "http://127.0.0.1:$HTTP_PORT/api/events/history?task_id=$TASK_ID&limit=200")"
 RECOVERY_JSON="$RECOVERY_JSON" EVENTS_JSON="$EVENTS_JSON" PROVIDER="$PROVIDER" TASK_ID="$TASK_ID" FINAL_STATE="$FINAL_STATE" python3 - <<'PY'
 import json, os

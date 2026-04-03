@@ -242,8 +242,11 @@ export const api = {
   getAgentMetrics: (id: string) => fetchJson<AgentMetrics>(`/agents/${id}/metrics`),
   getEventHistory: (limit = 200) =>
     fetchJson<HistoryEvent[]>(`/events/history?limit=${limit}`),
-  getRecoverySummary: (limit = 5000) =>
-    fetchJson<RecoverySummary>(`/recovery/summary?limit=${limit}`),
+  getRecoverySummary: (limit = 5000, taskId?: string) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (taskId) params.set('task_id', taskId);
+    return fetchJson<RecoverySummary>(`/recovery/summary?${params.toString()}`);
+  },
   listSkills: () => fetchJson<Skill[]>('/skills'),
   listEvolutions: (status?: string) => {
     const params = status ? `?status=${encodeURIComponent(status)}` : '';

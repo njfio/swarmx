@@ -1861,6 +1861,7 @@ fn derive_recovery_verdict(summary: &RecoverySummary) -> RecoveryVerdict {
 #[derive(Deserialize)]
 struct RecoverySummaryQuery {
     limit: Option<usize>,
+    task_id: Option<String>,
 }
 
 fn is_user_paused_blocked(state: &TaskState) -> bool {
@@ -1872,16 +1873,27 @@ async fn recovery_summary(
     Query(params): Query<RecoverySummaryQuery>,
 ) -> Result<Json<RecoverySummary>, ApiError> {
     let limit = params.limit.unwrap_or(5000);
+    let task_id_filter = params.task_id.as_deref();
     let events = state
         .store
-        .get_recent_status_events(None, limit)
+        .get_recent_status_events(task_id_filter, limit)
         .await
         .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
-    let tasks = state
-        .store
-        .list_tasks(None, None)
-        .await
-        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    let tasks = if let Some(task_id) = task_id_filter {
+        let parsed = swx_core::id::TaskId::from_string(task_id)
+            .map_err(|_| ApiError::bad_request(format!("invalid task_id '{}'", task_id)))?;
+        vec![state
+            .store
+            .get_task(&parsed)
+            .await
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?]
+    } else {
+        state
+            .store
+            .list_tasks(None, None)
+            .await
+            .map_err(|e| ApiError::internal(format!("store error: {e}")))?
+    };
 
     let mut summary = RecoverySummary {
         generated_at: chrono::Utc::now().to_rfc3339(),
@@ -2988,7 +3000,10 @@ mod tests {
 
         let Json(summary) = recovery_summary(
             State(state),
-            Query(RecoverySummaryQuery { limit: Some(100) }),
+            Query(RecoverySummaryQuery {
+                limit: Some(100),
+                task_id: None,
+            }),
         )
         .await
         .unwrap();
@@ -3043,5 +3058,70 @@ mod tests {
         assert_eq!(verdict.label, "Healthy under load");
         assert!(verdict.summary.contains("retries resumed"));
         assert!(verdict.reasons.is_empty());
+    }
+
+    #[tokio::test]
+    async fn recovery_summary_can_scope_to_single_task() {
+        let (state, _conductor_rx) = test_app_state().await;
+        let store = state.store.clone();
+
+        let project_id = swx_core::id::ProjectId::new();
+        let target_id = swx_core::id::TaskId::new();
+        let mut target = Task::new("target".into(), "retry target".into(), project_id);
+        target.id = target_id;
+        let _ = target.transition(TaskState::Assigned);
+        let _ = target.transition(TaskState::InProgress);
+        target.amend_count = 1;
+        store.insert_task(&target).await.unwrap();
+
+        let mut unrelated = Task::new(
+            "other".into(),
+            "noise".into(),
+            swx_core::id::ProjectId::new(),
+        );
+        let _ = unrelated.transition(TaskState::Assigned);
+        let _ = unrelated.transition(TaskState::InProgress);
+        let _ = unrelated.transition(TaskState::ArbiterHold {
+            reason: "manual".into(),
+        });
+        unrelated.amend_count = 3;
+        store.insert_task(&unrelated).await.unwrap();
+
+        for (task_id, state_name) in [
+            (target_id, "retry_resumed"),
+            (target_id, "gate3_failed"),
+            (unrelated.id, "gate6_failed"),
+        ] {
+            let msg = Message::new(
+                AgentId::Conductor,
+                AgentId::Backend,
+                MessageKind::Status,
+                task_id,
+                MessagePayload::Status {
+                    state: state_name.into(),
+                    detail: None,
+                },
+            );
+            state.store.insert_event_message(&msg).await.unwrap();
+        }
+
+        let Json(summary) = recovery_summary(
+            State(state),
+            Query(RecoverySummaryQuery {
+                limit: Some(100),
+                task_id: Some(target_id.to_string()),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.window_events, 2);
+        assert_eq!(summary.retry_resumed_count, 1);
+        assert_eq!(summary.gate3_failed_count, 1);
+        assert_eq!(summary.gate6_failed_count, 0);
+        assert_eq!(summary.current_retrying_tasks, 1);
+        assert_eq!(summary.current_manual_intervention_tasks, 0);
+        assert_eq!(summary.current_blocked_tasks, 0);
+        assert_eq!(summary.verdict.tone, RecoveryVerdictTone::Recovering);
     }
 }

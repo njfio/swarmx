@@ -10,7 +10,7 @@ The smoke path creates a temporary git repo whose verification script fails once
 3. Gate 3 fails once on purpose,
 4. the retry loop resumes,
 5. the task reaches a terminal success state,
-6. the recovery summary endpoint reflects the retry activity.
+6. the task-scoped recovery summary endpoint reflects the retry activity for that proof task.
 
 ## Script
 - `scripts/live-provider-retry-proof.sh`
@@ -55,7 +55,7 @@ scripts/live-provider-retry-proof.sh
 - printed `final_state` is `closed`, `verified`, or `merged`
 - `retry_resumed_count` increased during the run
 - task event stream includes the Gate 3 retry path
-- recovery verdict is not contradictory to the observed task outcome
+- task-scoped recovery verdict is not contradictory to the observed task outcome
 
 ## Failure interpretation
 - `arbiter_hold` / `escalated`: the retry path did not recover cleanly
