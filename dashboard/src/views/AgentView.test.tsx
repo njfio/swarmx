@@ -8,6 +8,7 @@ const { mockApi } = vi.hoisted(() => ({
     listTasks: vi.fn(),
     getEventHistory: vi.fn(),
     getAgentMetrics: vi.fn(),
+    getRecoverySummary: vi.fn(),
   },
 }));
 
@@ -39,6 +40,21 @@ describe('AgentView', () => {
     mockApi.listAgents.mockResolvedValue([]);
     mockApi.listTasks.mockResolvedValue([]);
     mockApi.getEventHistory.mockResolvedValue([]);
+    mockApi.getRecoverySummary.mockResolvedValue({
+      generated_at: '2026-04-03T00:00:00Z',
+      window_events: 10,
+      retry_resumed_count: 3,
+      budget_exhausted_count: 1,
+      gate3_failed_count: 2,
+      gate6_failed_count: 1,
+      unblocked_count: 4,
+      replanning_count: 1,
+      auto_resumed_count: 1,
+      current_retrying_tasks: 2,
+      current_manual_intervention_tasks: 1,
+      current_blocked_tasks: 3,
+      current_budget_exhausted_tasks: 1,
+    });
     mockApi.getAgentMetrics.mockResolvedValue({
       agent_id: 'agent-1',
       tasks_completed: 3,
@@ -64,6 +80,21 @@ describe('AgentView', () => {
 
     expect(await screen.findByText('No agents registered.')).toBeInTheDocument();
     expect(screen.getByText('Agents will appear here once the swarm daemon is running.')).toBeInTheDocument();
+  });
+
+
+  it('shows recovery summary counts when the query succeeds', async () => {
+    mockApi.listAgents.mockResolvedValue([
+      { agent_id: 'agent-1', pool: 'execution' },
+    ]);
+
+    renderAgentView();
+
+    expect(await screen.findByText('Retry resumed')).toBeInTheDocument();
+    expect(screen.getByText('3')).toBeInTheDocument();
+    expect(screen.getByText('current retrying: 2')).toBeInTheDocument();
+    expect(screen.getByText('Gate3 failed: 2')).toBeInTheDocument();
+    expect(screen.getByText('Arbiter/escalated: 1')).toBeInTheDocument();
   });
 
   it('shows a non-blocking task error when agents load but tasks fail', async () => {

@@ -31,6 +31,7 @@ export const dashboardQueryKeys = {
   projects: () => ['projects'] as const,
   skills: () => ['skills'] as const,
   eventHistory: (limit: number) => ['event-history', limit] as const,
+  recoverySummary: (limit: number) => ['recovery-summary', limit] as const,
   evolutions: (status?: string) => {
     if (status) {
       return ['evolutions', status] as const;

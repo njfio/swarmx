@@ -34,6 +34,8 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
     agentsError,
     tasksError,
     eventHistoryError,
+    recoverySummary,
+    recoverySummaryError,
     metricsMap,
     agentTaskMap,
     agentHistoryMap,
@@ -95,6 +97,41 @@ export function AgentView({ taskId }: { taskId?: string | null }) {
         tasksError={tasksError}
         eventHistoryError={eventHistoryError}
       />
+
+      {Boolean(recoverySummaryError) && (
+        <StatusNotice
+          tone="error"
+          message={`Failed to load recovery summary: ${getErrorMessage(recoverySummaryError, 'Unknown error')}`}
+          size="sm"
+        />
+      )}
+
+      {recoverySummary && (
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+            <div className="text-[11px] uppercase tracking-wide text-emerald-400">Retry resumed</div>
+            <div className="mt-1 text-xl font-semibold text-zinc-100">{recoverySummary.retry_resumed_count}</div>
+            <div className="text-xs text-zinc-500">current retrying: {recoverySummary.current_retrying_tasks}</div>
+          </div>
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+            <div className="text-[11px] uppercase tracking-wide text-amber-400">Budget exhausted</div>
+            <div className="mt-1 text-xl font-semibold text-zinc-100">{recoverySummary.budget_exhausted_count}</div>
+            <div className="text-xs text-zinc-500">current budget blocked: {recoverySummary.current_budget_exhausted_tasks}</div>
+          </div>
+          <div className="rounded-lg border border-blue-500/30 bg-blue-500/5 p-3">
+            <div className="text-[11px] uppercase tracking-wide text-blue-400">Retry outcomes</div>
+            <div className="mt-1 text-sm text-zinc-200">Gate3 failed: {recoverySummary.gate3_failed_count}</div>
+            <div className="text-sm text-zinc-200">Gate6 failed: {recoverySummary.gate6_failed_count}</div>
+            <div className="text-sm text-zinc-200">Unblocked: {recoverySummary.unblocked_count}</div>
+          </div>
+          <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-3">
+            <div className="text-[11px] uppercase tracking-wide text-rose-400">Manual pressure</div>
+            <div className="mt-1 text-sm text-zinc-200">Arbiter/escalated: {recoverySummary.current_manual_intervention_tasks}</div>
+            <div className="text-sm text-zinc-200">Blocked: {recoverySummary.current_blocked_tasks}</div>
+            <div className="text-sm text-zinc-200">Replanning: {recoverySummary.replanning_count}</div>
+          </div>
+        </div>
+      )}
 
       {viewTab === 'heatmap' && (
         <PoolHeatmap
