@@ -98,6 +98,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         // SSE
         .route("/api/events", get(sse_events))
         .route("/api/events/history", get(events_history))
+        .route("/api/recovery/summary", get(recovery_summary))
         .route("/api/events/task/{id}", get(sse_task_events))
         // SSE stream for live LLM events (alternative to WebSocket)
         .route("/api/stream", get(sse_stream))
@@ -1760,6 +1761,105 @@ async fn approve_evolution(
 
 // ── Event history endpoint ───────────────────────────────────────────
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RecoverySummary {
+    pub generated_at: String,
+    pub window_events: usize,
+    pub retry_resumed_count: usize,
+    pub budget_exhausted_count: usize,
+    pub gate3_failed_count: usize,
+    pub gate6_failed_count: usize,
+    pub unblocked_count: usize,
+    pub replanning_count: usize,
+    pub auto_resumed_count: usize,
+    pub current_retrying_tasks: usize,
+    pub current_manual_intervention_tasks: usize,
+    pub current_blocked_tasks: usize,
+    pub current_budget_exhausted_tasks: usize,
+}
+
+#[derive(Deserialize)]
+struct RecoverySummaryQuery {
+    limit: Option<usize>,
+}
+
+fn is_user_paused_blocked(state: &TaskState) -> bool {
+    matches!(state, TaskState::Blocked { reason } if reason == "paused by user")
+}
+
+async fn recovery_summary(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<RecoverySummaryQuery>,
+) -> Result<Json<RecoverySummary>, ApiError> {
+    let limit = params.limit.unwrap_or(5000);
+    let events = state
+        .store
+        .get_recent_status_events(None, limit)
+        .await
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+    let tasks = state
+        .store
+        .list_tasks(None, None)
+        .await
+        .map_err(|e| ApiError::internal(format!("store error: {e}")))?;
+
+    let mut summary = RecoverySummary {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        window_events: events.len(),
+        retry_resumed_count: 0,
+        budget_exhausted_count: 0,
+        gate3_failed_count: 0,
+        gate6_failed_count: 0,
+        unblocked_count: 0,
+        replanning_count: 0,
+        auto_resumed_count: 0,
+        current_retrying_tasks: 0,
+        current_manual_intervention_tasks: 0,
+        current_blocked_tasks: 0,
+        current_budget_exhausted_tasks: 0,
+    };
+
+    for event in events {
+        let Some(state_value) = event.data.get("state").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        match state_value {
+            "retry_resumed" => summary.retry_resumed_count += 1,
+            "budget_exhausted" => summary.budget_exhausted_count += 1,
+            "gate3_failed" => summary.gate3_failed_count += 1,
+            "gate6_failed" => summary.gate6_failed_count += 1,
+            "unblocked" => summary.unblocked_count += 1,
+            "replanning" => summary.replanning_count += 1,
+            "auto_resumed" => summary.auto_resumed_count += 1,
+            _ => {}
+        }
+    }
+
+    for task in tasks {
+        if (task.amend_count > 0 || task.gate6_failure_count > 0)
+            && !matches!(task.state, TaskState::Closed | TaskState::Cancelled)
+        {
+            summary.current_retrying_tasks += 1;
+        }
+
+        match &task.state {
+            TaskState::Blocked { .. } if !is_user_paused_blocked(&task.state) => {
+                summary.current_blocked_tasks += 1;
+            }
+            TaskState::BudgetExhausted { .. } => {
+                summary.current_blocked_tasks += 1;
+                summary.current_budget_exhausted_tasks += 1;
+            }
+            TaskState::ArbiterHold { .. } | TaskState::Escalated { .. } => {
+                summary.current_manual_intervention_tasks += 1;
+            }
+            _ => {}
+        }
+    }
+
+    Ok(Json(summary))
+}
+
 #[derive(Deserialize)]
 struct EventHistoryQuery {
     task_id: Option<String>,
@@ -2733,5 +2833,88 @@ mod tests {
         .unwrap_err();
         let response = err.into_response();
         assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn recovery_summary_counts_retry_signals_and_current_intervention_load() {
+        let (state, _conductor_rx) = test_app_state().await;
+
+        let mut retrying = Task::new("retrying".into(), "retrying desc".into(), ProjectId::new());
+        let _ = retrying.transition(TaskState::Assigned);
+        let _ = retrying.transition(TaskState::InProgress);
+        retrying.amend_count = 1;
+        insert_task(&state, &retrying).await;
+
+        let mut blocked = Task::new("blocked".into(), "blocked desc".into(), ProjectId::new());
+        let _ = blocked.transition(TaskState::Assigned);
+        let _ = blocked.transition(TaskState::Blocked {
+            reason: "waiting for dependencies".into(),
+        });
+        insert_task(&state, &blocked).await;
+
+        let mut paused = Task::new("paused".into(), "paused desc".into(), ProjectId::new());
+        let _ = paused.transition(TaskState::Assigned);
+        let _ = paused.transition(TaskState::Blocked {
+            reason: "paused by user".into(),
+        });
+        insert_task(&state, &paused).await;
+
+        let mut budget = Task::new("budget".into(), "budget desc".into(), ProjectId::new());
+        let _ = budget.transition(TaskState::Assigned);
+        let _ = budget.transition(TaskState::InProgress);
+        let _ = budget.transition(TaskState::BudgetExhausted {
+            reason: "out of tokens".into(),
+        });
+        budget.amend_count = 2;
+        insert_task(&state, &budget).await;
+
+        let mut held = Task::new("held".into(), "held desc".into(), ProjectId::new());
+        let _ = held.transition(TaskState::Assigned);
+        let _ = held.transition(TaskState::ArbiterHold {
+            reason: "needs human".into(),
+        });
+        insert_task(&state, &held).await;
+
+        let event_task = retrying.id;
+        for state_name in [
+            "retry_resumed",
+            "budget_exhausted",
+            "gate3_failed",
+            "gate6_failed",
+            "unblocked",
+            "replanning",
+            "auto_resumed",
+        ] {
+            let msg = Message::new(
+                AgentId::Conductor,
+                AgentId::Backend,
+                MessageKind::Status,
+                event_task,
+                MessagePayload::Status {
+                    state: state_name.into(),
+                    detail: None,
+                },
+            );
+            state.store.insert_event_message(&msg).await.unwrap();
+        }
+
+        let Json(summary) = recovery_summary(
+            State(state),
+            Query(RecoverySummaryQuery { limit: Some(100) }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.retry_resumed_count, 1);
+        assert_eq!(summary.budget_exhausted_count, 1);
+        assert_eq!(summary.gate3_failed_count, 1);
+        assert_eq!(summary.gate6_failed_count, 1);
+        assert_eq!(summary.unblocked_count, 1);
+        assert_eq!(summary.replanning_count, 1);
+        assert_eq!(summary.auto_resumed_count, 1);
+        assert_eq!(summary.current_retrying_tasks, 2);
+        assert_eq!(summary.current_blocked_tasks, 2);
+        assert_eq!(summary.current_budget_exhausted_tasks, 1);
+        assert_eq!(summary.current_manual_intervention_tasks, 1);
     }
 }

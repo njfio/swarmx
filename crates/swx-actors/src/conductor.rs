@@ -5945,7 +5945,17 @@ fn truncate_output(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    type CapturedReviewCall = StdArc<StdMutex<Option<(String, Option<String>, Vec<String>, ReviewMode, Option<PathBuf>)>>>;
+    type CapturedReviewCall = StdArc<
+        StdMutex<
+            Option<(
+                String,
+                Option<String>,
+                Vec<String>,
+                ReviewMode,
+                Option<PathBuf>,
+            )>,
+        >,
+    >;
     use super::*;
     use crate::assurance_policy::{docs_review_relevant, perf_review_relevant};
     use crate::mailbox;
@@ -6198,13 +6208,10 @@ mod tests {
 
         let updated = store.get_task(&task.id).await.unwrap();
         assert_eq!(updated.tokens_used, 1234);
-        assert!(
-            updated
-                .outputs
-                .iter()
-                .any(|artifact| artifact.path
-                    == std::path::Path::new(".swx/runtime-docs/spec.md"))
-        );
+        assert!(updated
+            .outputs
+            .iter()
+            .any(|artifact| artifact.path == std::path::Path::new(".swx/runtime-docs/spec.md")));
 
         let task_skills = conductor.task_skills_invoked.get(&task.id).unwrap();
         assert_eq!(
