@@ -102,6 +102,7 @@ PY
 
 TMP_ROOT="$(mktemp -d)"
 PROOF_REPO="$TMP_ROOT/live-provider-proof-repo"
+PROOF_VERIFY_HELPER="$TMP_ROOT/proof-verify.sh"
 mkdir -p "$PROOF_REPO/.swx" "$PROOF_REPO/src"
 
 cleanup() {
@@ -198,30 +199,34 @@ cat > "$PROOF_REPO/src/live_provider_proof.ts" <<'TS'
 export const LIVE_PROVIDER_PROOF = 'pending';
 TS
 
-cat > "$PROOF_REPO/.swx/verification.sh" <<'SH'
+cat > "$PROOF_VERIFY_HELPER" <<SH
 #!/usr/bin/env bash
 set -euo pipefail
-state_file=".swx/live-provider-proof-attempt"
-attempt=0
-if [[ -f "$state_file" ]]; then
-  attempt="$(cat "$state_file")"
-fi
-attempt=$((attempt + 1))
-printf '%s\n' "$attempt" > "$state_file"
-if [[ "$attempt" -lt 2 ]]; then
-  echo "forced Gate 3 proof failure on attempt $attempt"
+branch="\$(git rev-parse --abbrev-ref HEAD)"
+task_id="\${branch#task/}"
+events_json="\$(curl -fsS "http://127.0.0.1:$HTTP_PORT/api/events/history?task_id=\$task_id&limit=100" || true)"
+if ! printf '%s' "\$events_json" | grep -q '"state":"gate3_failed"'; then
+  echo "forced Gate 3 proof failure before retry evidence exists for task \$task_id"
   exit 1
 fi
 test -f src/live_provider_proof.ts
 grep -q "retry-ok" src/live_provider_proof.ts
-echo "Gate 3 proof passed on attempt $attempt"
+echo "Gate 3 proof passed after prior gate3_failed evidence for task \$task_id"
 SH
-chmod +x "$PROOF_REPO/.swx/verification.sh"
+chmod +x "$PROOF_VERIFY_HELPER"
 
 cat > "$PROOF_REPO/.swx/verification.toml" <<'TOML'
 [verification]
-commands = ["bash .swx/verification.sh"]
+commands = ["__PROOF_VERIFY_HELPER__"]
 TOML
+python3 - "$PROOF_REPO/.swx/verification.toml" "$PROOF_VERIFY_HELPER" <<'PY'
+from pathlib import Path
+import sys
+toml_path = Path(sys.argv[1])
+helper = sys.argv[2]
+content = toml_path.read_text()
+toml_path.write_text(content.replace("__PROOF_VERIFY_HELPER__", helper))
+PY
 
 cat > "$PROOF_REPO/README.md" <<'MD'
 # Live Provider Retry Proof Repo
@@ -323,8 +328,27 @@ print('verdict_summary:', recovery.get('verdict', {}).get('summary'))
 print('task_events:', [e.get('state') for e in events])
 PY
 
+RETRY_PROOF_OBSERVED="$(
+RECOVERY_JSON="$RECOVERY_JSON" EVENTS_JSON="$EVENTS_JSON" python3 - <<'PY'
+import json, os
+recovery = json.loads(os.environ['RECOVERY_JSON'])
+events = json.loads(os.environ['EVENTS_JSON'])
+states = [e.get('state') for e in events]
+observed = (
+    recovery.get('retry_resumed_count', 0) > 0
+    or 'retry_resumed' in states
+    or 'amending' in states
+)
+print('yes' if observed else 'no')
+PY
+)"
+
 case "$FINAL_STATE" in
   closed|verified|merged)
+    if [[ "$RETRY_PROOF_OBSERVED" != "yes" ]]; then
+      echo "proof reached terminal success without observing an amend/retry path" >&2
+      exit 1
+    fi
     exit 0
     ;;
   *)
