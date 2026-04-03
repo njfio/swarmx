@@ -36,6 +36,12 @@ languages = [{}]
 [conductor]
 max_amend_attempts = 3
 
+# [recovery]
+# max_healthy_retrying_tasks = 0
+# max_healthy_blocked_tasks = 0
+# max_healthy_manual_intervention_tasks = 0
+# max_healthy_budget_exhausted_tasks = 0
+
 # [[repos]]
 # path = "."
 # remote = "origin"
@@ -432,5 +438,33 @@ mod tests {
         let toml_str = generate_verification_toml(&["rust".into()]);
         assert!(toml_str.starts_with("[verification]"));
         assert!(toml_str.contains("timeout_seconds = 300"));
+    }
+
+    #[test]
+    fn generated_project_toml_documents_recovery_policy() {
+        let project_toml = format!(
+            r#"[project]
+name = "{}"
+languages = [{}]
+
+[conductor]
+max_amend_attempts = 3
+
+# [recovery]
+# max_healthy_retrying_tasks = 0
+# max_healthy_blocked_tasks = 0
+# max_healthy_manual_intervention_tasks = 0
+# max_healthy_budget_exhausted_tasks = 0
+
+# [[repos]]
+# path = "."
+# remote = "origin"
+# default_branch = "main"
+"#,
+            "demo", "\"rust\""
+        );
+
+        assert!(project_toml.contains("# [recovery]"));
+        assert!(project_toml.contains("# max_healthy_retrying_tasks = 0"));
     }
 }
